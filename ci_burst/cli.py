@@ -278,28 +278,40 @@ def _apply(config, arguments, pipeline, sessions, state):
 def _resolve_journal(config, state, *, same_settings=False):
     """Resolve the pending journal row of a promotion that crashed, from the hash of the deployment file.
 
+    The file is read, and compared with the settings of this run, before the state is opened for writing, as
+    ``promote --write`` orders it: that open rolls back a hot journal, so a run that is refused for a changed file
+    leaves the state as it found it. The comparison is made with a state file and without one, because the pass that
+    follows runs on the settings of this run (#202).
+
     The state is left open with the writer lock held, so the pass that follows runs
     under the same lock. A file that matches neither hash of a row refuses the
     whole run with nothing written (``PROMOTION_JOURNAL_DIVERGED``), and so does a
     journal row of any status that this tool does not write
     (``IMAGE_STATE_UNREADABLE``): the pass would otherwise meet it only after it had
     changed the account. With no state file there is nothing to resolve, and
-    nothing is created here: a refusal that needs no network leaves no file behind.
+    nothing is created here, not the directory and not the lock: a refusal that needs
+    no network leaves no file behind.
     """
-    if not state.probe_for_write():
-        return []
-    state.acquire_writer()  # before the writable open, which rolls back a hot journal
-    state.connect()
-    state.journal_check()
+    present = state.probe_for_write()
+    if present:
+        # Before the read, as in ``promote --write``: a promotion cannot finish between the read and the resolution of
+        # its row. Only an existing state is locked, because the lock creates the directory and its own file.
+        state.acquire_writer()
     snapshot = image_promote.read_snapshot(config)
     if snapshot.config != config if same_settings else not image_promote.same_context(config, snapshot.config):
-        # ``--until-done``: the hash that resolves a row must be of bytes that give the settings of this run. The check
-        # before this call read the file once; this is the file that the hash comes from (#202).
+        # The hash that resolves a row must be of bytes that give the settings of this run, and the pass that follows
+        # runs on them. ``--until-done`` compares every setting, and its check before this call read the file once
+        # already; a single pass lets the launch-template pins differ, which ``promote`` or a hand edit moves while a
+        # run is alive. These are the bytes that the hash comes from (#202).
         raise ImageRefusal(
             IMAGE_CONFIG_CHANGED,
             "the deployment file changed since this run loaded it; run again to resume the build with the file as it "
             "is now",
         )
+    if not present:
+        return []
+    state.connect()  # the writable open, which rolls back a hot journal: only after the file was accepted
+    state.journal_check()
     return image_promote.resolve_pending(state, snapshot.sha256)
 
 

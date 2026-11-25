@@ -495,6 +495,29 @@ class UntilDoneThroughTheCommandTests(CliCase):
         self.assertEqual((code, payload["error"]["reason"]), (2, "IMAGE_CONFIG_CHANGED"))
         self.assertEqual([row["status"] for row in self.journal_rows()], ["pending"])
 
+    def test_a_setting_edit_without_until_done_is_refused_when_there_is_no_state_file(self):
+        # No row is pending, so there is nothing to resolve. The pass that follows would still run on the settings that
+        # the command loaded, so the file is compared first, and a refusal creates nothing (#202).
+        self.assertFalse(self.state_dir.exists())
+        with self.edit_before_the_state_opens(GATE, NO_GATE):
+            code, payload = self.invoke("image", "run", "--apply")
+        self.assertEqual((code, payload.get("error", {}).get("reason")), (2, "IMAGE_CONFIG_CHANGED"), payload)
+        self.assertFalse(self.state_dir.exists())
+        self.assertEqual((self.sessions, self.source_sessions, self.world.calls), ([], 0, []))
+
+    def test_a_setting_edit_without_until_done_leaves_a_hot_journal_as_it_is(self):
+        # The writable open of the state rolls a hot journal back, so the file is read and compared before it: a run
+        # that is refused must not have changed the state that it refused to open (#202).
+        from test_image_promote import EditTests  # a module-level import would run its tests here as well
+
+        self.add_pending(old_sha="0" * 64, new_sha=self.file_sha())
+        files = EditTests.leave_a_hot_journal(self)
+        with self.edit_before_the_state_opens(GATE, NO_GATE):
+            code, payload = self.invoke("image", "run", "--apply")
+        self.assertEqual((code, payload.get("error", {}).get("reason")), (2, "IMAGE_CONFIG_CHANGED"), payload)
+        self.assertEqual(EditTests.hot_files(self), files, "the database and its journal are byte for byte the same")
+        self.assertEqual((self.sessions, self.source_sessions, self.world.calls), ([], 0, []))
+
 
 class GuardTests(CliCase):
     def test_until_done_without_apply_is_refused_before_anything_is_called(self):
@@ -1158,12 +1181,23 @@ class RefreshTests(CliCase):
         self.assertEqual(self.world.names(mark), [])
 
     def test_a_refresh_whose_file_only_moved_the_pin_still_records(self):
-        self.build_candidate()
-        patch, switched = self.switch_after_the_load(f"launch_template_version = {PIN}", f"launch_template_version = {PIN}\n# a note")
+        # The pin is the one setting that may differ from the file the command loaded. The refresh reads the pin of the
+        # file as it is now: it records version PIN + 1, which the account holds, and nothing for the pin it loaded.
+        build = self.build_candidate()
+        self.world.set_version(WORKER, PIN + 1, {"ImageId": ami(0xA1)})
+        patch, switched = self.switch_after_the_load(
+            f"launch_template_version = {PIN}", f"launch_template_version = {PIN + 1}"
+        )
         with patch:
             code, payload = self.invoke("image", "status", "--refresh")
         self.assertEqual((code, payload["decision"]), (0, "refreshed"))
         self.assertEqual(switched, [True])
+        self.assertEqual([item["template_version"] for item in payload["refreshed"]], [PIN + 1, 5])
+        self.assertEqual(payload["pin_records_created"], [PIN + 1])
+        self.assertEqual(payload["missing_versions"], [])
+        self.assertEqual([row["id"] for row in self.table("image_builds")], [build.id, f"pin-{PIN + 1}"])
+        record = self.row(f"pin-{PIN + 1}")
+        self.assertEqual((record["image_state"], record["template_version_exists"]), ("available", 1))
 
     def test_a_status_whose_file_names_another_deployment_is_refused(self):
         self.build_candidate()

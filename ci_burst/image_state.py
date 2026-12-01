@@ -737,7 +737,7 @@ class ImageState:
         return self.build(build_id)
 
     def mark_archive_deleted(self, build_id, deleted_at):
-        """Record that the archive of one row is deleted, and change nothing else.
+        """Record that the delete of one row's archive succeeded, and change nothing else.
 
         ``updated_at`` stays as it was, as ``record_verification`` leaves it: for a candidate it is the moment the
         build ended, which ``promote`` reports as the build duration, and a deletion that a later pass retries must

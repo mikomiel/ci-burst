@@ -196,7 +196,8 @@ command. This section owns the workflow.
    image and the new version are a candidate. Once the build is a candidate or has
    failed, the pass deletes the archive from the bucket and the key that its row
    recorded before the upload started, and records the time of the deletion in
-   the row (`archive_deleted_at`). A refused call is noted `archive:delete_failed`
+   the row (`archive_deleted_at`: a successful delete, not proof that the key stays
+   empty, see [#224](https://github.com/mikomiel/ci-burst/issues/224)). A refused call is noted `archive:delete_failed`
    and the deletion stays owed: every later pass tries again, last, after its own
    work and on the time that work leaves, until it succeeds, whatever the configured
    bucket and prefix are by then, and even when the gate is withdrawn in between.

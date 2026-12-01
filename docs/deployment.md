@@ -768,11 +768,17 @@ Notes on the values:
   deletes that object, and a refused delete stays owed and is retried at the end of
   every later pass, on the time the pass leaves, so a change of `bucket` or `prefix` does not strand an object that
   S3 had stored by then (a completion that S3 still processes is
-  [issue #224](https://github.com/mikomiel/ci-burst/issues/224)), as long as the image role may still delete at the old location: its policy scopes
+  [issue #224](https://github.com/mikomiel/ci-burst/issues/224)), as long as the
+  image role may still delete at the old location: its policy scopes
   `s3:DeleteObject` to `<bucket>/<prefix>*`, and a delete that the provider refuses
   stays owed, and is noted `archive:delete_failed` in every pass, until the grant
   covers the old location or the lifecycle rule has removed the object. The
-  lifecycle rule is a backstop only. Give each
+  lifecycle rule is a backstop only. A bucket and prefix that this deployment once
+  staged to stays its own after you change `bucket` or `prefix`, for as long as the
+  image state file is in use: a retry deletes the recorded key, whatever object is
+  there. Do not give the old location to anything else, do not restore objects into
+  it, and when you remove the old bucket, do not create one of that name again for
+  another use. Give each
   deployment a prefix of its own that nothing else uses: no other deployment, tool
   or person writes under it, and no prefix of another deployment is the same as
   yours, inside it or around it. Every applying pass deletes each object under the

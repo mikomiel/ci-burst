@@ -2291,8 +2291,8 @@ class _Pass:
     def _delete_archive(self, build, *, not_after=None):
         """Delete the archive that the row names, at the bucket and the key it recorded, and record the deletion.
 
-        The result says whether the object is gone: ``True`` when it is, ``False`` when the delete failed, and ``None``
-        when it did not start (``not_after``). A failure here is no failed build: the row stays owed
+        The result says how the call ended: ``True`` when S3 answered the delete as done (no proof that the key stays
+        empty, issue #224), ``False`` when it failed, and ``None`` when it did not start (``not_after``). A failure here is no failed build: the row stays owed
         (``ImageState.archives_owed``) and ``_reconcile`` of every later pass tries again. S3 answers a delete of a
         key that was never written as a success, so a row whose upload never happened settles at the first try.
 

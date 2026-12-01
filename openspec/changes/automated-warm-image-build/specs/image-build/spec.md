@@ -192,6 +192,10 @@ The command MUST stream the archive for the resolved sha through a hashing wrapp
 - **THEN** the pass deletes the object that the row names and records `archive_deleted_at`
 - **AND** no failure is counted for the deletion
 
+#### Scenario: A former staging location stays dedicated
+- **WHEN** docs describe a change of the configured bucket or prefix
+- **THEN** they require that the former location stays exclusive to the deployment while the image state file is in use, and that a removed bucket's name is not created again for another use, because a retry deletes the recorded key whatever object is there
+
 #### Scenario: A completion that S3 still processes is outside the recorded deletion
 - **WHEN** docs describe `archive_deleted_at`
 - **THEN** they state that it records a successful `DeleteObject`, and that a multipart completion sent earlier can still publish the object after it

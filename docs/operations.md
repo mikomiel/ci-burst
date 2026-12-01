@@ -1251,7 +1251,9 @@ cover the key; after either changes, only the lifecycle rule does
 that the provider refuses for good, such as one at an old bucket or prefix that the
 image role's policy no longer covers, stays owed: every pass notes
 `archive:delete_failed` for it, and a pass runs for it even without a gate. Widen the
-grant to cover the old location. Do not edit the state file by hand.
+grant to cover the old location, which must still be this deployment's alone: the retry
+deletes whatever object is at the recorded key
+([deployment.md](deployment.md#the-image-tables-optional)). Do not edit the state file by hand.
 
 The retries are bounded, so that a backlog of slow refused deletions cannot take the
 time that a stage, a decision or a build needs. A pass starts at most 8 owed deletions

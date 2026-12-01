@@ -1246,13 +1246,23 @@ the id of the last build, but no bucket and no key):
 
 ```sh
 sqlite3 "file:<state_directory>/image-state.sqlite?mode=ro" "
-  SELECT id, archive_bucket, archive_key FROM image_builds
+  SELECT id, archive_bucket, archive_key, archive_owner FROM image_builds
   WHERE archive_key IS NOT NULL AND archive_deleted_at IS NULL
     AND state NOT IN ('building', 'imaging')"
 ```
 
-Delete each object with an identity of the account that owns the bucket. Do not edit the
-state file: a row stays in the list after you remove its object.
+Delete each object only while its bucket and prefix still belong to this deployment alone,
+and name the recorded owner, so that S3 refuses a bucket of another account:
+
+```sh
+aws s3api delete-object --bucket <archive_bucket> --key <archive_key> \
+  --expected-bucket-owner <archive_owner>
+```
+
+Skip a row with no `archive_owner`, and a row whose location something else has used since,
+unless you can verify that the object is the archive of that build: the same key can hold
+another object. Do not edit the state file: a row stays in the list after you remove its
+object.
 
 The row also records the account that owned its bucket when the archive was first staged
 (`archive_owner`). Every delete and every stage done again names it as the bucket's expected

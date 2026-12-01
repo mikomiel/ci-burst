@@ -774,10 +774,10 @@ Notes on the values:
   until a lifecycle rule that you put on the bucket does: ci-burst ships none, and the
   [pilot checklist](pilot-checklist.md) asks for one of 7 days on the prefix.
   [operations.md](operations.md#leaked-builders-and-the-backstop) says where to find the
-  archive. The lifecycle rule is a backstop only. A bucket and prefix that this deployment
-  staged to stays its own after you change `bucket` or `prefix`, for as long as a build
-  that staged there is in flight: the end of the build deletes the recorded key, whatever
-  object is there. Until then, do not give the old location to anything else, do not
+  archive and when you may delete it. The lifecycle rule is a backstop only. A bucket and prefix that this deployment
+  staged to stays its own after you change `bucket` or `prefix`, until each build
+  that staged there has ended and no pass is running: the pass that ends a build records
+  the end first and then deletes the recorded key, whatever object is there. Until then, do not give the old location to anything else, do not
   restore objects into it, and when you remove the old bucket, do not create one of that
   name again for another use. Give each
   deployment a prefix of its own that nothing else uses: no other deployment, tool

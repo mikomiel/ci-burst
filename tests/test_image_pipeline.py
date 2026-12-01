@@ -5493,6 +5493,47 @@ class OwedArchiveBoundTests(PipelineCase):
                 self.assertLess(names.index("terminate_instances"), names.index("get_caller_identity"))
                 self.assertEqual(names.count("delete_object"), 1)
 
+    def assert_the_tail_waits_and_a_later_pass_retries(self, listing_refused, clock=None):
+        """A pass that ends on a refused read touches nothing of the past; the next ends the builder, then retries."""
+        self.uncached_account(0)
+        self.pipeline._clock = clock or self.clock
+        mark = len(self.world.calls)
+        read = "describe_instances" if listing_refused else "describe_images"
+        self.world.fail(read, ProviderError("RequestLimitExceeded"))
+        self.refused(self.apply, "AWS_UNCERTAIN")
+        self.assertNotIn("get_caller_identity", self.world.names(mark))
+        self.assertNotIn("delete_object", self.world.names(mark))
+        self.pipeline._clock = self.clock
+        self.world.errors.clear()
+        self.world.fail("describe_images", ProviderError("RequestLimitExceeded"))
+        mark = len(self.world.calls)
+        self.refused(self.apply, "AWS_UNCERTAIN")
+        names = self.world.names(mark)
+        self.assertLess(names.index("terminate_instances"), names.index("get_caller_identity"))
+        self.assertEqual(names.count("delete_object"), 1)
+
+    def test_a_clock_that_steps_back_before_the_first_step_defers_the_owed_deletions(self):
+        self.owe(1)
+        self.assertEqual(self.apply()["decision"], "building")
+        (build,) = (row for row in self.builds() if row.state == "building")
+        self.clock.now = build.deadline_at + 1
+        # The pass starts past the deadline, and each later reading is before it.
+        first = iter([build.deadline_at + 1])
+        self.assert_the_tail_waits_and_a_later_pass_retries(
+            listing_refused=False, clock=lambda: next(first, build.deadline_at - 5)
+        )
+
+    def test_an_unrecorded_builder_that_a_refused_listing_hides_defers_the_owed_deletions(self):
+        self.owe(1)
+        self.restart(state=CrashingState(self.state_dir, clock=self.clock, crash_on={"builder_id"}))
+        with self.assertRaises(Crash):
+            self.apply()
+        self.restart()
+        (build,) = (row for row in self.builds() if row.state == "building")
+        self.assertIsNone(build.builder_id)
+        self.clock.now = build.deadline_at
+        self.assert_the_tail_waits_and_a_later_pass_retries(listing_refused=True)
+
     def test_a_refused_account_lookup_leaves_a_stage_that_is_done_again_for_a_later_pass(self):
         # The first pass ran out of time before the launch. The next one asks for the account with no listing before it,
         # and the answer is a refusal, at once or after the pass deadline.

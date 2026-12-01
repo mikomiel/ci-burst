@@ -228,13 +228,14 @@ The command MUST stream the archive for the resolved sha through a hashing wrapp
 - **THEN** the pass does that work first, so the row insert and the stage fit the pass, and the owed deletion runs on the time that is left or is deferred
 
 #### Scenario: A build in flight defers the owed deletions
-- **WHEN** a pass ends, with a result or a refusal, while a build is active whose deadline had not come when the pass started, also when it passed during the pass, and a finished build owes an archive deletion
+- **WHEN** a pass ends, with a result or a refusal, while a build is active whose builder the pass has not ended, and a finished build owes an archive deletion
 - **THEN** the pass starts no owed deletion and notes `archive:delete_deferred`, so a slow delete cannot push the read of a marker past the build deadline
-- **AND** the pass that ends the build, or the first pass that starts after its deadline, retries it, and that pass asks for the end of the overdue builder first
+- **AND** that holds when the deadline passed during the pass, when the wall clock stepped back, and when the build has no recorded builder and the listing of builders was refused
+- **AND** the pass that ends the build, or a later pass that ends its overdue builder first, retries it
 
 #### Scenario: A pass that ends on a refusal still retries the owed deletions
 - **WHEN** a pass ends on a refused provider read, such as the listing of builders of an overdue build
-- **THEN** the owed deletions still run in the tail of the pass, unless a build is active whose deadline had not come when the pass started, at the bucket and key that their rows record, and set `archive_deleted_at`
+- **THEN** the owed deletions still run in the tail of the pass, unless a build is active whose builder the pass has not ended, at the bucket and key that their rows record, and set `archive_deleted_at`
 - **AND** the refusal that ended the pass is raised unchanged, and a failure of the tail replaces neither it nor the result
 
 #### Scenario: A refused deletion takes its turn
@@ -975,7 +976,7 @@ The sweep of stray archives runs in reconcile, before the work of the pass. A st
 - **AND** with neither cutoff reached, the AWS client calls the delete
 
 #### Scenario: A stray backlog ends at the bound and the owed deletion is attempted
-- **WHEN** many strays older than one hour sit under the prefix, each of their deletes takes long, a finished build owes its archive deletion, and the work of the pass, which can end a build and leaves none in flight before its deadline, ends before the last start of an owed deletion
+- **WHEN** many strays older than one hour sit under the prefix, each of their deletes takes long, a finished build owes its archive deletion, and the work of the pass, which can end a build and leaves no active build whose builder it has not ended, ends before the last start of an owed deletion
 - **THEN** the sweep stops at its bound, the work runs, and the pass attempts the owed deletion at its end
 - **AND** no stray delete starts after the bound
 

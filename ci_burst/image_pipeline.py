@@ -21,8 +21,9 @@ Three entry points make up the Python API (the command line is task 6.1):
 A pass holds the state file's writer lock and runs, in this order:
 
 1. reconcile: terminate the active build's builder once its deadline has come;
-   terminate every builder that is not the active build's; delete stray archives (a
-   sweep that starts no delete once the pass is ``STRAY_SWEEP_SECONDS`` old); adopt
+   terminate every builder that is not the active build's; with no build in flight
+   before its deadline, delete stray archives (a sweep that starts no delete once
+   the pass is ``STRAY_SWEEP_SECONDS`` old); adopt
    what a crash left behind; record every tagged image that has no row as an
    unverified candidate and follow it; remove the images of failed builds
 2. observe the configured pin
@@ -109,9 +110,10 @@ bucket that the row recorded no longer exists. Rows that the
 bound left are noted ``archive:delete_deferred``.
 
 The stray archives (older than an hour, named by no row) are swept in reconcile, before the work of the pass, and
-the sweep has a bound of its own: no delete starts once the pass is ``STRAY_SWEEP_SECONDS`` old. Two clocks measure
-that age, and the first to reach it stops the sweep: the wall clock, and elapsed time on a monotonic clock, which a
-wall clock that is stepped back cannot stretch. The adapter evaluates both where the delete starts
+a pass with a build in flight before its deadline makes none, because the listing and its owner lookup would delay
+the read of the marker. The sweep has a bound of its own: no delete starts once the pass is
+``STRAY_SWEEP_SECONDS`` old. Two clocks measure that age, and the first to reach it stops the sweep: the wall
+clock, and elapsed time on a monotonic clock, which a wall clock that is stepped back cannot stretch. The adapter evaluates both where the delete starts
 (``ImageAws._check_deadline``, ``stop``), and the pass reads the monotonic clock before each delete too, as an early
 stop that saves the call. The sweep then stops and the pass notes ``archive:sweep_deferred``. That is the one bound
 that elapsed time measures: the pass deadline, the build deadline and the cutoff of the owed deletions are times on
@@ -1342,6 +1344,10 @@ class _Pass:
             **self.check,
         )
 
+    def _in_flight(self, build):
+        """True while ``build`` can still end before its deadline: a pass then spends no time on archives of the past."""
+        return build is not None and self.clock() < build.deadline_at
+
     # -- reconcile ---------------------------------------------------------------
     def _sweep_over(self):
         """True once the pass is ``STRAY_SWEEP_SECONDS`` old by elapsed time on the monotonic clock.
@@ -1385,10 +1391,11 @@ class _Pass:
             summary["builders_terminated"] += len(foreign)
             self.terminated_foreign = len(foreign)
             self.tele.leak("builder", len(foreign))
-        # Stray archives: not the active archive, not one that a finished build still owes (whether or not the
-        # bound reached it in this pass: its retries and their timestamps belong to ``_delete_owed``), and older
-        # than an hour. The listing is bounded by the pass deadline and ends before the first delete, so the deletes
-        # have a bound of their own: none starts once the pass is ``STRAY_SWEEP_SECONDS`` old, whether the listing
+        # Stray archives. A pass with a build in flight lists none: the listing asks for the account first, and both
+        # would delay the read of the marker. A stray: not the active archive, not one that a finished build still
+        # owes (whether or not the bound reached it in this pass: its retries and their timestamps belong to
+        # ``_delete_owed``), and older than an hour. The listing is bounded by the pass deadline and ends before the
+        # first delete, so the deletes have a bound of their own: none starts once the pass is ``STRAY_SWEEP_SECONDS`` old, whether the listing
         # returned late or the deletes before it were slow. Two clocks measure that age, and the first to reach it
         # stops the sweep: the wall clock (``sweep_until``) and elapsed time on the monotonic clock (``_sweep_over``),
         # because a wall clock that is stepped back would stretch the first. The adapter evaluates both where each
@@ -1398,7 +1405,9 @@ class _Pass:
         keep = {active.archive_key} if active is not None and active.archive_key else set()
         keep.update(row.archive_key for row in s.archives_owed(dep) if row.archive_bucket == storage.bucket)
         sweep_until = self.started_at + STRAY_SWEEP_SECONDS
-        for stored in aws.list_objects(storage.bucket, _archive_prefix(storage.prefix), deadline=self.deadline):
+        prefix = _archive_prefix(storage.prefix)
+        strays = [] if self._in_flight(active) else aws.list_objects(storage.bucket, prefix, deadline=self.deadline)
+        for stored in strays:
             if stored.key in keep or stored.last_modified is None:
                 continue
             if now - stored.last_modified <= STRAY_ARCHIVE_AGE_SECONDS:
@@ -1499,8 +1508,7 @@ class _Pass:
         # A row whose delete was attempted in this pass already, for instance at the end of its own build, is not
         # tried again. The set lives in memory, so a clock that moved does not decide it.
         rows = [row for row in self.s.archives_owed(self.dep) if row.id not in self.delete_attempted]
-        build = self.s.active_build(self.dep)
-        most = 0 if build is not None and self.clock() < build.deadline_at else OWED_ARCHIVES_PER_PASS
+        most = 0 if self._in_flight(self.s.active_build(self.dep)) else OWED_ARCHIVES_PER_PASS
         cutoff = self.deadline - OWED_DELETE_RESERVE_SECONDS
         started = 0
         for index, owed in enumerate(rows):

@@ -903,7 +903,7 @@ Every pass MUST reconcile before any transition; its first call MUST end the bui
 - **THEN** reconcile terminates it before any other step
 
 #### Scenario: A stray archive
-- **WHEN** an object older than one hour sits under the prefix and is not the active archive, and the sweep has not reached its bound (see the next requirement)
+- **WHEN** no build is in flight before its deadline, an object older than one hour sits under the prefix and is not the active archive, and the sweep has not reached its bound (see the next requirement)
 - **THEN** reconcile deletes it
 
 #### Scenario: The sweep leaves an owed archive to the bounded retry
@@ -938,6 +938,11 @@ Every pass MUST reconcile before any transition; its first call MUST end the bui
 
 ### Requirement: The sweep of stray archives has a bound of its own
 The sweep of stray archives runs in reconcile, before the work of the pass. A stray delete MUST NOT start once the pass is 30 seconds old by the wall clock or by elapsed time on a monotonic clock, and the AWS client MUST read both where the delete starts. The sweep then stops, notes `archive:sweep_deferred` and leaves the rest to a later pass. The bound is on the start of the deletes, not on their end. Only the pass deadline bounds the listing.
+
+#### Scenario: A build in flight makes no sweep
+- **WHEN** a pass starts with a build in flight before its deadline and the lookup of the account takes long
+- **THEN** the pass lists no archive and asks for no account before it reads the marker, so a marker that shows before the deadline leads to `CreateImage`
+- **AND** a pass with no build in flight, or with one past its deadline, sweeps
 
 #### Scenario: A late stray listing starts no delete
 - **WHEN** the listing of the prefix, or a read before it, returns when the pass is 30 seconds old or older and before the pass deadline

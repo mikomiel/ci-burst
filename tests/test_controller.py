@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from ci_burst.config import load
-from ci_burst.controller import INSTANCE_RETENTION_SECONDS, Controller, _frozen_deployment, _sha256
+from ci_burst.controller import INSTANCE_RETENTION_SECONDS, Controller, _frozen_deployment
 from ci_burst.credit import CreditSpecification
 from ci_burst.errors import (
     ConfigRefusal,
@@ -70,11 +70,6 @@ _V2_SCHEMA = """
     CREATE INDEX operations_window ON operations (reservation_window);
     PRAGMA user_version = 2;
 """
-
-
-#: The request of a seeded unsent intent that ``apply`` may send again: it holds the price admission froze.
-_PRICED_REQUEST = {"InstanceMarketOptions": {"SpotOptions": {"MaxPrice": "0.040000"}}}
-_ADMITTED_AT_CAP = {"InstanceMarketOptions": {"SpotOptions": {"MaxPrice": "0.200000"}}}
 
 
 class ControllerCase(unittest.TestCase):
@@ -135,15 +130,13 @@ class ControllerCase(unittest.TestCase):
         ``None`` for a row from before schema 5, to seed a mismatch.
         """
         created = self.clock.now - age
-        if request is None:
-            request = _PRICED_REQUEST if state == "intent" and not instance_id else {"seed": True}
         ledger = Ledger(self.config.state.database, clock=lambda: created).connect()
         with ledger.transaction():
             ledger.new_operation(
                 operation_id=operation_id,
                 client_token="ci-burst-" + operation_id,
-                request=request,
-                request_sha256=_sha256(request),
+                request={"seed": True} if request is None else request,
+                request_sha256="0" * 64,
                 expires_at=expires_at if expires_at is not None else created + 3600,
                 reservation_micros=reservation,
                 window_start=current_window(created, self.config.budget.window_seconds),
@@ -741,68 +734,6 @@ class ApplyTests(ControllerCase):
         self.assertEqual(result["decision"], "refused")
         self.assertIn("unresolved_intent_lifetime_elapsed", result["reasons"])
         self.assertEqual([call for call in self.aws.calls if call[0] == "run_spot"], [])
-
-    def assert_resume_refuses_a_damaged_request(self, damage, *, hash_matches):
-        # A real unresolved intent: the first send is lost, so the row is `uncertain` and holds its reservation.
-        # ``damage`` takes the decoded request and the stored hash and returns the ``(request_json, request_sha256)``
-        # to store in their place. ``hash_matches`` states whether the stored hash is the hash of the stored request,
-        # so a case cannot reach the refusal through the other check by accident.
-        controller = self.build(observation=observation_demand())
-        self.aws.run_error = ProviderRefusal("AWS_UNCERTAIN", "ReadTimeout", uncertain=True)
-        first = controller.apply()
-        self.assertEqual(first["decision"], "uncertain")
-        stored = self.reopened().operation(first["operation"])
-        request_json, request_sha256 = damage(json.loads(stored.request_json), stored.request_sha256)
-        connection = sqlite3.connect(self.config.state.database)
-        with connection:
-            connection.execute(
-                "UPDATE operations SET request_json = ?, request_sha256 = ? WHERE id = ?",
-                (request_json, request_sha256, stored.id),
-            )
-        connection.close()
-        before = self.reopened().operation(stored.id)
-        self.assertGreater(before.reservation_micros, 0)
-        self.assertEqual(_sha256(json.loads(before.request_json)) == before.request_sha256, hash_matches)
-        self.aws.run_error = None
-        # A fresh controller and ledger model a restarted process.
-        result = self.build(observation=observation_demand(), aws=self.aws).apply()
-        self.assertEqual(result["decision"], "refused")
-        self.assertEqual(result["reasons"], ["unresolved_intent_request_damaged"])
-        self.assertEqual(result["operation"], stored.id)
-        self.assertEqual(len([call for call in self.aws.calls if call[0] == "run_spot"]), 1, "only the first send")
-        self.assertEqual(self.reopened().operation(stored.id), before, "the row and its reservation stay")
-
-    def test_resume_refuses_a_stored_request_that_lost_its_max_price(self):
-        # The price is the ceiling that admission committed, and the stored hash no longer matches the request.
-        def lose_the_price(request, digest):
-            del request["InstanceMarketOptions"]["SpotOptions"]["MaxPrice"]
-            return json.dumps(request, sort_keys=True, separators=(",", ":")), digest
-
-        self.assert_resume_refuses_a_damaged_request(lose_the_price, hash_matches=False)
-
-    def test_resume_refuses_a_request_without_a_max_price_whose_hash_matches(self):
-        # Rewriting the hash with the request leaves only the missing price to refuse it.
-        def rewrite_without_the_price(request, digest):
-            del request["InstanceMarketOptions"]["SpotOptions"]["MaxPrice"]
-            return json.dumps(request, sort_keys=True, separators=(",", ":")), _sha256(request)
-
-        self.assert_resume_refuses_a_damaged_request(rewrite_without_the_price, hash_matches=True)
-
-    def test_resume_refuses_a_number_max_price_whose_hash_matches(self):
-        # Admission writes the price as a string; a JSON number under its own hash is not a request it froze.
-        def price_as_a_number(request, digest):
-            request["InstanceMarketOptions"]["SpotOptions"]["MaxPrice"] = 0.04
-            return json.dumps(request, sort_keys=True, separators=(",", ":")), _sha256(request)
-
-        self.assert_resume_refuses_a_damaged_request(price_as_a_number, hash_matches=True)
-
-    def test_resume_refuses_a_stored_request_that_no_longer_matches_its_hash(self):
-        # The price is intact and only another field changed, so only the hash can refuse it.
-        def raise_the_count(request, digest):
-            request["MaxCount"] = 2
-            return json.dumps(request, sort_keys=True, separators=(",", ":")), digest
-
-        self.assert_resume_refuses_a_damaged_request(raise_the_count, hash_matches=False)
 
     def test_changed_placement_cannot_replace_an_unresolved_intent(self):
         controller = self.build(observation=observation_demand())
@@ -1685,9 +1616,9 @@ class IntentScopeTests(ControllerCase):
         self.assertEqual(ledger.operation(old).request_sha256, retained.request_sha256)
 
     def test_a_history_row_nested_past_the_json_limit_does_not_stop_a_pass(self):
-        # Every pass reads each row of the ledger, terminal ones too, to see whether
-        # its frozen request names another deployment. A request that the decoder
-        # cannot take is unbound, like any other that does not decode.
+        # The reader of the rows for the launch evidence decodes terminal ones too, to
+        # see whether a frozen request names another deployment. A request that the
+        # decoder cannot take is unbound there, like any other that does not decode.
         old = self.seed(
             state="terminal",
             operation_id="nested-op",
@@ -1760,10 +1691,6 @@ class FrozenDeploymentTests(unittest.TestCase):
 
     def test_invalid_request_json_is_unbound(self):
         self.assertIsNone(_frozen_deployment(self.operation("not json")))
-
-    def test_a_request_nested_past_the_json_limit_is_unbound(self):
-        nested = "[" * 100_000 + "]" * 100_000
-        self.assertIsNone(_frozen_deployment(self.operation(nested)))
 
     def test_a_request_that_is_not_text_is_unbound(self):
         self.assertIsNone(_frozen_deployment(self.operation(42)))
@@ -3301,6 +3228,19 @@ class FutileLaunchTests(ControllerCase):
                 )
                 self.assertEqual(result["decision"], "refused" if considered == 3 else "would_launch")
 
+    def test_a_row_whose_request_the_decoder_cannot_take_still_counts(self):
+        # The request is nested past the decoder's limit, so it names no deployment
+        # and its worker counts, as that of any row with no readable tag does.
+        self.write_records(self.three_futile())
+        connection = sqlite3.connect(self.config.state.database)
+        self.addCleanup(connection.close)
+        connection.execute("UPDATE operations SET request_json = ?", ("[" * 100_000 + "]" * 100_000,))
+        connection.commit()
+        for command in ("plan", "apply"):
+            with self.subTest(command):
+                controller = self.build(observation=observation_demand(1), config=self.fleet())
+                self.assert_held(getattr(controller, command)())
+
     # -- the record that export writes, read by the next pass ------------------------------
     WORKERS = tuple(f"i-0123456789abcde{index:02x}" for index in range(3))
 
@@ -3671,8 +3611,8 @@ class CostTrackingTests(ControllerCase):
             ledger.new_operation(
                 operation_id="a",
                 client_token="ci-burst-a",
-                request=_ADMITTED_AT_CAP,
-                request_sha256=_sha256(_ADMITTED_AT_CAP),
+                request={"seed": True},
+                request_sha256="0" * 64,
                 expires_at=self.clock.now + 3600,
                 reservation_micros=200_001,
                 window_start=current_window(self.clock.now, config.budget.window_seconds),
@@ -4060,95 +4000,79 @@ class CostTrackingTests(ControllerCase):
         self.assertEqual(result["decision"], "refused")
         self.assertIn("budget_allowance_exhausted", result["reasons"])
 
-    def test_an_active_row_whose_frozen_request_does_not_decode_keeps_its_reservation(self):
-        # The frozen request holds the ceiling that admission committed. When it
-        # does not decode, the lowered configuration and the accepted quote both
-        # price the remaining life below that ceiling, so the reservation that
-        # admission stored is the floor, as for a backfilled row.
-        def config(**aws):
-            path = write_config(
-                self.root,
-                config={
-                    "controller": {"max_instances": 2},
-                    "aws": {"max_lifetime_seconds": 3600} | aws,
-                    "budget": {"allowance": "0.59", "incidental_per_hour": "0.05", "non_compute_allowance": "0.5"},
-                },
-            )
-            return load(path)
+    def test_a_row_without_an_accepted_price_settles_at_its_frozen_max_price(self):
+        # A row from before the accepted price was recorded has only the price frozen
+        # in its request, whatever number of digits spells it. A lowered configured
+        # maximum must not settle the row lower and free allowance for a launch.
+        for name, seen in (("observed terminated", True), ("aged out unobserved", False)):
+            with self.subTest(name):
+                self.config = load(
+                    write_config(
+                        self.root,
+                        config={
+                            "aws": {"max_spot_price": "0.010000"},
+                            "budget": {"allowance": "0.040000", "non_compute_allowance": "0.000001"},
+                            "state": {"database": "seen.sqlite3" if seen else "unseen.sqlite3"},
+                        },
+                    )
+                )
+                operation_id = self.seed(
+                    request={"InstanceMarketOptions": {"SpotOptions": {"MaxPrice": "0.04"}}},
+                    reservation=40_001,
+                    age=3600,
+                )
+                self.assertFalse(self.reopened().operation(operation_id).price_micros)
+                controller = self.build(
+                    observation=observation_demand(1),
+                    aws=FakeAws(spot_quote=quote(price_micros=10_000, clock=self.clock)),
+                )
+                if seen:
+                    self.aws.instances_result = [
+                        replace(
+                            instance(instance_id="i-seed", operation=operation_id, state="terminated"),
+                            launch_time=self.clock.now - 3600,
+                        )
+                    ]
+                result = controller.apply()
+                settled = self.reopened().operation(operation_id)
+                self.assertEqual(settled.state, "terminal")
+                # One hour at 0.040000, with no incidental rate.
+                self.assertEqual(settled.settled_micros, 40_000)
+                self.assertEqual(result["decision"], "refused")
+                self.assertEqual(result["reasons"], ["budget_allowance_exhausted"])
+                self.assertEqual([call for call in self.aws.calls if call[0] == "run_spot"], [])
 
-        first = self.build(observation=observation_demand(1), config=config(max_spot_price="0.0400")).apply()
-        self.assertEqual(first["decision"], "launched")
-        self.assertEqual(first["budget"]["per_launch_reservation"], "0.590000")
-        operation_id = first["operation"]
-        self.assertEqual(self.reopened().operation(operation_id).price_micros, 20_000)
+    def test_a_live_row_nested_past_the_json_limit_stops_the_apply(self):
+        # The row has no accepted price, so only its request could price it.
+        operation_id = self.seed(age=600)
         nested = "[" * 100_000 + "]" * 100_000
         connection = sqlite3.connect(self.config.state.database)
-        with connection:
-            connection.execute("UPDATE operations SET request_json = ? WHERE id = ?", (nested, operation_id))
-        connection.close()
-        self.clock.advance(600)
-        lowered = self.build(
-            observation=observation_demand(1),
-            config=config(max_spot_price="0.0100"),
-            aws=FakeAws(spot_quote=quote(price_micros=10_000, clock=self.clock)),
-        )
-        result = lowered.apply()
-        self.assertEqual(result["budget"]["committed"], "0.590000")
-        self.assertEqual(result["decision"], "refused")
-        self.assertIn("budget_allowance_exhausted", result["reasons"])
-
-    def assert_a_request_without_a_usable_max_price_keeps_its_reservation(self, damage):
-        # The test above with a frozen request that still decodes: ``damage`` edits
-        # the decoded ``SpotOptions``, so the floor cannot come from a failed decode.
-        def config(**aws):
-            path = write_config(
-                self.root,
-                config={
-                    "controller": {"max_instances": 2},
-                    "aws": {"max_lifetime_seconds": 3600} | aws,
-                    "budget": {"allowance": "0.59", "incidental_per_hour": "0.05", "non_compute_allowance": "0.5"},
-                },
-            )
-            return load(path)
-
-        first = self.build(observation=observation_demand(1), config=config(max_spot_price="0.0400")).apply()
-        self.assertEqual(first["decision"], "launched")
-        self.assertEqual(first["budget"]["per_launch_reservation"], "0.590000")
-        operation_id = first["operation"]
-        request = json.loads(self.reopened().operation(operation_id).request_json)
-        damage(request["InstanceMarketOptions"]["SpotOptions"])
-        connection = sqlite3.connect(self.config.state.database)
-        with connection:
-            connection.execute(
-                "UPDATE operations SET request_json = ? WHERE id = ?", (json.dumps(request), operation_id)
-            )
-        connection.close()
-        self.clock.advance(600)
-        lowered = self.build(
-            observation=observation_demand(1),
-            config=config(max_spot_price="0.0100"),
-            aws=FakeAws(spot_quote=quote(price_micros=10_000, clock=self.clock)),
-        )
-        result = lowered.apply()
-        self.assertEqual(result["budget"]["committed"], "0.590000")
-        self.assertEqual(result["decision"], "refused")
-        self.assertIn("budget_allowance_exhausted", result["reasons"])
-
-    def test_an_active_row_whose_frozen_request_has_no_max_price_keeps_its_reservation(self):
-        self.assert_a_request_without_a_usable_max_price_keeps_its_reservation(
-            lambda spot: spot.pop("MaxPrice")
-        )
-
-    def test_an_active_row_whose_frozen_request_has_a_null_max_price_keeps_its_reservation(self):
-        self.assert_a_request_without_a_usable_max_price_keeps_its_reservation(
-            lambda spot: spot.update(MaxPrice=None)
-        )
-
-    def test_an_active_row_whose_frozen_request_has_a_malformed_max_price_keeps_its_reservation(self):
-        # "²" passes ``str.isdigit`` but ``int`` refuses it, so it must not raise while cost is reported.
-        self.assert_a_request_without_a_usable_max_price_keeps_its_reservation(
-            lambda spot: spot.update(MaxPrice="²")
-        )
+        self.addCleanup(connection.close)
+        connection.execute("UPDATE operations SET request_json = ? WHERE id = ?", (nested, operation_id))
+        connection.commit()
+        for state in ("running", "terminated"):
+            with self.subTest(state):
+                controller = self.build(
+                    observation=observation_demand(1),
+                    config=load(write_config(self.root, config={"controller": {"max_instances": 2}})),
+                )
+                self.aws.instances_result = [
+                    replace(
+                        instance(instance_id="i-seed", operation=operation_id, state=state),
+                        launch_time=self.clock.now - 600,
+                    )
+                ]
+                with self.assertRaises(RecursionError):
+                    controller.apply()
+                self.assertIn(("owned_instances", "test-deployment"), self.aws.calls)
+                self.assertEqual([call for call in self.aws.calls if call[0] == "run_spot"], [])
+                row = self.reopened().operation(operation_id)
+                self.assertEqual(row.state, "running")
+                self.assertIsNone(row.settled_micros)
+                # Pricing stops as well, so no other bound can stand in for the frozen price.
+                for price in (controller.cost.price_ceiling_micros, controller.cost.settlement_price_micros):
+                    with self.assertRaises(RecursionError):
+                        price(row)
 
     def test_a_lowered_configuration_does_not_reprice_an_admitted_operation(self):
         config = load(

@@ -1502,17 +1502,8 @@ window for the same reason.
 
 The schema-3 upgrade marks every non-terminal row whose admitted inputs it
 backfilled with `admitted_inputs_backfilled = 1`; a terminal row keeps `0` and
-its stored settled cost. That stored mark makes the row's reservation the
-commitment floor. So does a non-terminal row whose stored request is damaged:
-its text no longer hashes to the stored `request_sha256`, or it has no usable
-`MaxPrice` (missing, null or malformed). The controller writes a price into
-every request and stores the hash of the exact text. The hash detects a stored
-text that disagrees with its stored hash; a row whose text and hash were rewritten
-together is outside what it detects. A damaged price is no
-longer the ceiling that admission committed, and a lowered `max_spot_price` and
-the accepted price would price the remaining life below it. A terminal row needs
-no ceiling for its remaining life and keeps no such floor.
-The floor is not inferred from a whole-life estimate, because
+its stored settled cost. Only that stored mark makes the row's reservation the
+commitment floor. The floor is not inferred from a whole-life estimate, because
 such an estimate includes the current configured ceiling: raising
 `max_spot_price` could then reach the reservation, switch the floor off and
 release allowance admission had committed. A row admitted normally carries a
@@ -2026,7 +2017,7 @@ ago (#222). Each intent stores the lifetime it was admitted under, so the
 mismatch refusal does not infer it from `expires_at` and `created_at`. All four keep the unresolved
 ownership and block admission while they remain unresolved: a later reconciliation that finds the instance settles the row, and otherwise an operator must. When more than one launch intent is unresolved,
 `apply` retries them in creation order and stops at the first intent whose age
-exceeds the client-token window or the 900-second bound, whose lifetime elapsed or differs, whose stored request is damaged, or whose
+exceeds the client-token window or the 900-second bound, whose lifetime elapsed or differs, or whose
 retry is not accepted. Intents after the deciding one are not sent and retain their existing
 ledger state for the next apply.
 
@@ -2066,17 +2057,6 @@ owned inventory does not prove that its request was never sent
 ([container.md § Rollback](container.md#rollback), step 4, covers an unresolved
 intent).
 
-A fifth refusal protects the stored request. Before `apply` sends an intent
-again, it hashes the stored request text and compares the result with the
-`request_sha256` stored with it. It also requires a usable `MaxPrice`, the price
-ceiling that admission wrote into every request. `apply` refuses an intent whose
-request hashes to another value or has no usable `MaxPrice` with
-`unresolved_intent_request_damaged`, and sends nothing for that intent. The row,
-its request, its client token and its reservation stay as they are, and the
-intent blocks admission while it remains unresolved. Reconciliation settles it
-when the provider shows its instance. Otherwise no command repairs it: keep
-cleanup running, do not edit or delete the row, and escalate.
-
 Every attempted intent produces one `resumes` record in creation order. A
 record's `expires_at` and `reservation` always come from the durable operation,
 whatever the outcome; `instance_id` is `null` until a launch is confirmed, and
@@ -2090,12 +2070,11 @@ whatever the outcome; `instance_id` is `null` until a launch is confirmed, and
 | `refused` | `["unresolved_intent_lifetime_elapsed"]` | `null` | absent | from the operation | `[]` |
 | `refused` | `["unresolved_intent_lifetime_mismatch"]` | `null` | absent | from the operation | `[]` |
 | `refused` | `["unresolved_intent_lifetime_short"]` | `null` | absent | from the operation | `[]` |
-| `refused` | `["unresolved_intent_request_damaged"]` | `null` | absent | from the operation | `[]` |
 
 Every record also carries `operation`. The top level carries the deciding
 intent's `operation`, `decision`, `expires_at` and `reservation`; its
 `instance_id` appears only when that intent was confirmed, its `reasons` only for
-the five refusals above, and its `refusal` only for an uncertain retry. The top
+the four refusals above, and its `refusal` only for an uncertain retry. The top
 level carries no `attempts` field, and a resume sends one frozen request, so a
 record's `attempts` is always empty.
 

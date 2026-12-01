@@ -156,7 +156,11 @@ worker that the ledger holds.
 A row is of this deployment unless its frozen request names another one. The
 controller reads the deployment from the `ci-burst:deployment` tag of the frozen
 request, as `_deployment_changed` does for the scope check, and a row with no
-readable tag is unbound and stays in, as it does there. The rule is needed because
+readable tag is unbound and stays in, as it does there. This reader alone also
+takes a request nested past the decoder's limit as unbound, because it decodes
+every terminal row, which no other step does, and one old row must not stop a
+pass. Reconciliation and pricing keep the behaviour they had: the pass stops when
+either meets such a request. The rule is needed because
 a rename leaves the old rows in the ledger as history (the drain-and-retain rule
 of the lifecycle capability), and `export` keeps the records of their workers for
 seven days. Without it, three futile workers of the old name would hold the new

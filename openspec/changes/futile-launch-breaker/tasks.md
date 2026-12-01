@@ -107,11 +107,13 @@ instance identifiers and 32-character hexadecimal operation identifiers.
   caught up. The record of a listed instance is read again, within
   `MAX_CONSOLE_READS`, and dated by that read. An instance that the provider no
   longer lists leaves no evidence.
-- [x] 1.13 In `_frozen_deployment`, treat a frozen request that does not decode
-  as unbound, whatever the reason: text that is not JSON, bytes that are not
-  UTF-8, a value that is not text, and text nested past the decoder's limit
-  (`RecursionError`). Every pass reads every row, terminal ones too, so one such
-  row must not stop a pass. Do not catch `MemoryError`.
+- [x] 1.13 In `_recorded_operations`, the reader of the rows for the launch
+  evidence, treat a frozen request nested past the decoder's limit
+  (`RecursionError`) as unbound, so its row stays in the mapping. It is the only
+  new reader of terminal rows, and one old row must not stop a pass. Do not catch
+  `MemoryError`. Do not change `_frozen_deployment`: reconciliation and pricing
+  keep the behaviour they had before this change, so the pass stops when either
+  meets such a request.
 - [x] 1.14 In `export`, save the record before the textfile, so that no textfile
   carries a total that the record lacks, and advance the record's modification
   time last. Save the record under the modification time of the record that the
@@ -137,13 +139,7 @@ instance identifiers and 32-character hexadecimal operation identifiers.
 - [x] 1.17 In the reader, read the controller clock after the `fstat` of the open
   descriptor and before the content, and judge the age, the record dates and the
   window against that one reading. The controller passes its clock, not a time.
-- [x] 1.18 In `CostModel.reservation_floor_micros`, keep the stored reservation as
-  the floor of a non-terminal row whose stored request is damaged (it no longer
-  hashes to its stored hash, or the price is missing, null or malformed), as
-  for a backfilled row: without it, a lowered configured maximum and the
-  accepted price would price the remaining life below the ceiling that admission
-  committed. A terminal row keeps the tolerance.
-- [x] 1.19 State once in `docs/operations.md`, in the `design.md` shared-files
+- [x] 1.18 State once in `docs/operations.md`, in the `design.md` shared-files
   row and in the worker-observation spec that a set of export files has one
   writer, the shipped unit.
 
@@ -292,10 +288,15 @@ instance identifiers and 32-character hexadecimal operation identifiers.
   dropped record of a listed instance is read again and dated by that read. In
   `tests/test_controller.py`, the same two cases run from the exporter to the
   next `apply`.
-- [x] 3.11 Decoder tests in `tests/test_controller.py`. A request nested past the
-  decoder's limit, a value that is not text and bytes that are not UTF-8 are
-  unbound. An old terminal row of that kind, with no record, does not stop
-  `plan` or `apply`: both decide as they do without the row.
+- [x] 3.11 Decoder tests in `tests/test_controller.py`. A value that is not text
+  and bytes that are not UTF-8 are unbound. An old terminal row whose request is
+  nested past the decoder's limit, with no record, does not stop `plan` or
+  `apply`: both decide as they do without the row. Terminal rows of that kind
+  whose workers the record names still count. Two tests fix behaviour that this
+  change keeps: a live row of that kind with no accepted price stops `apply`,
+  which sends nothing and settles nothing, and a row with no accepted price
+  settles at the `MaxPrice` frozen in its request under a lowered configured
+  maximum.
 - [x] 3.12 Counter tests in `tests/test_export.py`, in `PublishedCounterTests`.
   After every run, including one that fails, no counter in the textfile is above
   the record's total, for the three totals and for console reads, and no series
@@ -322,9 +323,7 @@ instance identifiers and 32-character hexadecimal operation identifiers.
 - [x] 3.15 In `tests/test_export.py`, a run with no new events fails without
   waiting when a FIFO is at the event path, and fails when the event file's
   status and content cannot be read; neither replaces the record or the
-  textfile. In `tests/test_controller.py`, an active row whose frozen request is
-  nested past the decoder's limit keeps its reservation under a lowered
-  configured maximum, and admission refuses another worker.
+  textfile.
 
 ## 4. Documentation
 

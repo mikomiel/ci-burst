@@ -42,7 +42,7 @@ from .aws import (
     is_capacity_failure,
 )
 from .config import ZoneCandidate
-from .cost import CostModel, request_damaged
+from .cost import CostModel
 from .credit import evidence as credit_evidence
 from .errors import DeadlineRefusal, PASS_DEADLINE_EXCEEDED, ProviderRefusal, Refusal, StateRefusal
 from .export import default_record_path
@@ -120,15 +120,11 @@ def _frozen_deployment(operation):
     The frozen request is the immutable record, so a deployment rename is
     detected without another ledger column. ``None`` means the row carries no
     readable deployment tag: ``_request`` never writes one, so the row is
-    unbound rather than evidence of another deployment. A request that does not
-    decode is unbound as well: ``ValueError`` covers text that is not JSON and
-    bytes that are not UTF-8, ``TypeError`` a value that is not text, and
-    ``RecursionError`` text nested past the decoder's limit. Every pass reads
-    every row, terminal ones too, so one such row must not stop a pass.
+    unbound rather than evidence of another deployment.
     """
     try:
         tags = operation.request()["TagSpecifications"][0]["Tags"]
-    except (KeyError, IndexError, TypeError, ValueError, RecursionError):
+    except (KeyError, IndexError, TypeError, ValueError):
         return None
     if not isinstance(tags, list):
         return None
@@ -553,11 +549,17 @@ class Controller:
         """
         if not self.ledger.available:
             return {}
-        return {
-            operation.id: operation.instance_id
-            for operation in self.ledger.operations()
-            if self._deployment_changed(operation) is None
-        }
+        recorded = {}
+        for operation in self.ledger.operations():
+            try:
+                changed = self._deployment_changed(operation)
+            except RecursionError:
+                # No other step decodes every terminal row. A request nested past the
+                # decoder's limit is unbound here, as one with no readable tag is.
+                changed = None
+            if changed is None:
+                recorded[operation.id] = operation.instance_id
+        return recorded
 
     def _observe_or_refuse(self, result):
         try:
@@ -1170,14 +1172,6 @@ class Controller:
                 # block admission instead.
                 attempt["decision"] = "refused"
                 attempt["reasons"] = ["unresolved_intent_lifetime_short"]
-            elif request_damaged(operation):
-                # Admission froze the request, its hash and its price, and the same
-                # client token cannot carry another request. A request that has lost
-                # its MaxPrice or no longer matches its hash may not be what the
-                # provider was asked. Fail closed: keep the unresolved ownership and
-                # the reservation, send nothing and block admission instead.
-                attempt["decision"] = "refused"
-                attempt["reasons"] = ["unresolved_intent_request_damaged"]
             else:
                 self._send(operation, operation.request(), attempt, "resumed", first_attempt=False)
             record = {

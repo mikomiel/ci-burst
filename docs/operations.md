@@ -440,7 +440,12 @@ as true when Python counts the value as true, as before. A record file that an
 older version wrote lacks the keys that the version did not write yet, and the
 same rule covers it.
 
-When the kept record shows no registration evidence, `export` also clears its
+`export` then restores the lost evidence from what else the record holds: a
+published marker in `emitted` (the registration step, a later step, a job outcome
+or a Spot notice), and `counted_registered` for the `registered` flag. A restored
+value is neither published nor counted again.
+
+When the record then shows no registration evidence, `export` also clears its
 exit marker, if it has one, and notes `state_rebuilt`. A worker that has ended is not read again,
 so with the marker the record would be a futile launch that nobody observed.
 Without it, the hold reads the record as no evidence. When registration evidence
@@ -448,8 +453,8 @@ survives, the worker stays registered and the record keeps its exit marker.
 
 While the provider lists a worker that had not ended, the run reads its console
 again within its read budget. That read can fill the keys and supply the exit
-marker again. The limit is a record whose damaged value was its only registration
-marker: it is no evidence, and three other futile workers can still hold, because
+marker again. The limit is a record that lost its only registration marker and every
+trace of it in `emitted` and `counted_registered`: it is no evidence, and three other futile workers can still hold, because
 lost evidence cannot be recovered.
 
 Some repairs are not damage. A Spot notice whose registration identifier `export`
@@ -1874,8 +1879,8 @@ Known residual cases:
   scrolled out, and then ended through the exit path before any later marker
   reads as futile. Three such workers hold admission for at most one window.
 - A registered worker that still runs does not clear a hold.
-- A damaged record whose only registration marker is lost is no evidence and
-  takes no place among the newest three. Three other futile workers can hold,
+- A damaged record whose only registration marker is lost, with every trace of it,
+  is no evidence and takes no place among the newest three. Three other futile workers can hold,
   because lost evidence cannot be recovered. When its worker had not ended, the
   run reads the console again, and the first case above applies to it: a
   registration line that has scrolled out of the console reads as futile.

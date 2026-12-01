@@ -697,6 +697,26 @@ def _registration_evidence_is_damaged(record):
     )
 
 
+def _restore_registration(sanitized):
+    """Restore the registration evidence that a damaged record lost.
+
+    The record names it a second time: ``emitted`` holds the marker that was
+    published, and ``counted_registered`` the registration that was counted. So a
+    restored value is neither published nor counted again.
+    """
+    for key in sanitized["emitted"]:
+        kind, _, value = key.partition(":")
+        if kind == "step" and (value == "register" or value in POST_REGISTRATION_STEPS):
+            if value not in sanitized["steps"]:
+                sanitized["steps"].append(value)
+        elif kind == "job-process" and sanitized["job_process"] is None:
+            outcome, _, status = value.partition(":")
+            sanitized["job_process"] = [outcome, int(status)]
+        elif kind == "spot-interruption" and sanitized["spot_interruption"] is None:
+            sanitized["spot_interruption"] = list(_spot_interruption(*value.split(":", 2)))
+    sanitized["registered"] = sanitized["registered"] or sanitized["counted_registered"]
+
+
 def _sanitize_record(record):
     """Rebuild one persisted record from an explicit schema.
 
@@ -760,10 +780,12 @@ def _sanitize_record(record):
     for key in ("first_seen", "seen", "state", "zone", "instance_type", "operation"):
         if sanitized[key] != record.get(key):
             changed = True
-    if exit_code is not None and _registration_evidence_is_damaged(record) and not _shows_registration(sanitized):
-        # The lost value may have shown registration. Without an exit marker the record is not futile.
-        sanitized["exit_code"] = None
-        changed = True
+    if _registration_evidence_is_damaged(record):
+        _restore_registration(sanitized)
+        if not _shows_registration(sanitized):
+            # The lost value may have shown registration. Without an exit marker the record is not futile.
+            changed = changed or exit_code is not None
+            sanitized["exit_code"] = None
     return sanitized, changed
 
 

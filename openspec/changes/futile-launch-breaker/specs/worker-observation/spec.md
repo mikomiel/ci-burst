@@ -109,8 +109,12 @@ that has one writer (requirement "One writer per set of export files").
 - **AND** it reads a `registered` flag that is not true or false as before this change: a value that Python counts as true is true
 - **AND** no counter counts the launch, or what a counted flag already counts, again, and the run does not emit again a marker that it emitted before
 
+#### Scenario: Lost registration evidence is restored from its trace
+- **WHEN** a damaged record lost registration evidence, and its `emitted` names the published marker of it (the registration step, a later step, a one-job process outcome or a Spot interruption notice) or its `counted_registered` is true
+- **THEN** the command restores the step, the outcome, the notice or the `registered` flag, and neither publishes nor counts it again
+
 #### Scenario: A damaged record that shows no registration loses its exit marker
-- **WHEN** a damaged record holds an exit marker and shows no registration evidence after the command kept its valid values
+- **WHEN** a damaged record holds an exit marker and shows no registration evidence after the command kept its valid values and restored what it can
 - **THEN** the command clears its exit marker and notes `state_rebuilt`
 - **AND** the brake's reader finds no evidence in that record, because a worker that has ended is not read again and the record with its exit marker would be a futile launch that nobody observed
 
@@ -131,7 +135,7 @@ that has one writer (requirement "One writer per set of export files").
 - **AND** it keeps the other records, and they are no evidence
 
 #### Scenario: Lost evidence is not recovered
-- **WHEN** the damaged value of an ended worker was its only registration marker, and three other workers are futile
+- **WHEN** the damaged value of an ended worker was its only registration marker, the record holds no other trace of it, and three other workers are futile
 - **THEN** the record is no evidence, and the three other workers can hold
 
 #### Scenario: A record dated after the clock is kept

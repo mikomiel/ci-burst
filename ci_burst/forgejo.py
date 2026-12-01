@@ -674,15 +674,20 @@ def _safe_identifier(value):
     return value if _IDENTIFIER.fullmatch(value) else "<redacted>"
 
 
+def _refuse_constant(name):
+    raise ValueError(name)
+
+
 def _decode_json(body, reason):
     """Decode a response, or refuse it with ``reason``.
 
-    ``ValueError`` covers text that is not UTF-8, text that is not JSON and an
+    ``ValueError`` covers text that is not UTF-8, text that is not JSON (the
+    constants ``NaN`` and ``Infinity`` that Python reads are not JSON) and an
     integer longer than the interpreter converts. ``RecursionError`` is a nesting
     deeper than it follows.
     """
     try:
-        return json.loads(body.decode("utf-8"))
+        return json.loads(body.decode("utf-8"), parse_constant=_refuse_constant)
     except (ValueError, RecursionError):
         raise ObservationRefusal(reason) from None
 

@@ -156,6 +156,13 @@ class ObserverTests(unittest.TestCase):
             (b"not-json", "FORGEJO_RUNNERS_INVALID_JSON"),
             (b'[{"status": ' + b"1" * 5000 + b"}]", "FORGEJO_RUNNERS_INVALID_JSON"),
             (b"[" * 100_000, "FORGEJO_RUNNERS_INVALID_JSON"),
+            *(
+                (
+                    b'[{"name": "x", "status": "idle", "labels": [], "ephemeral": true, "version": ' + constant + b"}]",
+                    "FORGEJO_RUNNERS_INVALID_JSON",
+                )
+                for constant in (b"NaN", b"Infinity", b"-Infinity")
+            ),
             (b'{"name": "x"}', "FORGEJO_RUNNERS_UNEXPECTED_SHAPE"),
             (b'[{"name": "x", "status": "busy", "labels": [], "ephemeral": true}]', "FORGEJO_RUNNERS_UNKNOWN_STATUS"),
             (b'[{"name": "x", "status": [], "labels": [], "ephemeral": true}]', "FORGEJO_RUNNERS_UNKNOWN_STATUS"),
@@ -488,7 +495,7 @@ class ObserverTests(unittest.TestCase):
         self.assertNotIn("h-9-1", json.dumps(raised.exception.as_dict()))
 
     def test_invalid_json_is_refused(self):
-        for body in (b"not json", b"[" + b"1" * 5000 + b"]", b"[" * 100_000):
+        for body in (b"not json", b"[" + b"1" * 5000 + b"]", b"[" * 100_000, b"[NaN]", b"[Infinity]", b"[-Infinity]"):
             with self.subTest(body=body[:8]):
                 with self.assertRaises(ObservationRefusal) as raised:
                     self.observe(body)
@@ -741,11 +748,18 @@ class ForgejoSourceTests(unittest.TestCase):
                 self.assertEqual(raised.exception.reason, "IMAGE_BRANCH_UNPROTECTED")
 
     def test_branch_without_a_commit_sha_is_an_unexpected_shape(self):
-        for body in (b"[]", b'{"protected": true}', branch_body(sha="main", protected=True), b"not json", b"1" * 5000):
+        for body in (b"[]", b'{"protected": true}', branch_body(sha="main", protected=True)):
             with self.subTest(body=body):
                 with self.assertRaises(ObservationRefusal) as raised:
                     self.source(SourceTransport(body=body)).branch("main")
-                self.assertIn(raised.exception.reason, {"FORGEJO_UNEXPECTED_SHAPE", "FORGEJO_INVALID_JSON"})
+                self.assertEqual(raised.exception.reason, "FORGEJO_UNEXPECTED_SHAPE")
+
+    def test_a_branch_response_that_is_not_json_is_refused(self):
+        for body in (b"not json", b"1" * 5000, b"[" * 100_000, b"NaN"):
+            with self.subTest(body=body[:8]):
+                with self.assertRaises(ObservationRefusal) as raised:
+                    self.source(SourceTransport(body=body)).branch("main")
+                self.assertEqual(raised.exception.reason, "FORGEJO_INVALID_JSON")
 
     def test_unauthorized_and_forbidden_are_source_forbidden_on_every_read(self):
         for code in (401, 403):

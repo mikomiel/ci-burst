@@ -79,7 +79,10 @@ launch call itself, because a builder that it started must be recorded, and a li
 refused whenever it returns (issue #232).
 
 The archive of a build is deleted when the build ends, from the bucket and the
-key its row recorded, and the row records the time (``archive_deleted_at``). A
+key its row recorded, and the row records the time (``archive_deleted_at``), which
+is when ``DeleteObject`` succeeded and not proof that the key stays empty: a
+``CompleteMultipartUpload`` that S3 still processes can publish the object after it
+(issue #224). A
 deletion that fails stays owed: ``ImageState.archives_owed`` lists the finished
 builds that name an archive and have no such time, and the reconcile of every
 pass retries them last (``_Pass._owed_tail``). The end of a build deletes its own

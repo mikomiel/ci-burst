@@ -1239,7 +1239,15 @@ bound left rows for does. If passes never leave time, the lifecycle rule of the 
 stays the backstop. The result of the pass counts the
 successes in `reconcile.owed_archives_deleted`, apart from the stray objects of
 `reconcile.archives_deleted`. S3 answers a delete of a key that was never written
-as done, so a row whose upload never happened settles at the first try. A delete
+as done, so a row whose upload never happened settles at the first try.
+`archive_deleted_at` is therefore the time of a successful delete, not proof that the
+key stays empty. If the process stops, or the answer is lost, after it sent
+`CompleteMultipartUpload` and before S3 published the object, a build that ends
+without another stage can be recorded as deleted first and the object can appear
+afterwards. The stray sweep removes it while the configured bucket and prefix still
+cover the key; after either changes, only the lifecycle rule does
+([#224](https://github.com/mikomiel/ci-burst/issues/224), to settle before
+`[image]` is enabled). A delete
 that the provider refuses for good, such as one at an old bucket or prefix that the
 image role's policy no longer covers, stays owed: every pass notes
 `archive:delete_failed` for it, and a pass runs for it even without a gate. Widen the

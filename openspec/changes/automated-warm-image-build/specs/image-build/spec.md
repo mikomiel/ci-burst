@@ -192,6 +192,11 @@ The command MUST stream the archive for the resolved sha through a hashing wrapp
 - **THEN** the pass deletes the object that the row names and records `archive_deleted_at`
 - **AND** no failure is counted for the deletion
 
+#### Scenario: A completion that S3 still processes is outside the recorded deletion
+- **WHEN** docs describe `archive_deleted_at`
+- **THEN** they state that it records a successful `DeleteObject`, and that a multipart completion sent earlier can still publish the object after it
+- **AND** they name the stray sweep (while the configured bucket and prefix cover the key) and the bucket lifecycle rule as what removes that object, and issue #224 as the owner of the gap
+
 #### Scenario: The prefix changes after a pass stopped
 - **WHEN** the configured prefix or bucket changes between the pass that stored the object and the pass that ends the row
 - **THEN** the object at the recorded bucket and key is deleted, and the listing of the new prefix is not what finds it

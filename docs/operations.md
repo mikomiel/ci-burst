@@ -1239,16 +1239,15 @@ the end of the build and the delete. The archive stays until you remove it, or u
 lifecycle rule that you put on the bucket does. ci-burst ships no such rule; the
 [pilot checklist](pilot-checklist.md) asks for one of 7 days on the staging prefix.
 
-To find these archives, read the state file in `[image].state_directory` on the host, with
-the `sqlite3` program of the host (the container image does not install it; the key is
-`<prefix>/<build-id>.tar.gz` with the prefix of the day of the build; `image status` shows
-the id of the last build, but no bucket and no key):
+To find these archives, open `image-state.sqlite` in `[image].state_directory` on the host
+with the `sqlite3` program of the host and its `-readonly` option (the container image does
+not install the program; `image status` shows the id of the last build, but no bucket and no
+key), and run:
 
-```sh
-sqlite3 "file:<state_directory>/image-state.sqlite?mode=ro" "
-  SELECT id, archive_bucket, archive_key, archive_owner FROM image_builds
-  WHERE archive_key IS NOT NULL AND archive_deleted_at IS NULL
-    AND state NOT IN ('building', 'imaging')"
+```sql
+SELECT id, archive_bucket, archive_key, archive_owner FROM image_builds
+WHERE archive_key IS NOT NULL AND archive_deleted_at IS NULL
+  AND state NOT IN ('building', 'imaging');
 ```
 
 Delete each object only while its bucket and prefix still belong to this deployment alone,

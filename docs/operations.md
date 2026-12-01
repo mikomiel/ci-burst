@@ -1229,10 +1229,10 @@ day. When a build ends, ci-burst deletes that object and records the time in
 `archive_deleted_at`. A refused call is noted `archive:delete_failed`; the row
 keeps its end state and the deletion stays owed. A finished build that names an
 archive and has no `archive_deleted_at` owes its deletion, and every applying pass
-that leaves no build in flight before its deadline retries it last: after the pass's
-own work, on the time that work leaves, at most 8 in one pass, and also when the pass
-ended on a refusal (an overdue build whose listing was denied, for example). While a
-build is in flight before its deadline, a pass starts none: the time of a delete would
+retries it last, unless it leaves an active build whose deadline had not come when the
+pass started: after the pass's own work, on the time that work leaves, at most 8 in one pass, and also when the pass
+ended on a refusal (an overdue build whose listing was denied, for example). A pass
+that leaves such a build starts none: the time of a delete would
 delay the next pass, which could then read the marker of that build only after the
 build deadline. The deletions never run before
 the work, because one delete that times out takes 30 seconds of a pass of 240, and the
@@ -1259,8 +1259,8 @@ deletes whatever object is at the recorded key
 ([deployment.md](deployment.md#the-image-tables-optional)). Do not edit the state file by hand.
 
 The retries are bounded, so that a backlog of slow refused deletions cannot take the
-time that a stage, a decision or a build needs. A pass starts none while a build is in
-flight before its deadline, at most 8 owed deletions otherwise
+time that a stage, a decision or a build needs. A pass starts none while a build is
+active whose deadline had not come when the pass started, at most 8 owed deletions otherwise
 (`OWED_ARCHIVES_PER_PASS`), and none once the pass deadline is less than 40 seconds away
 (`OWED_DELETE_RESERVE_SECONDS`, the 30 second read timeout of the AWS client plus a
 margin); the clock is read before each one. A row whose delete this pass attempted,

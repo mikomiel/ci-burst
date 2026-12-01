@@ -5469,6 +5469,30 @@ class OwedArchiveBoundTests(PipelineCase):
         self.assertEqual(result["decision"], "failed", result)
         self.assertEqual(self.world.instances[build.builder_id]["State"]["Name"], "terminated")
 
+    def test_a_build_whose_deadline_passes_in_the_pass_defers_the_owed_deletions(self):
+        # The pass ends on a refused read before it settles the build, so nothing of the past goes first. The next
+        # pass starts past the deadline: it terminates the builder, and its tail retries the deletion.
+        for read in ("describe_instances", "describe_images"):
+            with self.subTest(late=read):
+                self.setUp()
+                self.owe(1)
+                self.assertEqual(self.apply()["decision"], "building")
+                (build,) = (row for row in self.builds() if row.state == "building")
+                self.uncached_account(0)
+                self.clock.now = build.deadline_at - 5
+                self.world.hooks[read] = lambda _: self.clock.advance(6)
+                self.world.fail("describe_images", ProviderError("RequestLimitExceeded"))
+                mark = len(self.world.calls)
+                self.refused(self.apply, "AWS_UNCERTAIN")
+                self.assertNotIn("get_caller_identity", self.world.names(mark))
+                self.assertNotIn("delete_object", self.world.names(mark))
+                del self.world.hooks[read]
+                mark = len(self.world.calls)
+                self.refused(self.apply, "AWS_UNCERTAIN")
+                names = self.world.names(mark)
+                self.assertLess(names.index("terminate_instances"), names.index("get_caller_identity"))
+                self.assertEqual(names.count("delete_object"), 1)
+
     def test_a_refused_account_lookup_leaves_a_stage_that_is_done_again_for_a_later_pass(self):
         # The first pass ran out of time before the launch. The next one asks for the account with no listing before it,
         # and the answer is a refusal, at once or after the pass deadline.

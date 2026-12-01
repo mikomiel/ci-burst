@@ -85,10 +85,12 @@ is when ``DeleteObject`` succeeded and not proof that the key stays empty: a
 ``CompleteMultipartUpload`` that S3 still processes can publish the object after it
 (issue #224). A
 deletion that fails stays owed: ``ImageState.archives_owed`` lists the finished
-builds that name an archive and have no such time, and every pass that leaves no
-build in flight before its deadline retries them last (``_Pass._owed_tail``). While
-such a build is in flight a pass starts none: a delete can take its 30 second
-timeout, and the next pass could then read the marker only after the build deadline.
+builds that name an archive and have no such time, and every pass retries them last
+(``_Pass._owed_tail``), unless it leaves an active build whose deadline had not come when
+the pass started. Such a pass starts none: a delete can take its 30 second timeout, and
+the next pass could then read the marker only after the build deadline. The start of the
+pass decides, so a deadline that passes during it starts no delete before the next pass
+has asked for the end of the overdue builder.
 The end of a build deletes its own archive at once. A pass starts at most ``OWED_ARCHIVES_PER_PASS`` of them
 after its own work, on the time that work leaves, and also when the pass ended on a
 refusal: none starts once the pass deadline is less than ``OWED_DELETE_RESERVE_SECONDS``
@@ -1232,8 +1234,8 @@ class _Pass:
         """The last step of every pass: the owed archive deletions, on the time that the pass's own work left.
 
         It runs after the work whether that returned or raised an ``Exception``, so a pass that ended on a refusal (an
-        overdue build whose listing is denied, say) still retries them. It starts none while a build is in flight
-        before its deadline (``_delete_owed``). A cancellation does not reach it (``run``).
+        overdue build whose listing is denied, say) still retries them. It starts none while a build is active whose
+        deadline had not come when the pass started (``_delete_owed``). A cancellation does not reach it (``run``).
         The counts of what it did, refused or deferred are written as an event, so they stay visible when no result
         is returned. It never changes the result or the error of the work: the
         count and the notes join the result that was built (``self.summary`` and ``self.notes`` are the objects
@@ -1490,10 +1492,12 @@ class _Pass:
         """Retry the owed archive deletions, within the bound of the pass.
 
         At most ``OWED_ARCHIVES_PER_PASS`` start, none once the pass deadline is less than
-        ``OWED_DELETE_RESERVE_SECONDS`` away, and none while a build is in flight before its deadline: the time of a
-        delete would delay the next pass, which that build needs. The clock is read before each one, and again after its owner check
-        (``_delete_archive``), which can be the first use of the account and so take time, and once more by the
-        adapter after it built its S3 client. ``ImageState.archives_owed`` lists the rows never tried first, then the
+        ``OWED_DELETE_RESERVE_SECONDS`` away, and none while a build is active whose deadline had not come when the pass
+        started: the time of a delete would delay the next pass, which that build needs. The builder of a build that was
+        overdue at the start was dealt with first (``_end_overdue``); the clock is not read again for this, because a
+        deadline can pass in any read. The clock is read before each delete, and again after its owner check
+        (``_delete_archive``), which can be the first use of the account and so take time, and once more by the adapter
+        after it built its S3 client. ``ImageState.archives_owed`` lists the rows never tried first, then the
         least recently tried, so a deletion that stays refused cannot keep a newer row from its turn. A row whose
         delete this pass attempted (``delete_attempted``) is not tried again in it. The rows that the bound left, and
         the row whose owner check or client build ended inside the reserve, stay owed and are noted as
@@ -1504,7 +1508,7 @@ class _Pass:
         # tried again. The set lives in memory, so a clock that moved does not decide it.
         rows = [row for row in self.s.archives_owed(self.dep) if row.id not in self.delete_attempted]
         build = self.s.active_build(self.dep)
-        most = 0 if build is not None and self.clock() < build.deadline_at else OWED_ARCHIVES_PER_PASS
+        most = 0 if build is not None and self.started_at < build.deadline_at else OWED_ARCHIVES_PER_PASS
         cutoff = self.deadline - OWED_DELETE_RESERVE_SECONDS
         started = 0
         for index, owed in enumerate(rows):

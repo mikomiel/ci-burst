@@ -1228,14 +1228,17 @@ done again uses the recorded pair, not the configured bucket and prefix of the
 day. When a build ends, ci-burst deletes that object and records the time in
 `archive_deleted_at`. A refused call is noted `archive:delete_failed`; the row
 keeps its end state and the deletion stays owed. A finished build that names an
-archive and has no `archive_deleted_at` owes its deletion, and the reconcile of
-every applying pass retries it last: after the pass's own work, on the time that
-work leaves, at most 8 in one pass, and also when the pass ended on a refusal (an
-overdue build whose listing was denied, for example). The deletions never run before
+archive and has no `archive_deleted_at` owes its deletion, and every applying pass
+that leaves no build in flight before its deadline retries it last: after the pass's
+own work, on the time that work leaves, at most 8 in one pass, and also when the pass
+ended on a refusal (an overdue build whose listing was denied, for example). While a
+build is in flight before its deadline, a pass starts none: the time of a delete would
+delay the next pass, which could then read the marker of that build only after the
+build deadline. The deletions never run before
 the work, because one delete that times out takes 30 seconds of a pass of 240, and the
 stage or the decision that follows could then miss the pass deadline. A pass whose
 work uses the pass leaves no time and notes `archive:delete_deferred`, as one that the
-bound left rows for does. If passes never leave time, the lifecycle rule of the bucket
+bound or a build in flight left rows for does. If passes never leave time, the lifecycle rule of the bucket
 stays the backstop. The result of the pass counts the
 successes in `reconcile.owed_archives_deleted`, apart from the stray objects of
 `reconcile.archives_deleted`. S3 answers a delete of a key that was never written
@@ -1249,14 +1252,15 @@ cover the key; after either changes, only the lifecycle rule does
 ([#224](https://github.com/mikomiel/ci-burst/issues/224), to settle before
 `[image]` is enabled). A delete
 that the provider refuses for good, such as one at an old bucket or prefix that the
-image role's policy no longer covers, stays owed: every pass notes
-`archive:delete_failed` for it, and a pass runs for it even without a gate. Widen the
+image role's policy no longer covers, stays owed: every pass that tries it notes
+`archive:delete_failed`, and a pass runs for it even without a gate. Widen the
 grant to cover the old location, which must still be this deployment's alone: the retry
 deletes whatever object is at the recorded key
 ([deployment.md](deployment.md#the-image-tables-optional)). Do not edit the state file by hand.
 
 The retries are bounded, so that a backlog of slow refused deletions cannot take the
-time that a stage, a decision or a build needs. A pass starts at most 8 owed deletions
+time that a stage, a decision or a build needs. A pass starts none while a build is in
+flight before its deadline, at most 8 owed deletions otherwise
 (`OWED_ARCHIVES_PER_PASS`), and none once the pass deadline is less than 40 seconds away
 (`OWED_DELETE_RESERVE_SECONDS`, the 30 second read timeout of the AWS client plus a
 margin); the clock is read before each one. A row whose delete this pass attempted,
@@ -1289,7 +1293,8 @@ The command line then stamps no pin evidence (`pin_evidence` is
 call either. When nothing is owed, the same file is refused before any client is built.
 
 A pass that is cancelled (`KeyboardInterrupt`, `SystemExit`, a cancelled task) starts
-no owed deletion and re-raises. A pass that ends on a refusal still runs them, and an
+no owed deletion and re-raises. A pass that ends on a refusal still runs them, under the same
+conditions, and an
 owed deletion that was refused or deferred is not lost with the result: the pass
 writes an `image_reconciled` event with the counts `owed_archives_deleted`,
 `owed_archive_delete_failed` and `owed_archives_deferred`, and the result carries the

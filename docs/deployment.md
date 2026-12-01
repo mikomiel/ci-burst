@@ -766,12 +766,12 @@ Notes on the values:
 - The staging bucket and its lifecycle rule are yours: the row of a build records
   the bucket and the key before the upload starts. When the build ends, ci-burst
   deletes that object, and a refused delete stays owed and is retried at the end of
-  every later pass, on the time the pass leaves, so a change of `bucket` or `prefix` does not strand an object that
+  every later pass that leaves no build in flight before its deadline, on the time the pass leaves, so a change of `bucket` or `prefix` does not strand an object that
   S3 had stored by then (a completion that S3 still processes is
   [issue #224](https://github.com/mikomiel/ci-burst/issues/224)), as long as the
   image role may still delete at the old location: its policy scopes
   `s3:DeleteObject` to `<bucket>/<prefix>*`, and a delete that the provider refuses
-  stays owed, and is noted `archive:delete_failed` in every pass, until the grant
+  stays owed, and is noted `archive:delete_failed` in every pass that tries it, until the grant
   covers the old location or the lifecycle rule has removed the object. The
   lifecycle rule is a backstop only. A bucket and prefix that this deployment once
   staged to stays its own after you change `bucket` or `prefix`, for as long as the

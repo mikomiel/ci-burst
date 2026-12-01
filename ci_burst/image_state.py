@@ -168,7 +168,7 @@ class Build:
     archive_owner: str | None = None
     archive_key: str | None = None
     archive_sha256: str | None = None
-    #: When the archive was deleted. A terminal row that names a key and has no such time still owes the deletion.
+    #: When ``DeleteObject`` succeeded, not proof that the key stays empty (issue #224). A terminal row that names a key and has no such time still owes the deletion.
     archive_deleted_at: float | None = None
     #: When a deletion last failed. For diagnosis only: the turn of the owed rows is ``archive_delete_seq``.
     archive_delete_tried_at: float | None = None

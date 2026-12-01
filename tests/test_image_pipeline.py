@@ -5427,6 +5427,24 @@ class OwedArchiveBoundTests(PipelineCase):
         self.assertEqual(len(self.world.arguments("run_instances")), 1)
         self.assert_owed_deletes_follow_the_work(0)
 
+    def test_an_owed_deletion_that_times_out_does_not_hold_a_build_past_its_deadline(self):
+        key = self.owe(1)[0]
+        self.seconds_per_delete = 30
+        self.assertEqual(self.apply()["decision"], "building")
+        build = [row for row in self.builds() if row.id != "owed-00"][0]
+        # The build is resumed with 235 seconds left, and the marker shows 20 seconds before its deadline.
+        # The first read of the pass takes 10 seconds, so its last console poll is at second 190 and leaves the tail time.
+        self.clock.now = build.deadline_at - 235
+        slow = [10]
+        self.world.hooks["describe_instances"] = lambda arguments: self.clock.advance(slow.pop() if slow else 0)
+        self.world.console_plan = [(0.0, WAITING), (build.deadline_at - 20 - build.created_at, READY)]
+        result = self.pipeline.run_until_done()
+        self.assertEqual(len(self.world.arguments("create_image")), 1, result)
+        # The owed deletion waited for the end of the build.
+        self.assertEqual(len(self.owed_deletes(0)), 1)
+        self.assert_owed_deletes_follow_the_work(0)
+        self.assertNotIn(key, self.world.objects)
+
     def test_a_pass_whose_work_uses_the_pass_leaves_no_time_for_an_owed_deletion(self):
         self.owe(3, stuck=range(3))
         result = self.apply()

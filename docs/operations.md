@@ -1259,10 +1259,9 @@ aws s3api delete-object --bucket <archive_bucket> --key <archive_key> \
   --expected-bucket-owner <archive_owner>
 ```
 
-Skip a row with no `archive_owner`, and a row whose location something else has used since,
-unless you can verify that the object is the archive of that build: the same key can hold
-another object. Do not edit the state file: a row stays in the list after you remove its
-object.
+Skip a row with no `archive_owner`, and a row whose location something else has used since:
+the key can hold another object. Do not edit the state file: a row stays in the list after
+you remove its object.
 
 The row also records the account that owned its bucket when the archive was first staged
 (`archive_owner`). Every delete and every stage done again names it as the bucket's expected

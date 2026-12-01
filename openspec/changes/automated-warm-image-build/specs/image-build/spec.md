@@ -194,7 +194,7 @@ The command MUST stream the archive for the resolved sha through a hashing wrapp
 
 #### Scenario: A former staging location stays dedicated
 - **WHEN** docs describe a change of the configured bucket or prefix
-- **THEN** they require that the former location stays exclusive to the deployment until each build that staged there has ended and no pass is running, and that a removed bucket's name is not created again for another use until then, because the end of the build deletes the recorded key whatever object is there
+- **THEN** they require that the former location stays exclusive to the deployment, and that a removed bucket's name is not created again for another use, because the end of the build deletes the recorded key whatever object is there
 
 #### Scenario: A completion that S3 still processes is outside the recorded deletion
 - **WHEN** docs describe `archive_deleted_at`

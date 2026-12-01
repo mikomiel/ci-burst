@@ -1890,7 +1890,7 @@ class StagingOwnerTests(Base):
         )
 
     def test_a_missing_bucket_keeps_the_generic_reason_for_a_delete_and_a_listing(self):
-        # Only the upload maps it: a delete of an owed archive and the stray listing stay as they were.
+        # Only the upload maps it: a delete of an archive and the stray listing stay as they were.
         self.s3.errors["delete_object"] = ProviderError("NoSuchBucket")
         with self.assertRaises(ProviderRefusal) as deleted:
             self.image_aws().delete_object(BUCKET, self.KEY, deadline=None)

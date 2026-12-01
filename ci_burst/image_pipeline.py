@@ -30,8 +30,6 @@ A pass holds the state file's writer lock and runs, in this order:
 3. with no active build, decide and, when a build is due, start it; with one,
    advance it (``building`` to ``imaging`` to ``candidate`` or ``failed``)
 4. retention: the one deletion rule, then the telemetry files
-5. the owed archive deletions, last: after the work above, on the time it leaves,
-   also when the work ended on a refusal (``_Pass._owed_tail``)
 
 The pass that first sees the marker calls ``CreateImage`` before it does any
 other step that is not a read. The builder is terminated only after the image is
@@ -79,71 +77,41 @@ that returns after the build deadline is followed by no other. Two outcomes are 
 launch call itself, because a builder that it started must be recorded, and a listing that shows a builder, which is
 refused whenever it returns (issue #232).
 
-The archive of a build is deleted when the build ends, from the bucket and the
-key its row recorded, and the row records the time (``archive_deleted_at``), which
-is when ``DeleteObject`` succeeded and not proof that the key stays empty: a
-``CompleteMultipartUpload`` that S3 still processes can publish the object after it
-(issue #224). A
-deletion that fails stays owed: ``ImageState.archives_owed`` lists the finished
-builds that name an archive and have no such time, and every pass retries them last
-(``_Pass._owed_tail``), unless it leaves an active build whose builder it has not ended.
-Such a pass starts none: a delete can take its 30 second timeout, and the next pass could
-then read the marker only after the build deadline, or an overdue builder would still run.
-A pass ends the builder of an overdue build in its first step (``_end_overdue``). No clock
-decides it, and a build with no recorded builder holds the deletions back.
-The end of a build deletes its own archive at once. A pass starts at most ``OWED_ARCHIVES_PER_PASS`` of them
-after its own work, on the time that work leaves, and also when the pass ended on a
-refusal: none starts once the pass deadline is less than ``OWED_DELETE_RESERVE_SECONDS``
-away. The owner check of a delete can be the first use of the account of this session, a provider
-call that takes time, so the clock is read again after the check, and once more by the adapter where the
-delete starts (``ImageAws._check_deadline``): a delete that would start inside the reserve does not, and its row
-stays owed. A backlog
-of slow refused deletions cannot take the time that a stage, a decision
-or a build needs. If passes never leave that time, the bucket lifecycle rule stays the
-backstop. A refused
-one takes the next place in ``archive_delete_seq`` (and records its time, for diagnosis) and goes behind the
-rows not yet tried and the rows tried before it, so it cannot keep another row from its turn, whatever the
-clock does. The row also records the account that owned its bucket when it was first staged (``archive_owner``).
-Every S3 call about the archive names it, and no call is made about the archive of a row whose owner is not the
-account of this session, or is unknown: a stage done again is refused (``IMAGE_STAGING_OWNER_CHANGED``) and a
-delete counts as failed and stays owed. A stage done again that S3 refuses for the bucket is refused the same
-way, with no failure counted: ``IMAGE_STAGING_BUCKET_DENIED``, or ``IMAGE_STAGING_BUCKET_MISSING`` when the
-bucket that the row recorded no longer exists. Rows that the
-bound left are noted ``archive:delete_deferred``.
+The archive of a build is deleted when the build ends, from the bucket and the key its row recorded, and the row
+records the time (``archive_deleted_at``), which is when ``DeleteObject`` succeeded and not proof that the key stays
+empty: a ``CompleteMultipartUpload`` that S3 still processes can publish the object after it (issue #224). A deletion
+that fails is noted ``archive:delete_failed``, the row keeps no such time, and no later pass retries it: the archive
+stays until the operator removes it. The row also records the account that owned its bucket when it was first staged
+(``archive_owner``). Every S3 call about the archive names it, and no call is made about the archive of a row whose
+owner is not the account of this session, or is unknown: a stage done again is refused
+(``IMAGE_STAGING_OWNER_CHANGED``) and a delete counts as failed. A stage done again that S3 refuses for the bucket is
+refused the same way, with no failure counted: ``IMAGE_STAGING_BUCKET_DENIED``, or ``IMAGE_STAGING_BUCKET_MISSING``
+when the bucket that the row recorded no longer exists.
 
-The stray archives (older than an hour, named by no row) are swept in reconcile, before the work of the pass, and
-a pass that starts with an active build makes none, because the listing and its owner lookup would delay or stop
-the pass that has to settle that build. The sweep has a bound of its own: no delete starts once the pass is
-``STRAY_SWEEP_SECONDS`` old. Two clocks measure that age, and the first to reach it stops the sweep: the wall
-clock, and elapsed time on a monotonic clock, which a wall clock that is stepped back cannot stretch. The adapter evaluates both where the delete starts
-(``ImageAws._check_deadline``, ``stop``), and the pass reads the monotonic clock before each delete too, as an early
-stop that saves the call. The sweep then stops and the pass notes ``archive:sweep_deferred``. That is the one bound
-that elapsed time measures: the pass deadline, the build deadline and the cutoff of the owed deletions are times on
-the wall clock, as every persisted time is, and a wall clock that is stepped back stretches them. The bound is a
-time, not a count, so it holds for many quick deletes and for a few slow ones. It bounds when a delete starts, not
-when the last one ends: that one can run for the timeouts of the SDK client, and a credential refresh inside the SDK
-can add to them. The work and the owed deletions run on the time that is left, and the last start of an owed
-deletion is the pass deadline minus the reserve (200 seconds). Four limits remain. (1) The listing reads every page
-before the first delete, and only the pass deadline bounds it; a listing that returns after the bound is followed by
-no delete. (2) A pass whose reads before the sweep take the bound or longer sweeps nothing. (3) Slow stray deletes
-can push the work of a pass past 200 seconds, and the pass then loses its owed turn, as one whose work ends after
-200 seconds does with or without strays. (4) The sweep keeps no record of its attempts and the listing is in key
-order, so a stray at the front whose delete times out in every pass can keep the strays behind it unswept. All four
-cost storage only: the strays wait for a later pass, and the bucket lifecycle rule stays the backstop.
+The stray archives (older than an hour, and not one that a row names with no recorded deletion) are swept in
+reconcile, before the work of the pass, and a pass that starts with an active build makes none, because the listing
+and its owner lookup would delay or stop the pass that has to settle that build. The sweep has a bound of its own: no
+delete starts once the pass is ``STRAY_SWEEP_SECONDS`` old. Two clocks measure that age, and the first to reach it
+stops the sweep: the wall clock, and elapsed time on a monotonic clock, which a wall clock that is stepped back cannot
+stretch. The adapter evaluates both where the delete starts (``ImageAws._check_deadline``, ``stop``), and the pass
+reads the monotonic clock before each delete too, as an early stop that saves the call. The sweep then stops and the
+pass notes ``archive:sweep_deferred``. That is the one bound that elapsed time measures: the pass deadline and the
+build deadline are times on the wall clock, as every persisted time is, and a wall clock that is stepped back
+stretches them. The bound is a time, not a count, so it holds for many quick deletes and for a few slow ones. It
+bounds when a delete starts, not when the last one ends: that one can run for the timeouts of the SDK client, and a
+credential refresh inside the SDK can add to them. The work runs on the time that is left. Three limits remain. (1)
+The listing reads every page before the first delete, and only the pass deadline bounds it; a listing that returns
+after the bound is followed by no delete. (2) A pass whose reads before the sweep take the bound or longer sweeps
+nothing. (3) The sweep keeps no record of its attempts and the listing is in key order, so a stray at the front whose
+delete times out in every pass can keep the strays behind it unswept. All three cost storage only: the strays wait for
+a later pass.
 
 The gate requirement (``IMAGE_GATE_REQUIRED``: neither a gate command nor the
 opt-out ``allow_no_gate``) guards a launch, not a build that has a row. ``plan``
 and an applying pass are refused before any client is built, except an applying
-pass whose state file holds a build in flight or an archive deletion that is
-owed: it settles them, and refuses every launch it would make, a new build or a
-stage that is done again, with the same code and no failure counted. A pass that
-starts with no build in flight (it runs only because a deletion is owed) is a
-cleanup pass: it runs the bounded owed deletions, and then answers ``refused`` with
-the gate requirement. It reads nothing else, neither the pin, the builders, the
-stray archives, the images and the retention of the provider nor any file of the
-forge, so an unrelated refusal of those reads cannot hide its result. The pin
-fields that it did not read are ``None``, ``retention`` is ``None`` and the result carries ``cleanup_only: true``,
-so that the command line stamps no pin evidence.
+pass whose state file holds a build in flight: it settles that build, and refuses
+every launch it would make, a new build or a stage that is done again, with the
+same code and no failure counted.
 
 The pass deadline bounds the reads of the forge too. The forge client puts no
 deadline on a read of a basis file, so the clock is read before each request:
@@ -188,7 +156,6 @@ from .aws import (
     IMAGE_BUILD_TAG,
     IMAGE_STAGING_BUCKET_DENIED,
     IMAGE_STAGING_BUCKET_MISSING,
-    READ_TIMEOUT_SECONDS,
 )
 from .errors import DeadlineRefusal, ImageRefusal, ProviderRefusal, Refusal
 from .export import _label, _write_atomic
@@ -206,8 +173,8 @@ CONSOLE_POLL_SECONDS = 30
 CLEANUP_RESERVE_SECONDS = 30
 SUPERVISOR_SLEEP_SECONDS = 30
 
-#: An object under the staging prefix that is not the active archive goes once it
-#: is strictly older than this.
+#: An object under the staging prefix that no row names with no recorded deletion
+#: goes once it is strictly older than this.
 STRAY_ARCHIVE_AGE_SECONDS = 3600
 #: The sweep of stray archives starts no delete once the pass is this old, by the wall clock or by elapsed time on a
 #: monotonic clock, whichever reaches it first. The pass checks the monotonic clock before each delete, and the adapter
@@ -215,13 +182,6 @@ STRAY_ARCHIVE_AGE_SECONDS = 3600
 #: A deletion that is quick takes milliseconds, so the bound only matters when deletes are slow. It bounds the start
 #: of the deletes and nothing else; the module docstring lists the limits.
 STRAY_SWEEP_SECONDS = 30
-#: One pass starts at most this many owed archive deletions, after its own work and on the time that work leaves. A
-#: deletion starts only while the clock is before the pass deadline minus ``OWED_DELETE_RESERVE_SECONDS``: the read
-#: timeout of the SDK client, which one delete can use up, and a margin. The clock is read again after the owner
-#: check, which can ask the provider for the account first, and once more by the adapter where the delete starts. A
-#: backlog of slow refused deletions cannot take the time that a stage, a decision or a build needs.
-OWED_ARCHIVES_PER_PASS = 8
-OWED_DELETE_RESERVE_SECONDS = READ_TIMEOUT_SECONDS + 10
 
 #: EC2 can answer "no such instance" for a few seconds after ``RunInstances``. A
 #: builder that is not listed within this long of being recorded is not treated
@@ -250,7 +210,7 @@ IMAGE_CREDENTIAL_SHORT = "IMAGE_CREDENTIAL_SHORT"
 IMAGE_INPUTS_CHANGED = "IMAGE_INPUTS_CHANGED"
 #: The row records the account that owned its bucket (``archive_owner``), and this pass runs in another one, or the
 #: row records none. No S3 call is made about the archive of such a row. A stage done again is refused like
-#: ``IMAGE_STAGING_BUCKET_DENIED``; a delete counts as failed and stays owed.
+#: ``IMAGE_STAGING_BUCKET_DENIED``; a delete counts as failed.
 IMAGE_STAGING_OWNER_CHANGED = "IMAGE_STAGING_OWNER_CHANGED"
 
 #: The refusals that end a start without a failed build. Both are checked before anything is staged and again
@@ -558,17 +518,7 @@ _EVENT_FIELDS = {
         {"build_id", "reason", "image_id", "digest", "duration_seconds", "drift_fields", "framed_tail"}
     ),
     "image_reconciled": frozenset(
-        {
-            "builders_terminated",
-            "archives_deleted",
-            "owed_archives_deleted",
-            "owed_archive_delete_failed",
-            "owed_archives_deferred",
-            "images_recorded",
-            "builder_adopted",
-            "image_adopted",
-            "build_id",
-        }
+        {"builders_terminated", "archives_deleted", "images_recorded", "builder_adopted", "image_adopted", "build_id"}
     ),
     "image_pruned": frozenset({"deregistered", "snapshots_deleted", "failed", "skipped"}),
     "image_blocked": frozenset({"consecutive_failures", "build_id"}),
@@ -820,11 +770,8 @@ class ImagePipeline:
     ``IMAGE_BASIS_PATH_MISSING``, ``IMAGE_BUILD_TEMPLATE_UNSAFE``,
     ``IMAGE_USERDATA_TOO_LARGE`` in ``plan``, ``IMAGE_STATE_LOCKED`` and every
     provider read that fails) are raised. ``IMAGE_GATE_REQUIRED`` is raised by
-    ``plan`` and by an applying pass whose state holds no build in flight and no
-    archive deletion that is owed. A pass that settles either is not refused for
-    it. One that starts with no build in flight (a cleanup pass, for an owed
-    deletion) runs the deletions and answers ``refused`` with that code. One that
-    starts with a build in flight answers the verdict of that build, and answers
+    ``plan`` and by an applying pass whose state holds no build in flight. A pass
+    that starts with a build in flight answers the verdict of that build, and answers
     ``refused`` with that code only for a launch it would make: a stage done
     again. The answers of the trigger rules, and the two refusals of a start
     (``START_REFUSALS``), are returned as the decision ``refused`` with a
@@ -865,21 +812,16 @@ class ImagePipeline:
         warm = self._image.warm
         return not warm.gate_command and not warm.allow_no_gate
 
-    def _settlement_pending(self):
-        """Whether the state file holds work that only an applying pass can settle. It reads and creates nothing.
+    def _build_in_flight(self):
+        """Whether the state file holds a build of this deployment that is not over. It reads and creates nothing.
 
-        That is a build of this deployment that is not over, or the deletion of an archive that a finished build
-        still owes (``ImageState.archives_owed``). A state that the caller opened (the command line opens it for
-        writing and holds the writer lock) is read as it is and left open. A closed one is opened for reading only,
-        for this one read. An absent file holds neither.
+        A state that the caller opened (the command line opens it for writing and holds the writer lock) is read as
+        it is and left open. A closed one is opened for reading only, for this one read. An absent file holds no build.
         """
         opened = not self._state.available
         present = self._state.connect_readonly() if opened else True
         try:
-            if not present:
-                return False
-            deployment = self._config.deployment
-            return self._state.active_build(deployment) is not None or bool(self._state.archives_owed(deployment))
+            return present and self._state.active_build(self._config.deployment) is not None
         finally:
             if opened:
                 self._state.close()
@@ -888,19 +830,12 @@ class ImagePipeline:
         """The checks that need no network, then the warm script's bytes.
 
         The gate requirement guards a new launch. A missing gate refuses every entry point except an applying pass
-        that finds a build in flight or an archive deletion owed: that pass settles them and launches nothing new
-        (``_Pass._start_refusal``, and ``_Pass._run`` for a pass with no build).
+        that finds a build in flight: that pass settles the build and launches nothing new (``_Pass._start_refusal``).
         """
-        if self._gate_missing():
-            if not (apply and self._settlement_pending()):
-                raise ImageRefusal(
-                    IMAGE_GATE_REQUIRED, "image.warm.gate_command is empty and image.warm.allow_no_gate is false"
-                )
-            # A cleanup pass needs no script, so the pass reads it only when it settles a build (``_Pass._run``).
-            return self._script
-        return self._load_script()
-
-    def _load_script(self):
+        if self._gate_missing() and not (apply and self._build_in_flight()):
+            raise ImageRefusal(
+                IMAGE_GATE_REQUIRED, "image.warm.gate_command is empty and image.warm.allow_no_gate is false"
+            )
         if self._script is None:
             self._script = image.shipped_script()
         return self._script
@@ -1123,13 +1058,10 @@ class ImagePipeline:
         point (such as ``IMAGE_GATE_REQUIRED``) leaves a caller's state to its
         caller. Without a gate command or the opt-out the pass is refused
         (``IMAGE_GATE_REQUIRED``) before any client is built, unless the state
-        holds a build in flight or an archive deletion that a finished build
-        owes. The pass then settles what the state holds and starts no build.
-        With no build in flight at its start it is a cleanup pass: it runs the
-        owed deletions and answers ``refused`` (``cleanup_only``). With a build
-        in flight at its start it answers the verdict of that build (``building``,
-        ``imaging``, ``candidate`` or ``failed``). It answers ``refused`` only for
-        a launch it would make: a stage done again.
+        holds a build in flight: the pass then settles that build and starts no
+        other. It answers the verdict of that build (``building``, ``imaging``,
+        ``candidate`` or ``failed``), and ``refused`` only for a launch it would
+        make: a stage done again.
         """
         if not self._image.enabled:
             return {"decision": DISABLED}
@@ -1202,53 +1134,20 @@ class _Pass:
         #: The reason a check refused the start of a build, else ``None``. The pass then answers ``refused``.
         self.refused = None
         self.check = {}
-        #: The reconcile summary of the result, which the owed tail adds its count to. It is not the result's until
-        #: reconcile has made it.
-        self.summary = self._reconcile_summary()
-        #: True once the owed deletions ran: the cleanup-only pass runs them inside its own work.
-        self.owed_done = False
-        #: The ids of the rows whose archive delete this pass has attempted, whatever the outcome: the end of a build
-        #: records its own, and ``_delete_owed`` skips them. The persisted ``archive_delete_seq`` orders the
-        #: rows (``ImageState.archives_owed``).
-        self.delete_attempted = set()
 
     def run(self):
         try:
             result = self._run()
-        except BaseException as error:
-            # The owed deletions, the counters and the metrics also belong to a pass that raised. A failure of
-            # their own must not hide the failure that ended the pass. A cancellation (``KeyboardInterrupt``,
-            # ``SystemExit``, ``CancelledError``: a ``BaseException`` that is no ``Exception``) starts no delete.
+        except BaseException:
+            # The counters and the metrics also describe a pass that raised. A
+            # failure of their own must not hide the failure that ended the pass.
             try:
-                if isinstance(error, Exception):
-                    self._owed_tail()
                 self._publish(checked=False)
             except Exception:  # noqa: BLE001 - the original error is re-raised below
                 pass
             raise
-        self._owed_tail()
         self._publish(checked=True)
         return result
-
-    def _owed_tail(self):
-        """The last step of every pass: the owed archive deletions, on the time that the pass's own work left.
-
-        It runs after the work whether that returned or raised an ``Exception``, so a pass that ended on a refusal (an
-        overdue build whose listing is denied, say) still retries them. It starts none while a build is active whose
-        builder this pass has not ended (``_delete_owed``). A cancellation does not reach it (``run``).
-        The counts of what it did, refused or deferred are written as an event, so they stay visible when no result
-        is returned. It never changes the result or the error of the work: the
-        count and the notes join the result that was built (``self.summary`` and ``self.notes`` are the objects
-        in it), and a failure of its own is noted and goes no further. The cleanup-only pass ran its own.
-        """
-        if self.owed_done or self.aws is None:
-            return
-        try:
-            self._delete_owed(self.summary)
-        except Exception:  # noqa: BLE001 - the tail must not replace the result or the error of the pass
-            self._note("archive:delete_tail_failed")
-        finally:
-            self._owed_event(self.summary)
 
     def _publish(self, *, checked):
         """Write the check time (after a pass that finished), the counters and the metrics."""
@@ -1259,14 +1158,8 @@ class _Pass:
         self.tele.write_metrics(self.s, now)
 
     def _run(self):
-        cleanup_only = self.p._gate_missing() and self.s.active_build(self.dep) is None
-        if self.script is None and not cleanup_only:
-            self.script = self.p._load_script()
         self.aws = self.p._aws_factory()
-        if cleanup_only:
-            return self._cleanup_only()
         reconcile = self._reconcile()
-        self.summary = reconcile
         pin = self.p._pin_facts(self.aws, self.deadline)
         if pin.image_id is not None:
             self.s.pin_observe(pin.version, pin.image_id)
@@ -1303,37 +1196,6 @@ class _Pass:
             "notes": self.notes,
         }
 
-    def _cleanup_only(self):
-        """The pass that runs without a gate and with no build in flight, only because a deletion is owed.
-
-        It runs the bounded owed deletions and answers ``refused`` with ``IMAGE_GATE_REQUIRED``. It reads nothing
-        else from the provider (no pin, no builders, no stray archives, no images, no retention) and nothing from the
-        forge, so an unrelated refusal of those reads cannot hide the result. Without a gate, a pass with nothing in
-        flight was refused before any client was built, so skipping them loses nothing. The result keeps its shape:
-        the pin fields that were not read are ``None``, ``retention`` is ``None`` and ``cleanup_only`` is true.
-        """
-        summary = self._reconcile_summary()
-        try:
-            self._delete_owed(summary)
-        finally:
-            self._owed_event(summary)
-        pin = _Pin(self.p._config.aws.launch_template_version, None, None, None)
-        self.refused = IMAGE_GATE_REQUIRED
-        self._check_event(REFUSED, IMAGE_GATE_REQUIRED, None, pin)
-        return {
-            "decision": REFUSED,
-            "reason": IMAGE_GATE_REQUIRED,
-            "forced": self.force,
-            "build": None,
-            "pin": _pin_summary(pin),
-            "reconcile": summary,
-            "retention": None,
-            "control": _control_summary(self.s.control_get()),
-            "notes": self.notes,
-            #: Tells the caller that no pin was read: the command line stamps no pin evidence after this pass.
-            "cleanup_only": True,
-        }
-
     def _check_event(self, decision, reason, build, pin):
         self.tele.event(
             "image_check",
@@ -1359,13 +1221,18 @@ class _Pass:
         """Clean up first, before any transition. Nothing here depends on the forge."""
         s, aws, dep = self.s, self.aws, self.dep
         now = self.clock()
-        summary = self._reconcile_summary()
+        summary = {
+            "builders_terminated": 0,
+            "archives_deleted": 0,
+            "images_recorded": 0,
+            "builder_adopted": False,
+            "image_adopted": False,
+            "failures": [],
+        }
         active = s.active_build(dep)
         # The first step of the pass, before any read that can fail: the builder of a build that is past its
         # deadline goes. The state machine below ends the build itself, with the code of the deadline.
         self._end_overdue(active, now, summary)
-        # The archives that finished builds still owe are not deleted here: a delete that times out would take
-        # 30 seconds of the work that follows. ``_owed_tail`` runs them after it.
         # Builders. The state machine owns the active build's builder. Every
         # other builder is terminated. A builder tagged with the active build's
         # id that the row does not know yet is the one a crash between
@@ -1390,17 +1257,21 @@ class _Pass:
             self.terminated_foreign = len(foreign)
             self.tele.leak("builder", len(foreign))
         # Stray archives. A pass with an active build lists none: the listing asks for the account first, and either
-        # call would delay or stop the pass that has to settle that build. A stray: not one that a finished build still
-        # owes (whether or not the bound reached it in this pass: its retries and their timestamps belong to
-        # ``_delete_owed``), and older than an hour. The listing is bounded by the pass deadline and ends before the
-        # first delete, so the deletes have a bound of their own: none starts once the pass is ``STRAY_SWEEP_SECONDS`` old, whether the listing
-        # returned late or the deletes before it were slow. Two clocks measure that age, and the first to reach it
-        # stops the sweep: the wall clock (``sweep_until``) and elapsed time on the monotonic clock (``_sweep_over``),
-        # because a wall clock that is stepped back would stretch the first. The adapter evaluates both where each
-        # delete starts (``stop``), because time passes between this loop and that point; the read here is an early
-        # stop that saves the call. A stray that the bound leaves is swept by a later pass.
+        # call would delay or stop the pass that has to settle that build. A stray: older than an hour, and not one that
+        # a row names with no recorded deletion. The delete of such an archive was refused, or never ran, at the end of
+        # its build, and no later pass retries it. The listing is bounded by the pass deadline and ends before the first
+        # delete, so the deletes have a bound of their own: none starts once the pass is ``STRAY_SWEEP_SECONDS`` old,
+        # whether the listing returned late or the deletes before it were slow. Two clocks measure that age, and the
+        # first to reach it stops the sweep: the wall clock (``sweep_until``) and elapsed time on the monotonic clock
+        # (``_sweep_over``), because a wall clock that is stepped back would stretch the first. The adapter evaluates
+        # both where each delete starts (``stop``), because time passes between this loop and that point; the read here
+        # is an early stop that saves the call. A stray that the bound leaves is swept by a later pass.
         storage = self.cfg.storage
-        keep = {row.archive_key for row in s.archives_owed(dep) if row.archive_bucket == storage.bucket}
+        keep = {
+            row.archive_key
+            for row in s.builds(dep)
+            if row.archive_bucket == storage.bucket and row.archive_deleted_at is None
+        }
         sweep_until = self.started_at + STRAY_SWEEP_SECONDS
         prefix = _archive_prefix(storage.prefix)
         strays = [] if active is not None else aws.list_objects(storage.bucket, prefix, deadline=self.deadline)
@@ -1414,7 +1285,7 @@ class _Pass:
                     raise DeadlineRefusal("the stray sweep")
                 aws.delete_object(storage.bucket, stored.key, deadline=sweep_until, stop=self._sweep_over)
             except DeadlineRefusal:
-                self._note("archive:sweep_deferred")
+                self.notes.append("archive:sweep_deferred")
                 break
             except ProviderRefusal as refusal:
                 summary["failures"].append(refusal.reason)
@@ -1457,7 +1328,6 @@ class _Pass:
         if (
             summary["builders_terminated"]
             or summary["archives_deleted"]
-            or summary["owed_archives_deleted"]
             or summary["images_recorded"]
             or summary["builder_adopted"]
             or summary["image_adopted"]
@@ -1466,102 +1336,12 @@ class _Pass:
                 "image_reconciled",
                 builders_terminated=summary["builders_terminated"],
                 archives_deleted=summary["archives_deleted"],
-                owed_archives_deleted=summary["owed_archives_deleted"],
                 images_recorded=summary["images_recorded"],
                 builder_adopted=summary["builder_adopted"],
                 image_adopted=summary["image_adopted"],
                 build_id=active.id if active is not None else None,
             )
         return summary
-
-    @staticmethod
-    def _reconcile_summary():
-        return {
-            "builders_terminated": 0,
-            "archives_deleted": 0,
-            "owed_archives_deleted": 0,
-            "owed_archive_delete_failed": 0,
-            "owed_archives_deferred": 0,
-            "images_recorded": 0,
-            "builder_adopted": False,
-            "image_adopted": False,
-            "failures": [],
-        }
-
-    def _delete_owed(self, summary):
-        """Retry the owed archive deletions, within the bound of the pass.
-
-        At most ``OWED_ARCHIVES_PER_PASS`` start, none once the pass deadline is less than
-        ``OWED_DELETE_RESERVE_SECONDS`` away, and none while a build is active whose builder this pass has not ended
-        (``_end_overdue``): the time of a delete would delay the next pass, which that build needs. No clock decides it,
-        because a deadline can pass in any read and the wall clock can step back, and a build with no recorded builder
-        may have one that the refused listing would have shown. The clock is read before each delete, and again after its owner check
-        (``_delete_archive``), which can be the first use of the account and so take time, and once more by the adapter
-        after it built its S3 client. ``ImageState.archives_owed`` lists the rows never tried first, then the
-        least recently tried, so a deletion that stays refused cannot keep a newer row from its turn. A row whose
-        delete this pass attempted (``delete_attempted``) is not tried again in it. The rows that the bound left, and
-        the row whose owner check or client build ended inside the reserve, stay owed and are noted as
-        ``archive:delete_deferred``.
-        """
-        self.owed_done = True
-        # A row whose delete was attempted in this pass already, for instance at the end of its own build, is not
-        # tried again. The set lives in memory, so a clock that moved does not decide it.
-        rows = [row for row in self.s.archives_owed(self.dep) if row.id not in self.delete_attempted]
-        build = self.s.active_build(self.dep)
-        most = OWED_ARCHIVES_PER_PASS if build is None or build.builder_id in self.ended else 0
-        cutoff = self.deadline - OWED_DELETE_RESERVE_SECONDS
-        started = 0
-        for index, owed in enumerate(rows):
-            outcome = None
-            if started < most and self.clock() < cutoff:
-                started += 1
-                outcome = self._delete_archive(owed, not_after=cutoff)
-            if outcome is None:
-                # No delete started: a build is in flight, the bound is met, or the owner check or the client build of this row ended inside
-                # the reserve.
-                self._note("archive:delete_deferred")
-                summary["owed_archives_deferred"] += len(rows) - index
-                break
-            # Each outcome is counted as its attempt ends, so that a later attempt that raises (a state write that
-            # fails, say) leaves the counts of the earlier ones for ``_owed_event``.
-            if outcome:
-                summary["owed_archives_deleted"] += 1
-                self.tele.leak("archive", 1)
-            else:
-                summary["owed_archive_delete_failed"] += 1
-
-    def _owed_event(self, summary):
-        """The event of the owed deletions: counts only, never a key or a bucket. Nothing is written for none.
-
-        It runs in a ``finally`` after the deletions, so it never raises: a failure of its own is noted, and cannot
-        replace the error that the deletions or the pass ended on.
-        """
-        counts = (
-            summary["owed_archives_deleted"],
-            summary["owed_archive_delete_failed"],
-            summary["owed_archives_deferred"],
-        )
-        if not any(counts):
-            return
-        try:
-            self.tele.event(
-                "image_reconciled",
-                builders_terminated=0,
-                archives_deleted=0,
-                owed_archives_deleted=counts[0],
-                owed_archive_delete_failed=counts[1],
-                owed_archives_deferred=counts[2],
-                images_recorded=0,
-                builder_adopted=False,
-                image_adopted=False,
-                build_id=None,
-            )
-        except Exception:  # noqa: BLE001 - see the docstring
-            self._note("archive:delete_tail_failed")
-
-    def _note(self, note):
-        if note not in self.notes:
-            self.notes.append(note)
 
     def _end_overdue(self, build, now, summary):
         """Terminate the builder of an active build whose deadline has come, once per pass.
@@ -2303,54 +2083,25 @@ class _Pass:
             blocked=control.blocked,
         )
 
-    def _delete_archive(self, build, *, not_after=None):
+    def _delete_archive(self, build):
         """Delete the archive that the row names, at the bucket and the key it recorded, and record the deletion.
 
-        The result says how the call ended: ``True`` when S3 answered the delete as done (no proof that the key stays
-        empty, issue #224), ``False`` when it failed, and ``None`` when it did not start (``not_after``). A failure here is no failed build: the row stays owed
-        (``ImageState.archives_owed``) and ``_reconcile`` of every later pass tries again. S3 answers a delete of a
-        key that was never written as a success, so a row whose upload never happened settles at the first try.
-
-        The owner check can be the first use of the account in this session, a provider call that takes time, and the
-        first S3 call of the session builds its client, which takes time too. With ``not_after`` set, the adapter reads
-        it where the lookup starts, the clock is read once the check has returned (with an answer or a refusal), and the
-        adapter reads it again where the delete starts (``ImageAws._check_deadline``): a lookup or a delete that would
-        start at or after it does not start. The row is then left as it was (not tried, still owed) for a later pass.
+        It is tried once, as the build ends. A failure here is no failed build: the pass notes it, the row keeps no
+        ``archive_deleted_at``, and no later pass tries again. S3 answers a delete of a key that was never written as a
+        success, so a row whose upload never happened is recorded as deleted.
         """
         if not build.archive_key or not build.archive_bucket:
-            return False
-        # Before the call: an attempt that ends in an error that is no refusal is an attempt too.
-        self.delete_attempted.add(build.id)
+            return
         try:
             # No call is made about the archive of a row that another account owns, or that records no owner.
-            try:
-                self._check_archive_owner(build, deadline=not_after)
-                refused = None
-            except ProviderRefusal as refusal:
-                refused = refusal
-            # One reading of the clock decides either outcome of the lookup: one that returns at or after the cutoff,
-            # with an answer or a refusal, started no delete and leaves the row as it was.
-            if not_after is not None and self.clock() >= not_after:
-                self.delete_attempted.discard(build.id)
-                return None
-            if refused is not None:
-                raise refused
-            self.aws.delete_object(
-                build.archive_bucket, build.archive_key, owner=build.archive_owner, deadline=not_after
-            )
-        except DeadlineRefusal:
-            # The client of the first STS or S3 call was built, or failed to build, after the cutoff, so the adapter
-            # did not call the lookup or the delete: it never started, as in the check above.
-            self.delete_attempted.discard(build.id)
-            return None
+            self._check_archive_owner(build)
+            self.aws.delete_object(build.archive_bucket, build.archive_key, owner=build.archive_owner, deadline=None)
         except ProviderRefusal as refusal:
-            self.s.mark_archive_delete_tried(build.id, self.clock())
-            self._note("archive:delete_failed")
+            self.notes.append("archive:delete_failed")
             if refusal.reason == IMAGE_STAGING_OWNER_CHANGED:
-                self._note("archive:owner_changed")
-            return False
+                self.notes.append("archive:owner_changed")
+            return
         self.s.mark_archive_deleted(build.id, self.clock())
-        return True
 
     # -- retention -----------------------------------------------------------------
     def _retention(self):

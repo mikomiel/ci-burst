@@ -747,7 +747,7 @@ Notes on the values:
   so the deletion that ci-burst records as done would not remove the archive.
   ci-burst does not check this setting. Suspending versioning does not remove the
   noncurrent versions that already exist. The rule also applies to an old bucket that
-  build rows still name.
+  a build in flight still names.
 - Every S3 call that ci-burst makes against a staging bucket names the account of the image
   role as the bucket's expected owner (`ExpectedBucketOwner`), which it reads once per pass
   from `sts:GetCallerIdentity` and which asks for no permission. The row of a build records
@@ -757,7 +757,7 @@ Notes on the values:
   its GET (`WARM_SRC_OWNER`, see [warm-image.md](warm-image.md#inputs)). A
   pass whose role is in another account than the one that staged the archive makes no S3
   call about it: a stage done again ends refused with `IMAGE_STAGING_OWNER_CHANGED`, and a
-  delete counts as failed and stays owed, even where a bucket of that name exists in the new
+  delete is noted as failed, even where a bucket of that name exists in the new
   account. A bucket name that was released and now belongs to another account is refused with
   `IMAGE_STAGING_BUCKET_DENIED`, never written to or deleted from, and never retried without
   the owner. The staging bucket must therefore be in the account of the image role. The build policy carries the same bound
@@ -765,24 +765,26 @@ Notes on the values:
   with that account.
 - The staging bucket and its lifecycle rule are yours: the row of a build records
   the bucket and the key before the upload starts. When the build ends, ci-burst
-  deletes that object, and a refused delete stays owed and is retried at the end of
-  every later pass that leaves no active build whose builder it has not ended, on the time the pass leaves, so a change of `bucket` or `prefix` does not strand an object that
+  deletes that object once, so a change of `bucket` or `prefix` does not strand an object that
   S3 had stored by then (a completion that S3 still processes is
   [issue #224](https://github.com/mikomiel/ci-burst/issues/224)), as long as the
   image role may still delete at the old location: its policy scopes
-  `s3:DeleteObject` to `<bucket>/<prefix>*`, and a delete that the provider refuses
-  stays owed, and is noted `archive:delete_failed` in every pass that tries it, until the grant
-  covers the old location or the lifecycle rule has removed the object. The
-  lifecycle rule is a backstop only. A bucket and prefix that this deployment once
-  staged to stays its own after you change `bucket` or `prefix`, for as long as the
-  image state file is in use: a retry deletes the recorded key, whatever object is
-  there. Do not give the old location to anything else, do not restore objects into
-  it, and when you remove the old bucket, do not create one of that name again for
-  another use. Give each
+  `s3:DeleteObject` to `<bucket>/<prefix>*`. A refused deletion is noted
+  `archive:delete_failed` and is not retried. The archive stays until you remove it, or
+  until a lifecycle rule that you put on the bucket does: ci-burst ships none, and the
+  [pilot checklist](pilot-checklist.md) asks for one of 7 days on the prefix.
+  [operations.md](operations.md#leaked-builders-and-the-backstop) says where to find the
+  archive. The lifecycle rule is a backstop only. A bucket and prefix that this deployment
+  staged to stays its own after you change `bucket` or `prefix`, for as long as a build
+  that staged there is in flight: the end of the build deletes the recorded key, whatever
+  object is there. Until then, do not give the old location to anything else, do not
+  restore objects into it, and when you remove the old bucket, do not create one of that
+  name again for another use. Give each
   deployment a prefix of its own that nothing else uses: no other deployment, tool
   or person writes under it, and no prefix of another deployment is the same as
-  yours, inside it or around it. Every applying pass deletes each object under the
-  prefix that is more than one hour old, except the archive of the active build,
+  yours, inside it or around it. Every applying pass that starts with no active build
+  deletes each object under the prefix that is more than one hour old, except an archive
+  that a build row names with no recorded deletion,
   but starts no delete once the pass is 30 seconds old (a backlog that does not fit takes
   several passes, and a pass whose listing of the prefix returns after that time deletes
   nothing), and it checks neither the name of the key nor who wrote the object. A prefix

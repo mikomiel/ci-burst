@@ -35,7 +35,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
-from ci_burst import aws as aws_module, image, image_pipeline
+from ci_burst import image, image_pipeline
 from ci_burst.aws import (
     BASIS_DIGEST_TAG,
     BUILD_ID_TAG,
@@ -50,8 +50,6 @@ from ci_burst.config import load
 from ci_burst.errors import DeadlineRefusal, ObservationRefusal, ProviderRefusal, Refusal
 from ci_burst.forgejo import BranchHead
 from ci_burst.image_pipeline import (
-    OWED_ARCHIVES_PER_PASS,
-    OWED_DELETE_RESERVE_SECONDS,
     PASS_DEADLINE_SECONDS,
     STRAY_SWEEP_SECONDS,
     ImagePipeline,
@@ -732,8 +730,8 @@ class WorldSts:
 class UncachedAccountAws(ImageAws):
     """The real adapter on the world's clients, handed no account: its first ``account_id`` is a call to ``sts``.
 
-    ``WorldAws`` injects the account, so a pass never waits for it. Here the first use of the account, which can be the
-    owner check of an owed delete, pays for the lookup, and the adapter caches the answer as it does in a real pass.
+    ``WorldAws`` injects the account, so a pass never waits for it. Here the first use of the account pays for the
+    lookup, and the adapter caches the answer as it does in a real pass.
     """
 
     def __init__(self, world, sts):
@@ -743,43 +741,6 @@ class UncachedAccountAws(ImageAws):
             clients={"ec2": world.ec2, "s3": world.s3, "sts": sts},
             clock=world.clock,
             expiry=world.clock() + world.credential_life,
-        )
-
-
-class SlowClientSession:
-    """The session of an adapter that has no S3 client yet: building the first one takes ``seconds`` of the clock.
-
-    ``sts`` is the STS client that it builds, for an adapter that has no account either.
-    """
-
-    def __init__(self, world, seconds, sts=None):
-        self.w = world
-        self.seconds = seconds
-        self.sts = sts
-        self.built = []
-
-    def client(self, service, region_name=None, config=None):
-        self.built.append(service)
-        self.w.clock.advance(self.seconds)
-        return {"ec2": self.w.ec2, "s3": self.w.s3, "sts": self.sts}[service]
-
-
-class LazyClientAws(ImageAws):
-    """The real adapter on the world's EC2 client and no S3 client: its first S3 call builds one, from ``session``.
-
-    ``WorldAws`` hands the adapter both clients, so a pass never waits to build one. Here the first S3 call, which can
-    be an owed delete, pays for the client, as it does in a real pass.
-    """
-
-    def __init__(self, world, session):
-        super().__init__(
-            REGION,
-            PROFILE,
-            clients={"ec2": world.ec2},
-            clock=world.clock,
-            expiry=world.clock() + world.credential_life,
-            account=world.account,
-            session_factory=lambda profile: session,
         )
 
 
@@ -3527,7 +3488,6 @@ class FailureTests(PipelineCase):
         self.assertEqual(self.world.arguments("terminate_instances"), [])
         self.assertEqual(self.world.objects, {})
         self.assertIsNotNone(build.archive_deleted_at)
-        self.assertEqual(self.query(lambda state: state.archives_owed(DEPLOYMENT)), [])
         self.assertEqual(self.control().consecutive_failures, 1)
         return build
 
@@ -4882,8 +4842,8 @@ class ResumeTests(PipelineCase):
         self.assertEqual(len(self.events("image_build_failed")), 1)
 
 
-class ArchiveOwedTests(PipelineCase):
-    """An archive is deleted from where its row recorded it, and the deletion stays owed until it succeeds."""
+class ArchiveDeletionTests(PipelineCase):
+    """An archive is deleted from where its row recorded it, once, as its build ends."""
 
     OTHER_PREFIX = "other-prefix/"
 
@@ -4984,11 +4944,8 @@ class ArchiveOwedTests(PipelineCase):
         return [(name, call) for name, call in self.world.calls[mark:] if name in self.STAGING_CALLS]
 
     def test_every_staging_call_of_a_pass_names_the_account_as_the_bucket_owner(self):
-        # A stray object for the sweep, an owed row for the tail, a build that stages, ends and deletes its archive.
+        # A stray object for the sweep, and a build that stages, ends and deletes its archive.
         self.world.objects[f"{PREFIX}stray.tar.gz"] = (b"stray", NOW - 2 * HOUR)
-        owed = f"{PREFIX}owed-00.tar.gz"
-        self.add_build("owed-00", archive_bucket=BUCKET, archive_key=owed)
-        self.world.objects[owed] = (b"archive", NOW)
         self.world.console_plan = [(30.0, READY)]
         result = self.apply()
         self.assertEqual(result["decision"], "candidate", result)
@@ -4999,7 +4956,7 @@ class ArchiveOwedTests(PipelineCase):
         )
         deleted = {call["Key"] for name, call in calls if name == "delete_object"}
         self.assertIn(f"{PREFIX}stray.tar.gz", deleted)
-        self.assertIn(owed, deleted)
+        self.assertIn(self.only_build().archive_key, deleted)
         for name, call in calls:
             with self.subTest(call=name, key=call.get("Key")):
                 self.assertEqual(call["ExpectedBucketOwner"], ACCOUNT)
@@ -5028,23 +4985,22 @@ class ArchiveOwedTests(PipelineCase):
             self.assertNotIn(name, names)
         for name, call in self.staging_calls(mark):
             self.assertEqual(call["ExpectedBucketOwner"], ACCOUNT, name)
-        # The row is consistent: ended, no failure counted, and its archive still owed, because the delete is denied too.
+        # The row is consistent: ended, no failure counted, and no deletion recorded, because the delete is denied too.
         ended = self.only_build()
         self.assertEqual((ended.id, ended.state, ended.reason_code), (first.id, "failed", "IMAGE_STAGING_BUCKET_DENIED"))
         self.assertEqual((ended.archive_bucket, ended.archive_key), (BUCKET, first.archive_key))
         self.assertIsNone(ended.archive_deleted_at)
-        self.assertIsNotNone(ended.archive_delete_tried_at)
-        self.assertEqual(self.query(lambda state: state.archives_owed(DEPLOYMENT)), [ended])
         control = self.control()
         self.assertEqual((control.consecutive_failures, control.cooldown_until, control.blocked), (0, None, False))
         self.assertIn("archive:delete_failed", result["notes"])
         self.assertEqual(self.events("image_build_failed"), [])
-        # The next pass decides from the configuration: a row for the configured bucket, and the old one stays owed.
+        # The next pass decides from the configuration: a row for the configured bucket. The old delete is not retried.
         self.clock.advance(DAY)
         self.world.console_plan = [(30.0, READY)]
+        mark = len(self.world.calls)
         result = self.apply()
         self.assertEqual(result["decision"], "candidate", result)
-        self.assertEqual(result["reconcile"]["owed_archive_delete_failed"], 1)
+        self.assertEqual([call for _, call in self.staging_calls(mark) if call["Bucket"] == BUCKET], [])
         rows = {row.id: row for row in self.builds()}
         self.assertEqual(len(rows), 2)
         (new,) = [row for row in rows.values() if row.id != first.id]
@@ -5090,44 +5046,41 @@ class ArchiveOwedTests(PipelineCase):
             self.assertNotEqual(call["Bucket"], BUCKET, name)
         ended = self.only_build()
         self.assertEqual((ended.id, ended.state, ended.reason_code), (first.id, "failed", "IMAGE_STAGING_OWNER_CHANGED"))
-        # No call was made, so the deletion is owed and was never marked done.
+        # No call was made, so the deletion was never marked done.
         self.assertIsNone(ended.archive_deleted_at)
         self.assertEqual(ended.archive_owner, ACCOUNT)
-        self.assertEqual(self.query(lambda state: state.archives_owed(DEPLOYMENT)), [ended])
         self.assertEqual(self.control().consecutive_failures, 0)
         self.assertIn("archive:delete_failed", result["notes"])
         self.assertIn("archive:owner_changed", result["notes"])
         self.assertNotIn(self.OTHER_ACCOUNT, json.dumps(result))
 
-    def test_an_owed_delete_after_the_role_moved_to_another_account_makes_no_s3_call_and_counts_as_failed(self):
-        key = f"{PREFIX}owed-00.tar.gz"
-        self.add_build("owed-00", archive_bucket=BUCKET, archive_key=key)
-        self.world.objects[key] = (b"archive", NOW)
+    def test_a_build_that_ends_after_the_role_moved_to_another_account_makes_no_delete_and_notes_it(self):
+        self.assertEqual(self.apply()["decision"], "building")
+        build = self.only_build()
         self.role_moves_to_another_account()
-        other_bucket = "example-other-staging"
-        self.configure(render_toml(prefix=self.OTHER_PREFIX).replace(BUCKET, other_bucket))
-        self.world.console_plan = [(30.0, READY)]
+        self.world.console_plan = [(0.0, READY)]
         result = self.apply()
-        self.assertEqual(result["reconcile"]["owed_archives_deleted"], 0)
-        self.assertEqual(result["reconcile"]["owed_archive_delete_failed"], 1)
+        self.assertEqual(result["decision"], "candidate", result)
+        self.assertIn("archive:delete_failed", result["notes"])
         self.assertIn("archive:owner_changed", result["notes"])
-        self.assertEqual([call for call in self.world.arguments("delete_object") if call["Key"] == key], [])
-        self.assertEqual(self.world.objects[key][0], b"archive")
-        row = [row for row in self.builds() if row.id == "owed-00"][0]
-        self.assertIsNone(row.archive_deleted_at)
-        self.assertEqual(row.archive_delete_seq, 1)
-        self.assertEqual(self.query(lambda state: [r.id for r in state.archives_owed(DEPLOYMENT)]), ["owed-00"])
+        self.assertEqual(self.world.arguments("delete_object"), [])
+        self.assertIn(build.archive_key, self.world.objects)
+        self.assertIsNone(self.only_build().archive_deleted_at)
 
-    def test_a_row_that_records_no_owner_is_refused_like_another_owner(self):
-        key = f"{PREFIX}owed-00.tar.gz"
-        self.add_build("owed-00", archive_bucket=BUCKET, archive_key=key, archive_owner=None)
-        self.world.objects[key] = (b"archive", NOW)
-        self.world.console_plan = [(30.0, READY)]
+    def test_a_build_that_ends_with_no_recorded_owner_is_refused_like_another_owner(self):
+        self.assertEqual(self.apply()["decision"], "building")
+        build = self.only_build()
+        self.write(
+            lambda state: state._require().execute("UPDATE image_builds SET archive_owner = NULL WHERE id = ?", (build.id,))
+        )
+        self.world.console_plan = [(0.0, READY)]
         result = self.apply()
-        self.assertEqual(result["reconcile"]["owed_archive_delete_failed"], 1)
+        self.assertEqual(result["decision"], "candidate", result)
+        self.assertIn("archive:delete_failed", result["notes"])
         self.assertIn("archive:owner_changed", result["notes"])
-        self.assertEqual([call for call in self.world.arguments("delete_object") if call["Key"] == key], [])
-        self.assertEqual(self.world.objects[key][0], b"archive")
+        self.assertEqual(self.world.arguments("delete_object"), [])
+        self.assertIn(build.archive_key, self.world.objects)
+        self.assertIsNone(self.only_build().archive_deleted_at)
 
     def test_a_restage_of_a_row_that_records_no_owner_sends_nothing_and_is_refused(self):
         first = self.unstaged_with_an_archive()
@@ -5139,16 +5092,6 @@ class ArchiveOwedTests(PipelineCase):
         self.assertEqual((result["decision"], result["reason"]), ("refused", "IMAGE_STAGING_OWNER_CHANGED"), result)
         self.assertNotIn("create_multipart_upload", self.world.names(mark))
         self.assertIsNone(self.only_build().archive_deleted_at)
-
-    def test_an_owed_delete_names_the_owner_that_the_row_recorded(self):
-        key = f"{PREFIX}owed-00.tar.gz"
-        self.add_build("owed-00", archive_bucket=BUCKET, archive_key=key, archive_owner=ACCOUNT)
-        self.world.objects[key] = (b"archive", NOW)
-        self.world.console_plan = [(30.0, READY)]
-        self.apply()
-        (call,) = [call for call in self.world.arguments("delete_object") if call["Key"] == key]
-        self.assertEqual(call["ExpectedBucketOwner"], ACCOUNT)
-        self.assertEqual(self.world.objects.get(key), None)
 
     def test_a_new_row_whose_upload_is_denied_is_a_failed_build_that_counts(self):
         self.world.fail("create_multipart_upload", ProviderError("AccessDenied"))
@@ -5186,52 +5129,29 @@ class ArchiveOwedTests(PipelineCase):
         control = self.control()
         self.assertEqual((control.consecutive_failures, control.cooldown_until, control.blocked), (0, None, False))
         self.assertEqual(self.events("image_build_failed"), [])
-        # The row ended, and it keeps its archive: the delete at the removed bucket is refused too, so the deletion is
-        # owed and the row is never marked done.
+        # The row ended, and it keeps its archive: the delete at the removed bucket is refused too, so the row is never
+        # marked done.
         ended = self.only_build()
         self.assertEqual((ended.id, ended.state, ended.reason_code), (first.id, "failed", "IMAGE_STAGING_BUCKET_MISSING"))
         self.assertEqual((ended.archive_bucket, ended.archive_key, ended.archive_owner), (BUCKET, first.archive_key, ACCOUNT))
         self.assertIsNone(ended.archive_deleted_at)
-        self.assertIsNotNone(ended.archive_delete_tried_at)
-        self.assertEqual(self.query(lambda state: state.archives_owed(DEPLOYMENT)), [ended])
         self.assertEqual(
             self.world.arguments("delete_object"),
             [{"Bucket": BUCKET, "Key": first.archive_key, "ExpectedBucketOwner": ACCOUNT}],
         )
         self.assertIn("archive:delete_failed", result["notes"])
-        # The next pass decides from the configuration: a row for the configured bucket. The old row stays owed.
+        # The next pass decides from the configuration: a row for the configured bucket. The old delete is not retried.
         self.clock.advance(DAY)
         self.world.console_plan = [(30.0, READY)]
+        mark = len(self.world.calls)
         result = self.apply()
         self.assertEqual(result["decision"], "candidate", result)
-        self.assertEqual(result["reconcile"]["owed_archive_delete_failed"], 1)
+        self.assertEqual([call for _, call in self.staging_calls(mark) if call["Bucket"] == BUCKET], [])
         rows = {row.id: row for row in self.builds()}
         self.assertEqual(len(rows), 2)
         (new,) = [row for row in rows.values() if row.id != first.id]
         self.assertEqual(new.archive_bucket, other_bucket)
         self.assertIsNone(rows[first.id].archive_deleted_at)
-
-    def test_the_delete_that_ends_a_restage_into_a_removed_bucket_counts_only_when_a_later_pass_retries_it(self):
-        first = self.unstaged_with_an_archive()
-        self.removed_bucket(BUCKET)
-        other_bucket = "example-other-staging"
-        self.configure(render_toml(prefix=self.OTHER_PREFIX).replace(BUCKET, other_bucket))
-        result = self.apply()
-        self.assertEqual((result["decision"], result["reason"]), ("refused", "IMAGE_STAGING_BUCKET_MISSING"), result)
-        # The delete as the row ended was tried and refused: it is noted and the row stays owed. The owed deletions at
-        # the end of the pass skip a row that the pass attempted, so the pass adds nothing to the failed count.
-        self.assertIn("archive:delete_failed", result["notes"])
-        attempts = [call for call in self.world.arguments("delete_object") if call["Key"] == first.archive_key]
-        self.assertEqual(len(attempts), 1)
-        self.assertEqual(result["reconcile"]["owed_archive_delete_failed"], 0)
-        self.assertEqual(self.query(lambda state: [row.id for row in state.archives_owed(DEPLOYMENT)]), [first.id])
-        # A later pass retries it with the other owed deletions, and that refusal is counted.
-        self.clock.advance(DAY)
-        self.world.console_plan = [(30.0, READY)]
-        result = self.apply()
-        self.assertEqual(result["reconcile"]["owed_archive_delete_failed"], 1, result)
-        attempts = [call for call in self.world.arguments("delete_object") if call["Key"] == first.archive_key]
-        self.assertEqual(len(attempts), 2)
 
     def test_a_new_row_whose_bucket_does_not_exist_is_a_failed_build_that_counts(self):
         self.world.fail("create_multipart_upload", ProviderError("NoSuchBucket"))
@@ -5241,26 +5161,19 @@ class ArchiveOwedTests(PipelineCase):
         self.assertEqual(self.world.arguments("run_instances"), [])
         self.assertNotIn("upload_part", self.world.names())
 
-    def test_an_owed_delete_in_a_bucket_of_another_account_counts_as_failed_and_stays_owed(self):
-        released = "example-released-staging"
-        key = f"{PREFIX}owed-00.tar.gz"
-        self.add_build("owed-00", archive_bucket=released, archive_key=key)
-        self.world.objects[key] = (b"archive", NOW)
-        self.world.bucket_owners[released] = self.OTHER_ACCOUNT
-        self.world.console_plan = [(30.0, READY)]
+    def test_a_build_that_ends_in_a_bucket_of_another_account_deletes_nothing_and_notes_it(self):
+        self.assertEqual(self.apply()["decision"], "building")
+        build = self.only_build()
+        self.world.bucket_owners[BUCKET] = self.OTHER_ACCOUNT
+        self.world.console_plan = [(0.0, READY)]
         result = self.apply()
         self.assertEqual(result["decision"], "candidate", result)
-        self.assertEqual(result["reconcile"]["owed_archives_deleted"], 0)
-        self.assertEqual(result["reconcile"]["owed_archive_delete_failed"], 1)
         self.assertIn("archive:delete_failed", result["notes"])
-        (attempt,) = [call for name, call in self.world.calls if name == "delete_object" and call["Key"] == key]
-        self.assertEqual((attempt["Bucket"], attempt["ExpectedBucketOwner"]), (released, ACCOUNT))
-        owed = [row.id for row in self.query(lambda state: state.archives_owed(DEPLOYMENT))]
-        self.assertEqual(owed, ["owed-00"])
-        self.assertEqual(self.world.objects[key][0], b"archive")
-        event = self.events("image_reconciled")[-1]
-        self.assertEqual((event["owed_archives_deleted"], event["owed_archive_delete_failed"]), (0, 1))
-        self.assertNotIn(released, json.dumps(self.events()))
+        (attempt,) = self.world.arguments("delete_object")
+        self.assertEqual((attempt["Bucket"], attempt["ExpectedBucketOwner"]), (BUCKET, ACCOUNT))
+        self.assertIn(build.archive_key, self.world.objects)
+        self.assertIsNone(self.only_build().archive_deleted_at)
+        self.assertNotIn(BUCKET, json.dumps(self.events()))
 
     def test_a_sweep_of_a_bucket_that_another_account_owns_deletes_nothing_and_refuses_the_pass(self):
         self.world.bucket_owners[BUCKET] = self.OTHER_ACCOUNT
@@ -5270,79 +5183,33 @@ class ArchiveOwedTests(PipelineCase):
         self.assertEqual([name for name, _ in self.staging_calls()], ["list_objects_v2"])
         self.assertEqual(self.world.arguments("create_multipart_upload"), [])
 
-    def test_a_refused_delete_leaves_the_deletion_owed_for_a_pass_that_has_no_gate_and_nothing_in_flight(self):
+    def test_a_refused_deletion_is_reported_and_no_later_pass_deletes_the_archive(self):
         first = self.unstaged_with_an_archive()
         self.world.fail("delete_object", ProviderError("RequestLimitExceeded"), times=1)
         self.clock.advance(BUILD_DEADLINE)
         result = self.apply()
         self.assertEqual((result["decision"], result["reason"]), ("failed", "CONSOLE_BLIND"), result)
         self.assertIn("archive:delete_failed", result["notes"])
-        failed = self.only_build()
-        self.assertEqual(failed.id, first.id)
-        self.assertIsNone(failed.archive_deleted_at)
+        self.assertEqual(len(self.world.arguments("delete_object")), 1)
+        # S3 would allow the delete now, nothing is in flight, and the sweep runs: it deletes a stray as old as the archive.
+        self.pin_current()
+        self.clock.advance(DAY)
+        stray = f"{PREFIX}stray.tar.gz"
+        self.world.objects[stray] = self.world.objects[first.archive_key]
+        mark = len(self.world.calls)
+        later = self.apply()
+        self.assertEqual([call["Key"] for name, call in self.world.calls[mark:] if name == "delete_object"], [stray])
+        self.assertNotIn("archive:delete_failed", later["notes"])
         self.assertEqual(list(self.world.objects), [first.archive_key])
-        self.assertEqual(self.query(lambda state: state.archives_owed(DEPLOYMENT)), [failed])
-        # The file lost its gate and nothing is in flight. The pass still runs, because a deletion is owed.
-        self.clock.advance(60)
+        row = self.only_build()
+        self.assertEqual((row.archive_bucket, row.archive_key, row.archive_deleted_at), (BUCKET, first.archive_key, None))
+        # It is no reason for a pass without a gate either.
         self.configure(render_toml(gate=""))
-        source_mark, world_mark = len(self.source.calls), len(self.world.calls)
-        result = self.apply()
-        self.assertEqual((result["decision"], result["reason"]), ("refused", "IMAGE_GATE_REQUIRED"), result)
-        self.assertIsNone(result["build"])
-        self.assertEqual(result["reconcile"]["owed_archives_deleted"], 1)
-        self.assertEqual(self.world.objects, {})
-        self.assertEqual(self.world.arguments("delete_object")[-1], {"Bucket": BUCKET, "Key": first.archive_key, "ExpectedBucketOwner": ACCOUNT})
-        self.assertEqual(self.only_build().archive_deleted_at, self.clock())
-        self.assertEqual(self.query(lambda state: state.archives_owed(DEPLOYMENT)), [])
-        # No launch, no upload, no read of the forge.
-        self.assertEqual(self.source.calls[source_mark:], [])
-        self.assertEqual(self.world.arguments("run_instances"), [])
-        self.assertNotIn("create_multipart_upload", self.world.names(world_mark))
-        control = self.control()
-        self.assertEqual(control.consecutive_failures, 1)
-        self.assertEqual(self.events("image_check")[-1]["reason"], "IMAGE_GATE_REQUIRED")
-        # With nothing owed any more, the same file is refused before any client is built.
         mark = len(self.world.calls)
         self.refused(self.apply, "IMAGE_GATE_REQUIRED")
         self.assertEqual(self.world.calls[mark:], [])
 
-    def test_a_deletion_that_stays_refused_stays_owed_and_is_counted_when_it_succeeds(self):
-        first = self.unstaged_with_an_archive()
-        self.world.fail("delete_object", ProviderError("RequestLimitExceeded"), times=2)
-        self.clock.advance(BUILD_DEADLINE)
-        self.apply()
-        self.pin_current()
-        self.clock.advance(60)
-        result = self.apply()
-        self.assertEqual(result["reconcile"]["owed_archives_deleted"], 0)
-        self.assertIn("archive:delete_failed", result["notes"])
-        self.assertEqual([row.id for row in self.query(lambda state: state.archives_owed(DEPLOYMENT))], [first.id])
-        self.clock.advance(60)
-        result = self.apply()
-        self.assertEqual(result["reconcile"]["owed_archives_deleted"], 1)
-        self.assertNotIn("archive:delete_failed", result["notes"])
-        self.assertEqual(self.world.objects, {})
-        self.assertEqual(self.query(lambda state: state.archives_owed(DEPLOYMENT)), [])
-        # Once settled, it is not tried again.
-        mark = len(self.world.calls)
-        result = self.apply()
-        self.assertEqual(result["reconcile"]["owed_archives_deleted"], 0)
-        self.assertNotIn("delete_object", self.world.names(mark))
-
-    def test_an_owed_deletion_is_tried_after_the_work_of_a_pass_that_ends_on_a_refused_read(self):
-        first = self.unstaged_with_an_archive()
-        self.world.fail("delete_object", ProviderError("RequestLimitExceeded"), times=1)
-        self.clock.advance(BUILD_DEADLINE)
-        self.apply()
-        self.assertIsNone(self.only_build().archive_deleted_at)
-        self.clock.advance(60)
-        self.world.fail("describe_instances", ProviderError("RequestLimitExceeded"), times=1)
-        self.refused(self.apply, "AWS_UNCERTAIN")
-        self.assertEqual(self.world.objects, {})
-        self.assertIsNotNone(self.only_build().archive_deleted_at)
-        self.assertEqual(self.only_build().id, first.id)
-
-    def test_a_row_that_named_a_key_before_an_upload_that_never_happened_settles_at_the_first_try(self):
+    def test_a_row_that_named_a_key_before_an_upload_that_never_happened_is_recorded_as_deleted(self):
         # The pass stopped between the record of the key and the upload. S3 answers a delete of a missing key as done.
         def die(arguments):
             raise Crash("before the upload")
@@ -5359,90 +5226,11 @@ class ArchiveOwedTests(PipelineCase):
         self.clock.advance(BUILD_DEADLINE)
         result = self.apply()
         self.assertEqual((result["decision"], result["reason"]), ("failed", "CONSOLE_BLIND"), result)
-        self.assertEqual(self.query(lambda state: state.archives_owed(DEPLOYMENT)), [])
-
-    def test_the_owed_count_is_part_of_the_reconcile_summary_and_the_event(self):
-        self.unstaged_with_an_archive()
-        self.world.fail("delete_object", ProviderError("RequestLimitExceeded"), times=1)
-        self.clock.advance(BUILD_DEADLINE)
-        self.apply()
-        self.pin_current()
-        self.clock.advance(60)
-        result = self.apply()
-        self.assertEqual(result["reconcile"]["owed_archives_deleted"], 1)
-        self.assertEqual(result["reconcile"]["archives_deleted"], 0)
-        (event,) = self.events("image_reconciled")
-        self.assertEqual((event["owed_archives_deleted"], event["archives_deleted"]), (1, 0))
+        self.assertIsNotNone(self.only_build().archive_deleted_at)
 
 
-class OwedArchiveBoundTests(PipelineCase):
-    """The owed deletions of one pass are bounded, take turns, and never hide the rest of the pass."""
-
-    def owe(self, count, *, stuck=(), modified=NOW):
-        """``count`` finished builds that each owe an archive, oldest first. A key in ``stuck`` is refused for good.
-
-        The objects were last modified at ``modified``.
-        """
-        keys = []
-        for number in range(count):
-            key = f"{PREFIX}owed-{number:02d}.tar.gz"
-            self.add_build(f"owed-{number:02d}", age=5 * DAY - number * 60, archive_bucket=BUCKET, archive_key=key)
-            self.world.objects[key] = (b"archive", modified)
-            keys.append(key)
-        refused = {keys[number] for number in stuck}
-
-        def refuse(arguments):
-            if "/owed-" in arguments["Key"]:
-                self.starts.append(self.clock())
-            self.clock.advance(self.seconds_per_delete)
-            if arguments["Key"] in refused:
-                raise ProviderError("RequestLimitExceeded")
-
-        self.seconds_per_delete = 1
-        self.starts = []
-        self.world.hooks["delete_object"] = refuse
-        return keys
-
-    def assert_owed_deletes_follow_the_work(self, mark):
-        """Every owed deletion of the pass came after the last call of the pass's own work."""
-        names = self.world.names(mark)
-        owed = [
-            index
-            for index, (name, call) in enumerate(self.world.calls[mark:])
-            if name == "delete_object" and "/owed-" in call["Key"]
-        ]
-        self.assertTrue(owed)
-        own = [index for index, name in enumerate(names) if name in ("run_instances", "get_console_output")]
-        self.assertGreater(min(owed), max(own))
-
-    def test_a_backlog_larger_than_the_bound_starts_no_more_deletions_than_the_bound_after_the_work(self):
-        self.owe(12, stuck=range(12))
-        self.world.console_plan = [(30.0, READY)]
-        result = self.apply()
-        self.assertEqual(len(self.owed_deletes(0)), OWED_ARCHIVES_PER_PASS)
-        self.assertIn("archive:delete_deferred", result["notes"])
-        # The pass did its own work first: the build started, was launched and ended.
-        self.assertEqual(result["decision"], "candidate", result)
-        self.assertEqual(len(self.world.arguments("run_instances")), 1)
-        self.assert_owed_deletes_follow_the_work(0)
-
-    def test_an_owed_deletion_that_times_out_does_not_hold_a_build_past_its_deadline(self):
-        key = self.owe(1)[0]
-        self.seconds_per_delete = 30
-        self.assertEqual(self.apply()["decision"], "building")
-        build = [row for row in self.builds() if row.id != "owed-00"][0]
-        # The build is resumed with 235 seconds left, and the marker shows 20 seconds before its deadline.
-        # The first read of the pass takes 10 seconds, so its last console poll is at second 190 and leaves the tail time.
-        self.clock.now = build.deadline_at - 235
-        slow = [10]
-        self.world.hooks["describe_instances"] = lambda arguments: self.clock.advance(slow.pop() if slow else 0)
-        self.world.console_plan = [(0.0, WAITING), (build.deadline_at - 20 - build.created_at, READY)]
-        result = self.pipeline.run_until_done()
-        self.assertEqual(len(self.world.arguments("create_image")), 1, result)
-        # The owed deletion waited for the end of the build.
-        self.assertEqual(len(self.owed_deletes(0)), 1)
-        self.assert_owed_deletes_follow_the_work(0)
-        self.assertNotIn(key, self.world.objects)
+class StraySweepTests(PipelineCase):
+    """The sweep of stray archives is bounded, and the lookup of the account never holds a build back."""
 
     def test_a_slow_account_lookup_does_not_hold_a_ready_build_past_its_deadline(self):
         self.assertEqual(self.apply()["decision"], "building")
@@ -5469,71 +5257,6 @@ class OwedArchiveBoundTests(PipelineCase):
         self.assertEqual(result["decision"], "failed", result)
         self.assertEqual(self.world.instances[build.builder_id]["State"]["Name"], "terminated")
 
-    def test_a_build_whose_deadline_passes_in_the_pass_defers_the_owed_deletions(self):
-        # The pass ends on a refused read before it settles the build, so nothing of the past goes first. The next
-        # pass starts past the deadline: it terminates the builder, and its tail retries the deletion.
-        for read in ("describe_instances", "describe_images"):
-            with self.subTest(late=read):
-                self.setUp()
-                self.owe(1)
-                self.assertEqual(self.apply()["decision"], "building")
-                (build,) = (row for row in self.builds() if row.state == "building")
-                self.uncached_account(0)
-                self.clock.now = build.deadline_at - 5
-                self.world.hooks[read] = lambda _: self.clock.advance(6)
-                self.world.fail("describe_images", ProviderError("RequestLimitExceeded"))
-                mark = len(self.world.calls)
-                self.refused(self.apply, "AWS_UNCERTAIN")
-                self.assertNotIn("get_caller_identity", self.world.names(mark))
-                self.assertNotIn("delete_object", self.world.names(mark))
-                del self.world.hooks[read]
-                mark = len(self.world.calls)
-                self.refused(self.apply, "AWS_UNCERTAIN")
-                names = self.world.names(mark)
-                self.assertLess(names.index("terminate_instances"), names.index("get_caller_identity"))
-                self.assertEqual(names.count("delete_object"), 1)
-
-    def assert_the_tail_waits_and_a_later_pass_retries(self, listing_refused, clock=None):
-        """A pass that ends on a refused read touches nothing of the past; the next ends the builder, then retries."""
-        self.uncached_account(0)
-        self.pipeline._clock = clock or self.clock
-        mark = len(self.world.calls)
-        read = "describe_instances" if listing_refused else "describe_images"
-        self.world.fail(read, ProviderError("RequestLimitExceeded"))
-        self.refused(self.apply, "AWS_UNCERTAIN")
-        self.assertNotIn("get_caller_identity", self.world.names(mark))
-        self.assertNotIn("delete_object", self.world.names(mark))
-        self.pipeline._clock = self.clock
-        self.world.errors.clear()
-        self.world.fail("describe_images", ProviderError("RequestLimitExceeded"))
-        mark = len(self.world.calls)
-        self.refused(self.apply, "AWS_UNCERTAIN")
-        names = self.world.names(mark)
-        self.assertLess(names.index("terminate_instances"), names.index("get_caller_identity"))
-        self.assertEqual(names.count("delete_object"), 1)
-
-    def test_a_clock_that_steps_back_before_the_first_step_defers_the_owed_deletions(self):
-        self.owe(1)
-        self.assertEqual(self.apply()["decision"], "building")
-        (build,) = (row for row in self.builds() if row.state == "building")
-        self.clock.now = build.deadline_at + 1
-        # The pass starts past the deadline, and each later reading is before it.
-        first = iter([build.deadline_at + 1])
-        self.assert_the_tail_waits_and_a_later_pass_retries(
-            listing_refused=False, clock=lambda: next(first, build.deadline_at - 5)
-        )
-
-    def test_an_unrecorded_builder_that_a_refused_listing_hides_defers_the_owed_deletions(self):
-        self.owe(1)
-        self.restart(state=CrashingState(self.state_dir, clock=self.clock, crash_on={"builder_id"}))
-        with self.assertRaises(Crash):
-            self.apply()
-        self.restart()
-        (build,) = (row for row in self.builds() if row.state == "building")
-        self.assertIsNone(build.builder_id)
-        self.clock.now = build.deadline_at
-        self.assert_the_tail_waits_and_a_later_pass_retries(listing_refused=True)
-
     def test_a_refused_account_lookup_leaves_a_stage_that_is_done_again_for_a_later_pass(self):
         # The first pass ran out of time before the launch. The next one asks for the account with no listing before it,
         # and the answer is a refusal, at once or after the pass deadline.
@@ -5559,35 +5282,10 @@ class OwedArchiveBoundTests(PipelineCase):
                 self.assertEqual(self.apply()["decision"], "building")
                 self.assertIsNotNone(self.only_build().builder_id)
 
-    def test_a_pass_whose_work_uses_the_pass_leaves_no_time_for_an_owed_deletion(self):
-        self.owe(3, stuck=range(3))
-        result = self.apply()
-        self.assertEqual(result["decision"], "building", result)
-        self.assertEqual(self.owed_deletes(0), [])
-        self.assertIn("archive:delete_deferred", result["notes"])
-        self.assertEqual(len(self.world.arguments("run_instances")), 1)
-
-    def test_slow_refused_deletions_never_start_inside_the_reserve_before_the_pass_deadline(self):
-        self.owe(12, stuck=range(12))
-        self.world.console_plan = [(30.0, READY)]
-        self.seconds_per_delete = 40
-        started_at = self.clock()
-        result = self.apply()
-        limit = started_at + PASS_DEADLINE_SECONDS - OWED_DELETE_RESERVE_SECONDS
-        self.assertTrue(self.starts)
-        self.assertTrue(all(start < limit for start in self.starts), (self.starts, limit))
-        # The bound that stopped them was the reserve, not the cap: the next start would have been inside it.
-        self.assertLess(len(self.starts), OWED_ARCHIVES_PER_PASS)
-        self.assertGreaterEqual(self.starts[-1] + self.seconds_per_delete, limit)
-        self.assertIn("archive:delete_deferred", result["notes"])
-        self.assertEqual(result["decision"], "candidate", result)
-
     def uncached_account(self, seconds):
         """From now on a pass is handed no account: its first ``account_id`` asks STS, and the answer takes ``seconds``.
 
-        Returns the STS client of the world, whose ``seconds`` a test can change for a later pass. In an ordinary pass
-        the stray listing of reconcile asks first and the answer is cached before the owed tail runs, so a test that
-        wants the owed delete to pay for the lookup must end the pass before that listing, or have no listing at all.
+        Returns the STS client of the world, whose ``seconds`` a test can change for a later pass.
         """
         sts = WorldSts(self.world, seconds)
 
@@ -5599,198 +5297,6 @@ class OwedArchiveBoundTests(PipelineCase):
         self.aws_factory = factory
         self.restart()
         return sts
-
-    def assert_the_row_is_deferred_and_untouched(self, key):
-        """No call was made about the object: the row is owed in its place, never tried and never marked done."""
-        self.assertEqual(self.starts, [])
-        self.assertEqual(self.world.arguments("delete_object"), [])
-        self.assertEqual(self.world.objects[key][0], b"archive")
-        row = self.only_build_named("owed-00")
-        self.assertIsNone(row.archive_deleted_at)
-        self.assertIsNone(row.archive_delete_tried_at)
-        self.assertIsNone(row.archive_delete_seq)
-        self.assertEqual(self.query(lambda state: [owed.id for owed in state.archives_owed(DEPLOYMENT)]), ["owed-00"])
-
-    def test_an_account_lookup_that_ends_inside_the_reserve_starts_no_owed_delete_in_a_cleanup_pass(self):
-        (key,) = self.owe(1)
-        # No gate and nothing in flight: the pass reads nothing before the owed delete, so its owner check is the first
-        # use of the account. The clock is before the reserve when the pass asks, and the answer ends inside it.
-        self.configure(render_toml(gate=""))
-        sts = self.uncached_account(PASS_DEADLINE_SECONDS - OWED_DELETE_RESERVE_SECONDS + 5)
-        result = self.apply()
-        self.assertEqual((result["decision"], result["reason"]), ("refused", "IMAGE_GATE_REQUIRED"), result)
-        self.assertEqual(len(self.world.arguments("get_caller_identity")), 1)
-        self.assert_the_row_is_deferred_and_untouched(key)
-        reconcile = result["reconcile"]
-        self.assertEqual(
-            (reconcile["owed_archives_deleted"], reconcile["owed_archive_delete_failed"], reconcile["owed_archives_deferred"]),
-            (0, 0, 1),
-        )
-        self.assertIn("archive:delete_deferred", result["notes"])
-        self.assertNotIn("archive:delete_failed", result["notes"])
-        # The row lost nothing: a later pass, whose lookup is quick, deletes it.
-        sts.seconds = 1
-        self.clock.advance(60)
-        result = self.apply()
-        self.assertEqual(result["reconcile"]["owed_archives_deleted"], 1, result)
-        self.assertNotIn(key, self.world.objects)
-        self.assertIsNotNone(self.only_build_named("owed-00").archive_deleted_at)
-
-    def test_an_account_lookup_refused_inside_the_reserve_leaves_the_owed_delete_untried(self):
-        # As above, but the lookup's answer that ends inside the reserve is a refusal. No delete started, so the row is
-        # deferred and keeps its place, as for a lookup that answers there; it is not counted as a failed delete.
-        (key,) = self.owe(1)
-        self.configure(render_toml(gate=""))
-        sts = self.uncached_account(PASS_DEADLINE_SECONDS - OWED_DELETE_RESERVE_SECONDS + 5)
-        sts.error = ProviderError("RequestTimeout")
-        started_at = self.clock()
-        result = self.apply()
-        # The premise: the one lookup ended inside the reserve.
-        self.assertGreater(self.clock(), started_at + PASS_DEADLINE_SECONDS - OWED_DELETE_RESERVE_SECONDS)
-        self.assertEqual(len(self.world.arguments("get_caller_identity")), 1)
-        self.assert_the_row_is_deferred_and_untouched(key)
-        reconcile = result["reconcile"]
-        self.assertEqual(
-            (reconcile["owed_archives_deleted"], reconcile["owed_archive_delete_failed"], reconcile["owed_archives_deferred"]),
-            (0, 0, 1),
-        )
-        self.assertNotIn("archive:delete_failed", result["notes"])
-
-    def test_an_account_lookup_after_a_refused_read_starts_no_owed_delete_inside_the_reserve(self):
-        (key,) = self.owe(1)
-        sts = self.uncached_account(READ_TIMEOUT_SECONDS)
-        # The first read of the pass takes 190 seconds and is refused, so the pass ends before the stray listing and the
-        # owed tail is the first use of the account. 10 seconds remain before the reserve, and the lookup takes 30.
-        self.world.hooks["describe_instances"] = lambda arguments: self.clock.advance(190)
-        self.world.fail("describe_instances", ProviderError("RequestLimitExceeded"), times=1)
-        started_at = self.clock()
-        self.refused(self.apply, "AWS_UNCERTAIN")
-        del self.world.hooks["describe_instances"]
-        # The premise: the lookup did end inside the reserve.
-        self.assertGreater(self.clock(), started_at + PASS_DEADLINE_SECONDS - OWED_DELETE_RESERVE_SECONDS)
-        self.assertEqual(len(self.world.arguments("get_caller_identity")), 1)
-        self.assert_the_row_is_deferred_and_untouched(key)
-        (event,) = self.events("image_reconciled")
-        self.assertEqual(
-            (event["owed_archives_deleted"], event["owed_archive_delete_failed"], event["owed_archives_deferred"]),
-            (0, 0, 1),
-        )
-        sts.seconds = 1
-        self.pin_current()
-        self.clock.advance(60)
-        result = self.apply()
-        self.assertEqual(result["reconcile"]["owed_archives_deleted"], 1, result)
-        self.assertNotIn(key, self.world.objects)
-        self.assertIsNotNone(self.only_build_named("owed-00").archive_deleted_at)
-
-    def test_a_quick_account_lookup_leaves_the_owed_delete_to_start(self):
-        # The same pass as the first test with a lookup that ends before the reserve: the delete starts, so the checks
-        # above can tell a deferred delete from one that never ran.
-        (key,) = self.owe(1)
-        self.configure(render_toml(gate=""))
-        self.uncached_account(5)
-        started_at = self.clock()
-        result = self.apply()
-        self.assertEqual(len(self.world.arguments("get_caller_identity")), 1)
-        (start,) = self.starts
-        self.assertLess(start, started_at + PASS_DEADLINE_SECONDS - OWED_DELETE_RESERVE_SECONDS)
-        self.assertEqual(result["reconcile"]["owed_archives_deleted"], 1, result)
-        self.assertNotIn("archive:delete_deferred", result["notes"])
-        self.assertNotIn(key, self.world.objects)
-
-    def lazy_s3_client(self, seconds):
-        """From now on a pass is handed an adapter with no S3 client: the first S3 call builds one, in ``seconds``.
-
-        The account is known, so the owner check asks STS for nothing and the client build is the only wait. In a
-        pass with no listing of the staging prefix (a cleanup pass) the owed delete is the first S3 call. Returns the
-        session, whose ``seconds`` a test can change for a later pass.
-        """
-        session = SlowClientSession(self.world, seconds)
-        # The build of a client needs the SDK's configuration type, which this suite does not install.
-        sdk_config = mock.patch.object(aws_module, "_sdk_config", return_value=object())
-        sdk_config.start()
-        self.addCleanup(sdk_config.stop)
-
-        def factory():
-            adapter = LazyClientAws(self.world, session)
-            self.sessions.append(adapter)
-            return adapter
-
-        self.aws_factory = factory
-        self.restart()
-        return session
-
-    def test_a_client_build_that_ends_inside_the_reserve_starts_no_owed_delete_in_a_cleanup_pass(self):
-        (key,) = self.owe(1)
-        # No gate and nothing in flight: the pass reads nothing before the owed delete. The account is known, so the
-        # owner check passes with the clock before the reserve, and the build of the S3 client that follows ends inside it.
-        self.configure(render_toml(gate=""))
-        session = self.lazy_s3_client(PASS_DEADLINE_SECONDS - OWED_DELETE_RESERVE_SECONDS + 5)
-        started_at = self.clock()
-        result = self.apply()
-        self.assertEqual((result["decision"], result["reason"]), ("refused", "IMAGE_GATE_REQUIRED"), result)
-        # The premise: the client was built, and its build ended inside the reserve.
-        self.assertEqual(session.built, ["s3"])
-        self.assertGreater(self.clock(), started_at + PASS_DEADLINE_SECONDS - OWED_DELETE_RESERVE_SECONDS)
-        # No delete was sent, so the row is deferred as one that never started: not tried, not failed, not done.
-        self.assert_the_row_is_deferred_and_untouched(key)
-        reconcile = result["reconcile"]
-        self.assertEqual(
-            (reconcile["owed_archives_deleted"], reconcile["owed_archive_delete_failed"], reconcile["owed_archives_deferred"]),
-            (0, 0, 1),
-        )
-        self.assertIn("archive:delete_deferred", result["notes"])
-        self.assertNotIn("archive:delete_failed", result["notes"])
-        # The row lost nothing: a later pass, whose client builds quickly, deletes it.
-        session.seconds = 1
-        self.clock.advance(60)
-        result = self.apply()
-        self.assertEqual(result["reconcile"]["owed_archives_deleted"], 1, result)
-        self.assertNotIn(key, self.world.objects)
-        self.assertIsNotNone(self.only_build_named("owed-00").archive_deleted_at)
-
-    def test_an_sts_client_build_that_ends_inside_the_reserve_asks_for_no_account_in_a_cleanup_pass(self):
-        # No gate and nothing in flight, so the owner check of the owed delete is the first use of the account. The
-        # build of the STS client ends inside the reserve: no lookup starts, and neither does the delete.
-        (key,) = self.owe(1)
-        self.configure(render_toml(gate=""))
-        session = SlowClientSession(
-            self.world, PASS_DEADLINE_SECONDS - OWED_DELETE_RESERVE_SECONDS + 5, sts=WorldSts(self.world, 1)
-        )
-        sdk_config = mock.patch.object(aws_module, "_sdk_config", return_value=object())
-        sdk_config.start()
-        self.addCleanup(sdk_config.stop)
-        self.aws_factory = lambda: ImageAws(
-            REGION,
-            PROFILE,
-            clients={"ec2": self.world.ec2, "s3": self.world.s3},
-            clock=self.world.clock,
-            expiry=self.world.clock() + self.world.credential_life,
-            session_factory=lambda profile: session,
-        )
-        self.restart()
-        result = self.apply()
-        self.assertEqual((result["decision"], result["reason"]), ("refused", "IMAGE_GATE_REQUIRED"), result)
-        self.assertEqual(session.built, ["sts"])
-        self.assertEqual(self.world.arguments("get_caller_identity"), [])
-        self.assert_the_row_is_deferred_and_untouched(key)
-        self.assertEqual(result["reconcile"]["owed_archives_deferred"], 1, result)
-
-    def test_a_quick_client_build_leaves_the_owed_delete_to_start(self):
-        # The same pass as the first test with a client build that ends before the reserve: the delete starts, so the
-        # checks above can tell a deferred delete from one that never ran.
-        (key,) = self.owe(1)
-        self.configure(render_toml(gate=""))
-        session = self.lazy_s3_client(5)
-        started_at = self.clock()
-        result = self.apply()
-        self.assertEqual(session.built, ["s3"])
-        (start,) = self.starts
-        self.assertLess(start, started_at + PASS_DEADLINE_SECONDS - OWED_DELETE_RESERVE_SECONDS)
-        self.assertEqual(result["reconcile"]["owed_archives_deleted"], 1, result)
-        self.assertNotIn("archive:delete_deferred", result["notes"])
-        self.assertNotIn(key, self.world.objects)
-        self.assertIsNotNone(self.only_build_named("owed-00").archive_deleted_at)
 
     def a_stray_object_and_a_first_read_that_leaves_5_seconds(self, lookup_seconds):
         """A stray archive older than an hour, and a pass whose first read of reconcile leaves 5 seconds of it.
@@ -5849,8 +5355,7 @@ class OwedArchiveBoundTests(PipelineCase):
     # The sweep runs in reconcile, before the work of the pass, and its listing is bounded by the pass deadline only.
     # It starts no delete once the pass is ``STRAY_SWEEP_SECONDS`` old, so a late listing or a backlog of slow deletes
     # starts none after that, and the stray deletes end within about that bound and one delete (30 + 40 seconds). The
-    # work and the owed deletions at the end run on the time that is left; a pass whose own work uses all of it leaves
-    # them none, with or without strays, and one whose work ends between 130 and 200 seconds can still lose its turn.
+    # work runs on the time that is left.
 
     def strays(self, count):
         """``count`` stray archives: older than an hour, and named by no row."""
@@ -5872,19 +5377,13 @@ class OwedArchiveBoundTests(PipelineCase):
         return began
 
     def stray_deletes_that_take(self, seconds):
-        """Make each delete of a stray object take ``seconds`` of the clock. Returns the times they began at.
-
-        A hook of ``delete_object`` that is set already (the owed deletions of ``owe``) keeps handling the other keys.
-        """
-        others = self.world.hooks.get("delete_object")
+        """Make each delete of a stray object take ``seconds`` of the clock. Returns the times they began at."""
         began = []
 
         def slow(arguments):
             if "/stray-" in arguments["Key"]:
                 began.append(self.clock())
                 self.clock.advance(seconds)
-            elif others is not None:
-                others(arguments)
 
         self.world.hooks["delete_object"] = slow
         return began
@@ -5944,56 +5443,18 @@ class OwedArchiveBoundTests(PipelineCase):
         self.assertEqual(result["decision"], "building", result)
         self.assertEqual(len(self.world.arguments("run_instances")), 1)
 
-    def test_a_stray_backlog_leaves_the_owed_delete_its_turn(self):
-        # Twenty strays whose deletes each take as long as one can, and a finished build that owes its archive. The pass
-        # has no work to do, so the sweep is all that can take the time that the owed delete needs.
-        (owed,) = self.owe(1)
+    def test_a_stray_backlog_leaves_a_pass_that_ends_a_build_its_time(self):
+        # Twenty strays whose deletes each take as long as one can, in a pass that starts a build and follows it to its
+        # end, which takes about 120 seconds in this world.
         self.strays(20)
-        self.pin_current()
-        began = self.stray_deletes_that_take(OWED_DELETE_RESERVE_SECONDS)
-        started_at = self.clock()
-        result = self.apply()
-        # The sweep stopped at its bound: one delete began inside it and took the reserve, and no other began.
-        self.assertEqual(len(began), 1, began)
-        self.assertEqual(len(self.remaining_strays()), 19)
-        self.assertIn("archive:sweep_deferred", result["notes"])
-        # The owed delete started after the sweep, and inside its own bound.
-        (start,) = self.starts
-        self.assertGreaterEqual(start, began[0] + OWED_DELETE_RESERVE_SECONDS)
-        self.assertLess(start, started_at + PASS_DEADLINE_SECONDS - OWED_DELETE_RESERVE_SECONDS)
-        self.assertEqual(result["reconcile"]["owed_archives_deleted"], 1)
-        self.assertNotIn(owed, self.world.objects)
-        self.assertIsNotNone(self.only_build_named("owed-00").archive_deleted_at)
-        self.assertNotIn("archive:delete_deferred", result["notes"])
-
-    def test_a_stray_backlog_leaves_a_pass_that_ends_a_build_and_its_owed_delete_their_time(self):
-        # The same backlog in a pass that has work: it starts a build and follows it to its end, which takes about 120
-        # seconds in this world. The sweep (the bound and one delete) and that work still leave the owed delete its turn.
-        # A bound of 60 seconds would not: the sweep would take 80 and the owed delete would start at 201.
-        (owed,) = self.owe(1)
-        self.strays(20)
-        began = self.stray_deletes_that_take(OWED_DELETE_RESERVE_SECONDS)
+        began = self.stray_deletes_that_take(READ_TIMEOUT_SECONDS + 10)
         self.world.console_plan = [(30.0, READY)]
-        started_at = self.clock()
         result = self.apply()
         # The sweep stopped after its first delete, and the work ran to the end of the build.
         self.assertEqual(len(began), 1, began)
         self.assertEqual(len(self.remaining_strays()), 19)
         self.assertIn("archive:sweep_deferred", result["notes"])
         self.assertEqual(result["decision"], "candidate", result)
-        # The owed delete started after the work, inside its own bound, and settled.
-        (start,) = self.starts
-        self.assertGreaterEqual(start, began[0] + OWED_DELETE_RESERVE_SECONDS)
-        self.assertLess(start, started_at + PASS_DEADLINE_SECONDS - OWED_DELETE_RESERVE_SECONDS)
-        self.assertEqual(result["reconcile"]["owed_archives_deleted"], 1)
-        self.assertNotIn(owed, self.world.objects)
-        self.assertNotIn("archive:delete_deferred", result["notes"])
-
-    def test_the_last_stray_delete_ends_before_the_last_start_of_an_owed_delete(self):
-        # One delete can use up the reserve, so the last stray delete ends at the bound plus the reserve (70 seconds).
-        # An owed delete starts until the pass deadline minus the reserve (200 seconds): the stray deletes leave it
-        # that time. This checks the constants only; the listing before the first delete is not part of it.
-        self.assertLess(STRAY_SWEEP_SECONDS + OWED_DELETE_RESERVE_SECONDS, PASS_DEADLINE_SECONDS - OWED_DELETE_RESERVE_SECONDS)
 
     def test_every_stray_delete_is_given_the_sweep_bound_as_its_deadline(self):
         self.strays(2)
@@ -6235,374 +5696,25 @@ class OwedArchiveBoundTests(PipelineCase):
         self.assertEqual(len(self.remaining_strays()), 3)
         self.assertIn("archive:sweep_deferred", result["notes"])
 
-    def test_an_active_build_advances_in_a_pass_that_meets_a_slow_refused_backlog(self):
-        self.owe(12, stuck=range(12))
-        first = self.apply()
-        self.assertEqual(first["decision"], "building", first)
-        # Each refused deletion now takes 25 seconds: the whole backlog would use up the pass deadline.
-        self.seconds_per_delete = 25
-        self.world.console_plan = [(30.0, READY)]
-        mark = len(self.world.calls)
-        result = self.apply()
-        # The build advanced first, to its end, and the owed deletions took the time that was left.
-        self.assertEqual(result["decision"], "candidate", result)
-        self.assert_owed_deletes_follow_the_work(mark)
-        self.assertLessEqual(len(self.owed_deletes(mark)), OWED_ARCHIVES_PER_PASS)
-        self.assertIn("archive:delete_deferred", result["notes"])
-
-    def owed_deletes(self, mark):
-        return [call for name, call in self.world.calls[mark:] if name == "delete_object" and "/owed-" in call["Key"]]
-
-    def test_a_clock_that_moves_backward_does_not_skip_a_row_that_a_denied_delete_left_owed(self):
-        keys = self.owe(1, stuck=[0])
-        self.world.console_plan = [(30.0, READY)]
-        first = self.apply()
-        self.assertEqual(first["reconcile"]["owed_archive_delete_failed"], 1)
-        self.pin_current()
-        tried = self.only_build_named("owed-00").archive_delete_tried_at
-        self.assertIsNotNone(tried)
-        # The next pass starts before the recorded attempt: a pass skips a row by what it attempted, not by that time.
-        self.clock.advance(-(self.clock() - tried) - 3600)
-        self.assertLess(self.clock(), tried)
-        mark = len(self.world.calls)
-        second = self.apply()
-        self.assertEqual(second["reconcile"]["owed_archive_delete_failed"], 1, second)
-        self.assertEqual(len(self.owed_deletes(mark)), 1)
-        self.assertIn("archive:delete_failed", second["notes"])
-        # The bucket allows it again, the clock is still behind, and the row settles.
-        del self.world.hooks["delete_object"]
-        self.clock.advance(-3600)
-        third = self.apply()
-        self.assertEqual(third["reconcile"]["owed_archives_deleted"], 1, third)
-        self.assertNotIn(keys[0], self.world.objects)
-        self.assertIsNotNone(self.only_build_named("owed-00").archive_deleted_at)
-
-    def test_the_ninth_row_is_tried_within_two_passes_when_the_clock_stepped_back_after_its_own_attempt(self):
-        keys = self.owe(9)
-        ninth = keys[8]
-        deletable = {ninth}
-
-        def refuse(arguments):
-            if arguments["Key"] not in deletable:
-                raise ProviderError("RequestLimitExceeded")
-
-        self.world.hooks["delete_object"] = refuse
-        # The ninth row was refused first, at a clock reading that is far ahead of the readings of the eight others,
-        # which were refused later, after the clock had stepped back. By the times, the ninth is behind all eight.
-        self.write(lambda state: state.mark_archive_delete_tried("owed-08", NOW + 100_000))
-        for number in range(8):
-            self.write(lambda state, number=number: state.mark_archive_delete_tried(f"owed-{number:02d}", NOW))
-        self.world.console_plan = [(30.0, READY)]
-        settled = []
-        for attempt in range(2):
-            result = self.apply()
-            self.pin_current()
-            row = self.only_build_named("owed-08")
-            settled.append(row.archive_deleted_at is not None)
-            if settled[-1]:
-                break
-        self.assertTrue(any(settled), settled)
-        self.assertNotIn(ninth, self.world.objects)
-        # The eight rows that stay refused are still owed.
-        owed = self.query(lambda state: [row.id for row in state.archives_owed(DEPLOYMENT)])
-        self.assertEqual(sorted(row for row in owed if row.startswith("owed-")), [f"owed-{n:02d}" for n in range(8)])
-
-    def test_a_restage_that_needs_most_of_the_pass_is_not_held_by_an_owed_delete_that_times_out(self):
-        key = f"{PREFIX}owed-slow.tar.gz"
-        self.add_build("owed-slow", archive_bucket=BUCKET, archive_key=key)
-        self.world.objects[key] = (b"archive", NOW)
-        seconds = {"per_delete": 0}
-
-        def refuse(arguments):
-            if arguments["Key"] == key:
-                self.clock.advance(seconds["per_delete"])
-                raise ProviderError("RequestTimeout")
-
-        self.world.hooks["delete_object"] = refuse
-        # The first pass owes the row too, and has no active build when it starts: the delete is refused at once.
-        self.world.hooks["generate_presigned_url"] = lambda arguments: self.clock.advance(400)
-        self.apply()
-        del self.world.hooks["generate_presigned_url"]
-        staged_again = [row for row in self.builds() if row.id != "owed-slow"][0]
-        seconds["per_delete"] = 30
-        # The restage needs 215 seconds of the 240 of the pass: 30 more for a delete would miss its deadline.
-        self.world.hooks["create_multipart_upload"] = lambda arguments: self.clock.advance(215)
-        self.world.console_plan = [(5.0, READY)]
-        mark = len(self.world.calls)
-        result = self.apply()
-        self.assertEqual(self.only_build_named(staged_again.id).reason_code, "")
-        self.assertNotEqual(result["decision"], "failed", result)
-        self.assertNotIn("pass_deadline_exceeded", result["notes"])
-        self.assertEqual(len(self.world.arguments("run_instances")), 1)
-        self.assertEqual(self.owed_deletes(mark), [])
-        self.assertIn("archive:delete_deferred", result["notes"])
-        # The build ends in the next pass. The owed row is tried after that work, on the time it leaves.
-        del self.world.hooks["create_multipart_upload"]
-        self.world.console_plan = [(30.0, READY)]
-        mark = len(self.world.calls)
-        ended = self.apply()
-        self.assertEqual(ended["decision"], "candidate", ended)
-        self.assertEqual(len(self.owed_deletes(mark)), 1)
-        self.assert_owed_deletes_follow_the_work(mark)
-        # The next pass settles it.
-        self.clock.advance(60)
-        seconds["per_delete"] = 0
-        del self.world.hooks["delete_object"]
-        self.pin_current()
-        later = self.apply()
-        self.assertEqual(later["reconcile"]["owed_archives_deleted"], 1)
-        self.assertNotIn(key, self.world.objects)
-
-    def only_build_named(self, build_id):
-        (row,) = [row for row in self.builds() if row.id == build_id]
-        return row
-
-    def test_the_stray_sweep_leaves_an_owed_object_to_the_bounded_retry_and_still_deletes_a_true_stray(self):
+    def test_the_stray_sweep_leaves_an_archive_with_no_recorded_deletion_and_still_deletes_a_true_stray(self):
         # The objects are older than an hour, which is what the sweep takes for a stray.
         old = NOW - 2 * HOUR
-        keys = self.owe(12, stuck=range(6), modified=old)
-        stray = f"{PREFIX}no-row-owns-this.tar.gz"
-        self.world.objects[stray] = (b"archive", old)
-        self.world.console_plan = [(30.0, READY)]
+        keys = []
+        for number, state in enumerate(("failed", "candidate", "promoted")):
+            keys.append(f"{PREFIX}kept-{number}.tar.gz")
+            self.add_build(f"kept-{number}", state, archive_bucket=BUCKET, archive_key=keys[-1])
+            self.world.objects[keys[-1]] = (b"archive", old)
+        # A key at which a deletion is recorded is a stray: a late completion published it (issue #224). So is a key
+        # that a row names in another bucket.
+        strays = [f"{PREFIX}{name}.tar.gz" for name in ("deleted", "elsewhere", "no-row-names-this")]
+        self.add_build("deleted", archive_bucket=BUCKET, archive_key=strays[0], archive_deleted_at=NOW - DAY)
+        self.add_build("elsewhere", archive_bucket="example-other-staging", archive_key=strays[1])
+        for stray in strays:
+            self.world.objects[stray] = (b"archive", old)
+        self.pin_current()
         self.apply()
-        # The build's own archive goes at the end of the build: it is neither owed nor a stray.
-        attempts = [
-            call["Key"]
-            for call in self.world.arguments("delete_object")
-            if "/owed-" in call["Key"] or call["Key"] == stray
-        ]
-        # Eight owed deletions, the six refused among them, and the sweep's one true stray: nothing else.
-        self.assertEqual(sorted(attempts), sorted([*keys[:OWED_ARCHIVES_PER_PASS], stray]))
-        self.assertNotIn(stray, self.world.objects)
-        # The four that the bound deferred are still there, and so are the six that were refused.
-        self.assertTrue(set(keys[OWED_ARCHIVES_PER_PASS:]) <= set(self.world.objects))
-        self.assertTrue(set(keys[:6]) <= set(self.world.objects))
-        self.assertEqual(
-            [row.id for row in self.query(lambda state: state.archives_owed(DEPLOYMENT))],
-            [f"owed-{number:02d}" for number in (8, 9, 10, 11, 0, 1, 2, 3, 4, 5)],
-        )
-
-    def test_a_backlog_within_the_bound_defers_nothing(self):
-        self.owe(OWED_ARCHIVES_PER_PASS)
-        self.world.console_plan = [(30.0, READY)]
-        result = self.apply()
-        self.assertEqual(result["reconcile"]["owed_archives_deleted"], OWED_ARCHIVES_PER_PASS)
-        self.assertNotIn("archive:delete_deferred", result["notes"])
-        self.assertEqual(self.query(lambda state: state.archives_owed(DEPLOYMENT)), [])
-
-    def test_a_permanently_refused_row_does_not_keep_a_newer_row_from_its_turn_on_a_later_pass(self):
-        # More refused rows than one pass can try, then one row that would succeed, the newest of them all.
-        stuck = OWED_ARCHIVES_PER_PASS + 1
-        keys = self.owe(stuck + 1, stuck=range(stuck))
-        self.configure(render_toml(gate=""))
-        self.apply()
-        self.assertEqual(len(self.world.arguments("delete_object")), OWED_ARCHIVES_PER_PASS)
-        self.assertIn(keys[-1], self.world.objects)
-        self.clock.advance(60)
-        result = self.apply()
-        # The pass tries the row never tried and the one that is not refused first, then the refused rows that were
-        # tried the longest ago. Rows 6 and 7 wait for their turn behind rows 0 to 5.
-        self.assertEqual(result["reconcile"]["owed_archives_deleted"], 1)
-        self.assertNotIn(keys[-1], self.world.objects)
-        newest = [row for row in self.builds() if row.archive_key == keys[-1]]
-        self.assertIsNotNone(newest[0].archive_deleted_at)
-        self.assertEqual(
-            [row.id for row in self.query(lambda state: state.archives_owed(DEPLOYMENT))],
-            [f"owed-{number:02d}" for number in (6, 7, 8, 0, 1, 2, 3, 4, 5)],
-        )
-
-    def test_a_slow_failing_owed_delete_does_not_starve_the_insert_of_the_next_build(self):
-        # The basis read of the decision takes 200 of the 240 seconds of the pass.
-        self.owe(1, stuck=[0])
-        self.seconds_per_delete = 30
-        self.source.on_read = lambda: self.clock.advance(200)
-        result = self.apply()
-        self.assertEqual(result["decision"], "building", result)
-        build = [row for row in self.builds() if not row.id.startswith("owed-")]
-        self.assertEqual([row.state for row in build], ["building"])
-        self.assertEqual(len(self.world.arguments("run_instances")), 1)
-        # The owed delete came after the decision and the launch, or was deferred: never before them.
-        names = self.world.names()
-        if "delete_object" in names:
-            self.assertGreater(names.index("delete_object"), names.index("run_instances"))
-        self.assertIn("archive:delete_deferred", result["notes"])
-
-    def test_a_pass_that_ends_on_a_refused_read_still_deletes_what_is_owed_and_raises_the_same_refusal(self):
-        old_bucket = "example-old-staging"
-        key = f"{PREFIX}owed-old.tar.gz"
-        self.add_build("owed-old", archive_bucket=old_bucket, archive_key=key)
-        self.world.objects[key] = (b"archive", NOW)
-
-        def refuse(arguments):
-            raise ProviderError("RequestLimitExceeded")
-
-        # Whatever the first pass tries with the row, the old bucket refuses it.
-        self.world.hooks["delete_object"] = refuse
-        self.apply()
-        del self.world.hooks["delete_object"]
-        # The build is active, and the pass that follows finds it overdue and the listing of builders denied.
-        self.assertEqual(self.query(lambda state: state.active_build(DEPLOYMENT)).state, "building")
-        self.clock.advance(BUILD_DEADLINE)
-        self.world.fail("describe_instances", ProviderError("RequestLimitExceeded"), times=1)
-        refusal = self.refused(self.apply, "AWS_UNCERTAIN")
-        self.assertEqual(refusal.detail, "ProviderError")
-        self.assertEqual(self.world.arguments("delete_object")[-1], {"Bucket": old_bucket, "Key": key, "ExpectedBucketOwner": ACCOUNT})
-        (owed,) = [row for row in self.builds() if row.id == "owed-old"]
-        self.assertIsNotNone(owed.archive_deleted_at)
-        self.assertNotIn(key, self.world.objects)
-
-    def test_a_cancellation_of_the_pass_starts_no_owed_deletion_and_propagates(self):
-        self.owe(2)
-
-        def cancel(arguments):
-            raise KeyboardInterrupt
-
-        self.world.hooks["describe_instances"] = cancel
-        with self.assertRaises(KeyboardInterrupt):
-            self.apply()
-        self.assertEqual(self.world.arguments("delete_object"), [])
-        self.assertEqual(len(self.query(lambda state: state.archives_owed(DEPLOYMENT))), 2)
-
-    def test_a_refused_owed_delete_stays_visible_as_an_event_when_the_pass_raises(self):
-        old_bucket = "example-old-staging"
-        key = f"{PREFIX}owed-old.tar.gz"
-        self.add_build("owed-old", archive_bucket=old_bucket, archive_key=key)
-        self.world.objects[key] = (b"archive", NOW)
-        self.world.hooks["delete_object"] = lambda arguments: (_ for _ in ()).throw(ProviderError("AccessDenied"))
-        self.world.fail("describe_instances", ProviderError("RequestLimitExceeded"), times=1)
-        refusal = self.refused(self.apply, "AWS_UNCERTAIN")
-        self.assertEqual(refusal.detail, "ProviderError")
-        (event,) = self.events("image_reconciled")
-        self.assertEqual(
-            (event["owed_archives_deleted"], event["owed_archive_delete_failed"], event["owed_archives_deferred"]),
-            (0, 1, 0),
-        )
-        text = json.dumps(event)
-        self.assertNotIn(old_bucket, text)
-        self.assertNotIn(key, text)
-        (row,) = self.builds()
-        self.assertIsNone(row.archive_deleted_at)
-        self.assertIsNotNone(row.archive_delete_tried_at)
-
-    def two_owed_rows_the_first_of_which_the_bucket_denies(self):
-        """The first row's delete is denied. The second is deleted, and the record of that raises a SQLite error."""
-        denied = f"{PREFIX}owed-a.tar.gz"
-        for name, age in (("a", 6 * DAY), ("b", 5 * DAY)):
-            key = f"{PREFIX}owed-{name}.tar.gz"
-            self.add_build(f"owed-{name}", age=age, archive_bucket="example-old-staging", archive_key=key)
-            self.world.objects[key] = (b"archive", NOW)
-
-        def deny(arguments):
-            if arguments["Key"] == denied:
-                raise ProviderError("AccessDenied")
-
-        self.world.hooks["delete_object"] = deny
-        return mock.patch.object(
-            ImageState, "mark_archive_deleted", side_effect=sqlite3.OperationalError("disk I/O error")
-        )
-
-    def assert_one_event_counts_one_denied_delete(self):
-        (event,) = self.events("image_reconciled")
-        self.assertEqual(
-            (event["owed_archives_deleted"], event["owed_archive_delete_failed"], event["owed_archives_deferred"]),
-            (0, 1, 0),
-        )
-        first = [row for row in self.builds() if row.id == "owed-a"][0]
-        self.assertIsNotNone(first.archive_delete_tried_at)
-        # The second row's delete went through, but its record did not: it stays owed.
-        second = [row for row in self.builds() if row.id == "owed-b"][0]
-        self.assertIsNone(second.archive_deleted_at)
-        self.assertEqual(
-            [row.id for row in self.query(lambda state: state.archives_owed(DEPLOYMENT))], ["owed-b", "owed-a"]
-        )
-
-    def assert_the_next_pass_tries_both_rows_again(self, result):
-        """The row that was denied is denied again, and the row whose record failed settles."""
-        self.assertEqual(result["reconcile"]["owed_archive_delete_failed"], 1, result)
-        self.assertEqual(result["reconcile"]["owed_archives_deleted"], 1, result)
-        rows = {row.id: row for row in self.builds()}
-        self.assertIsNone(rows["owed-a"].archive_deleted_at)
-        self.assertIsNotNone(rows["owed-b"].archive_deleted_at)
-
-    def test_the_counts_of_the_earlier_attempts_survive_a_later_one_that_raises_in_the_tail(self):
-        patched = self.two_owed_rows_the_first_of_which_the_bucket_denies()
-        self.world.fail("describe_instances", ProviderError("RequestLimitExceeded"), times=1)
-        with patched:
-            refusal = self.refused(self.apply, "AWS_UNCERTAIN")
-        self.assertEqual(refusal.detail, "ProviderError")
-        self.assert_one_event_counts_one_denied_delete()
-        self.world.console_plan = [(30.0, READY)]
-        self.assert_the_next_pass_tries_both_rows_again(self.apply())
-
-    def test_the_counts_of_the_earlier_attempts_survive_a_later_one_that_raises_in_the_cleanup_pass(self):
-        patched = self.two_owed_rows_the_first_of_which_the_bucket_denies()
-        self.configure(render_toml(gate=""))
-        with patched, self.assertRaises(sqlite3.OperationalError):
-            self.apply()
-        self.assert_one_event_counts_one_denied_delete()
-        self.assert_the_next_pass_tries_both_rows_again(self.apply())
-
-    def test_a_failure_to_write_the_owed_event_replaces_neither_the_refusal_nor_the_result(self):
-        self.owe(1, stuck=[0])
-        self.world.fail("describe_instances", ProviderError("RequestLimitExceeded"), times=1)
-        with mock.patch.object(image_pipeline._Telemetry, "event", side_effect=OSError("disk full")):
-            refusal = self.refused(self.apply, "AWS_UNCERTAIN")
-        self.assertEqual(refusal.detail, "ProviderError")
-
-    def test_rows_that_the_bound_left_are_counted_in_the_event(self):
-        self.owe(OWED_ARCHIVES_PER_PASS + 2)
-        self.world.console_plan = [(30.0, READY)]
-        result = self.apply()
-        self.assertEqual(result["reconcile"]["owed_archives_deferred"], 2)
-        self.assertEqual(result["reconcile"]["owed_archive_delete_failed"], 0)
-        event = self.events("image_reconciled")[-1]
-        self.assertEqual(
-            (event["owed_archives_deleted"], event["owed_archive_delete_failed"], event["owed_archives_deferred"]),
-            (OWED_ARCHIVES_PER_PASS, 0, 2),
-        )
-
-    def test_a_failure_of_the_tail_does_not_replace_the_refusal_of_the_pass(self):
-        self.owe(1)
-        self.world.fail("describe_instances", ProviderError("RequestLimitExceeded"), times=1)
-        with mock.patch.object(image_pipeline._Pass, "_delete_owed", side_effect=RuntimeError("tail broke")):
-            refusal = self.refused(self.apply, "AWS_UNCERTAIN")
-        self.assertEqual(refusal.detail, "ProviderError")
-
-    def test_a_cleanup_pass_does_not_need_the_warm_script(self):
-        (key,) = self.owe(1)
-        self.configure(render_toml(gate=""), script=None)
-        original = image.shipped_script
-        absent = self.dir / "absent-warm-cache.sh"
-        with mock.patch.object(image, "shipped_script", lambda: original(absent)):
-            result = self.apply()
-        self.assertEqual((result["decision"], result["reason"]), ("refused", "IMAGE_GATE_REQUIRED"), result)
-        self.assertIn("delete_object", self.world.names())
-        self.assertNotIn(key, self.world.objects)
-        self.assertIsNotNone(self.only_build().archive_deleted_at)
-
-    def test_a_pass_with_no_gate_and_nothing_in_flight_runs_only_the_owed_deletions(self):
-        (key,) = self.owe(1)
-        self.configure(render_toml(gate=""))
-        # Every read that the rest of a pass makes is refused. None of them may change the answer.
-        for method in (
-            "describe_launch_template_versions",
-            "describe_instances",
-            "list_objects_v2",
-            "describe_images",
-        ):
-            self.world.fail(method, ProviderError("RequestLimitExceeded"))
-        source_mark, world_mark = len(self.source.calls), len(self.world.calls)
-        result = self.apply()
-        self.assertEqual((result["decision"], result["reason"]), ("refused", "IMAGE_GATE_REQUIRED"), result)
-        self.assertEqual(self.world.names(world_mark), ["delete_object"])
-        self.assertNotIn(key, self.world.objects)
-        self.assertEqual(self.only_build().archive_deleted_at, self.clock())
-        self.assertEqual(result["reconcile"]["owed_archives_deleted"], 1)
-        self.assertEqual(result["pin"], {"version": PIN, "image_id": None, "basis_digest": None})
-        self.assertIsNone(result["retention"])
-        self.assertIsNone(result["build"])
-        self.assertEqual(self.source.calls[source_mark:], [])
-        self.assertEqual(self.events("image_check")[-1]["reason"], "IMAGE_GATE_REQUIRED")
+        self.assertEqual([call["Key"] for call in self.world.arguments("delete_object")], strays)
+        self.assertEqual(sorted(self.world.objects), keys)
 
 
 class RestageReadsNoBasisFileTests(PipelineCase):

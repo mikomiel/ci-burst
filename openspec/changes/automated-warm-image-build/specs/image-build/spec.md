@@ -180,7 +180,7 @@ A build MUST start only when the digest differs from the pin's tag and the minim
 - **AND** `run --apply --force` skips the interval but still applies the daily cap
 
 ### Requirement: The source archive is staged privately, bounded and deleted
-The command MUST stream the archive for the resolved sha through a hashing wrapper into a multipart upload under the configured bucket and prefix, never to disk. The size cap `source.max_archive_bytes` MUST abort the upload and delete the object. The row MUST record the bucket and key before the upload, and a stage done again MUST use them. A deletion MUST stay owed until it succeeds; the lifecycle rule is a backstop. The command MUST NOT create or configure the bucket.
+The command MUST stream the archive for the resolved sha through a hashing wrapper into a multipart upload under the configured bucket and prefix, never to disk. The size cap `source.max_archive_bytes` MUST abort the upload and delete the object. The row MUST record the bucket and key before the upload, and a stage done again MUST use them. A build that ends MUST delete its archive once; a refused deletion MUST NOT be retried. The command MUST NOT create or configure the bucket.
 
 #### Scenario: The key is recorded before the upload
 - **WHEN** a pass stages the archive of a new build
@@ -194,7 +194,7 @@ The command MUST stream the archive for the resolved sha through a hashing wrapp
 
 #### Scenario: A former staging location stays dedicated
 - **WHEN** docs describe a change of the configured bucket or prefix
-- **THEN** they require that the former location stays exclusive to the deployment while the image state file is in use, and that a removed bucket's name is not created again for another use, because a retry deletes the recorded key whatever object is there
+- **THEN** they require that the former location stays exclusive to the deployment while a build that staged there is in flight, and that a removed bucket's name is not created again for another use until then, because the end of the build deletes the recorded key whatever object is there
 
 #### Scenario: A completion that S3 still processes is outside the recorded deletion
 - **WHEN** docs describe `archive_deleted_at`
@@ -216,42 +216,12 @@ The command MUST stream the archive for the resolved sha through a hashing wrapp
 #### Scenario: The delete at a terminal state is refused
 - **WHEN** a build reaches a terminal state and the provider refuses the delete of its archive
 - **THEN** the pass notes `archive:delete_failed` and the row keeps its terminal state
-- **AND** the deletion stays owed, with `archive_deleted_at` empty, and the bucket lifecycle rule stays the backstop
+- **AND** `archive_deleted_at` stays empty and the row keeps the bucket and the key
+- **AND** no later pass deletes the archive, and no pass runs without a gate only for it
 
-#### Scenario: A backlog of owed deletions is bounded
-- **WHEN** more archive deletions are owed than one pass may start, or refused deletions take the time that the pass leaves
-- **THEN** the pass starts at most 8 deletions after its own work, and none once the pass deadline is less than 40 seconds away (the read timeout of the SDK client plus a margin), reading the clock before each
-- **AND** the pass notes `archive:delete_deferred`, and a row whose deletion this pass attempted is not tried again in it, whatever the clock says
-
-#### Scenario: The owed deletions come after the work of the pass
-- **WHEN** a finished build owes an archive deletion that times out and the pass has a decision, a stage or a build to run
-- **THEN** the pass does that work first, so the row insert and the stage fit the pass, and the owed deletion runs on the time that is left or is deferred
-
-#### Scenario: A build in flight defers the owed deletions
-- **WHEN** a pass ends, with a result or a refusal, while a build is active whose builder the pass has not ended, and a finished build owes an archive deletion
-- **THEN** the pass starts no owed deletion and notes `archive:delete_deferred`, so a slow delete cannot push the read of a marker past the build deadline
-- **AND** that holds when the deadline passed during the pass, when the wall clock stepped back, and when the build has no recorded builder and the listing of builders was refused
-- **AND** the pass that ends the build, or a later pass that ends its overdue builder first, retries it
-
-#### Scenario: A pass that ends on a refusal still retries the owed deletions
-- **WHEN** a pass ends on a refused provider read, such as the listing of builders of an overdue build
-- **THEN** the owed deletions still run in the tail of the pass, unless a build is active whose builder the pass has not ended, at the bucket and key that their rows record, and set `archive_deleted_at`
-- **AND** the refusal that ended the pass is raised unchanged, and a failure of the tail replaces neither it nor the result
-
-#### Scenario: A refused deletion takes its turn
-- **WHEN** an owed deletion is refused
-- **THEN** the row takes the next place in `archive_delete_seq`, one more than the largest place of any row, and records the attempt time (`archive_delete_tried_at`) for diagnosis only
-- **AND** the next pass tries the rows never tried first, then the rows by `archive_delete_seq`, then the oldest
-- **AND** a deletion that stays refused does not keep another owed row from being deleted, and a clock that steps back changes none of this
-
-#### Scenario: A cancellation starts no deletion
-- **WHEN** a pass is cancelled (a `BaseException` that is no `Exception`, such as `KeyboardInterrupt`) while an archive deletion is owed
-- **THEN** no owed deletion starts and the cancellation propagates unchanged
-
-#### Scenario: A refused or deferred deletion stays visible
-- **WHEN** a pass ends on a refusal, or returns, and an owed deletion was refused or deferred
-- **THEN** the pass writes an `image_reconciled` event with the counts `owed_archives_deleted`, `owed_archive_delete_failed` and `owed_archives_deferred`, and no key or bucket name
-- **AND** a refusal that ended the pass is raised unchanged
+#### Scenario: Docs say what becomes of a refused deletion
+- **WHEN** docs describe a refused deletion of an archive
+- **THEN** they state that it is not retried, that the archive stays until the operator or a lifecycle rule of the operator's bucket removes it, and where the operator finds the bucket and the key
 
 #### Scenario: The archive exceeds the cap
 - **WHEN** the streamed bytes pass `source.max_archive_bytes`
@@ -266,20 +236,20 @@ The command MUST stream the archive for the resolved sha through a hashing wrapp
 - **WHEN** a pass runs in an account other than the `archive_owner` of a row, or the row records no owner, and a bucket of the recorded name exists in the new account
 - **THEN** no S3 call is made about the archive of that row
 - **AND** a stage done again ends the row `failed` with `IMAGE_STAGING_OWNER_CHANGED`, counts no failure and answers `refused`
-- **AND** an owed deletion counts as failed, the row stays owed and is never marked deleted
+- **AND** a deletion at the end of a build is noted `archive:delete_failed` and `archive:owner_changed`, and the row is never marked deleted
 
 #### Scenario: A staging call is bound to the account that owns the bucket
 - **WHEN** a pass makes an S3 call against a staging bucket: the upload, its abort, a delete or a listing
 - **THEN** the call names the account of the image identity as the expected bucket owner, read once per pass from `GetCallerIdentity`, and no call goes out without it
 - **AND** the row records that account as `archive_owner` with the bucket and the key, and a stage done again and every delete of the archive name the recorded owner
 - **AND** the presigned GET of the archive signs the recorded owner, and the builder sends it as the `x-amz-expected-bucket-owner` header (`WARM_SRC_OWNER`)
-- **AND** an `AccessDenied` answer sends nothing more and gives `IMAGE_STAGING_BUCKET_DENIED`: when neither deadline has passed as it returns, a stage done again ends its row as a refused start with no failure counted and a first stage fails the build; a refused delete counts as failed and stays owed
+- **AND** an `AccessDenied` answer sends nothing more and gives `IMAGE_STAGING_BUCKET_DENIED`: when neither deadline has passed as it returns, a stage done again ends its row as a refused start with no failure counted and a first stage fails the build; a refused delete is noted and not retried
 
 #### Scenario: The bucket does not exist
 - **WHEN** S3 answers `NoSuchBucket` to the upload of an archive, for instance because the bucket that a row recorded was removed
 - **THEN** the upload ends with `IMAGE_STAGING_BUCKET_MISSING`
 - **AND** when neither deadline has passed as the answer returns, a stage done again ends its row as a refused start with no failure counted, keeps the archive fields of the row and marks it deleted only when the delete of its archive succeeds
-- **AND** when neither deadline has passed as the answer returns, a first stage fails the build; an owed deletion at that bucket counts as failed and stays owed
+- **AND** when neither deadline has passed as the answer returns, a first stage fails the build
 
 #### Scenario: The build ends
 - **WHEN** a build whose row records an archive key reaches `candidate` or `failed`
@@ -797,7 +767,7 @@ When no marker appears by `build_deadline_seconds`, the command MUST terminate t
 - **AND** `promote --write` refuses with `PROMOTE_GATE_NOT_PASSED` while `allow_no_gate` is false
 
 ### Requirement: A missing gate refuses a launch and does not strand a build
-The gate requirement MUST guard a launch. `plan`, and an applying pass with no build in flight and no archive deletion owed, MUST refuse with `IMAGE_GATE_REQUIRED` before any client is built. An applying pass with either MUST run and settle it, and MUST refuse each launch with `IMAGE_GATE_REQUIRED`, counting no failure. A pass that starts with no build in flight MUST run the bounded owed deletions only, then answer `refused`.
+The gate requirement MUST guard a launch. `plan`, and an applying pass with no build in flight, MUST refuse with `IMAGE_GATE_REQUIRED` before any client is built. An applying pass with a build in flight MUST run and settle it, and MUST refuse each launch with `IMAGE_GATE_REQUIRED`, counting no failure.
 
 #### Scenario: A build in flight is settled with no gate command and no opt-out
 - **WHEN** a build is `building` or `imaging` and the configuration then holds no gate command and no opt-out
@@ -813,17 +783,6 @@ The gate requirement MUST guard a launch. `plan`, and an applying pass with no b
 - **WHEN** a row is inserted under `allow_no_gate = true` with no gate command, the pass deadline ends its stage and the configuration then holds no opt-out
 - **THEN** the next pass ends the row `failed` with `IMAGE_GATE_REQUIRED`, tries to delete its archive and launches no builder
 - **AND** the pass answers `refused` and counts no failure
-
-#### Scenario: An owed archive deletion is settled with no gate command and no opt-out
-- **WHEN** no build is in flight, a finished build owes the deletion of its archive and the configuration holds no gate command and no opt-out
-- **THEN** an applying pass runs, deletes the archive and starts no build
-- **AND** the pass answers `refused` with `IMAGE_GATE_REQUIRED`, reads no file of the forge and counts no failure
-
-#### Scenario: A cleanup pass does not depend on other provider reads
-- **WHEN** no build is in flight at the start of a pass, the configuration holds no gate command and no opt-out, a finished build owes an archive deletion and the provider refuses the pin read and the listings
-- **THEN** the pass deletes the archive, records `archive_deleted_at` and answers `refused` with `IMAGE_GATE_REQUIRED`
-- **AND** it reads no pin, builders, stray archives, images, retention or forge file, and the pin fields that it did not read and `retention` are empty in the result
-- **AND** the command line stamps no pin evidence after it
 
 #### Scenario: A new build is refused under a withdrawn gate
 - **WHEN** a pass runs because a build was in flight, that build ended before the pass took the lock, and the configuration holds no gate command and no opt-out
@@ -897,19 +856,19 @@ A `CreateImage` call with an unknown outcome MUST NOT fail the build before the 
 - **THEN** the build fails with the code of the refusal and the failure path ends the builder
 
 ### Requirement: Reconcile runs first and cleans leaks
-Every pass MUST reconcile before any transition; its first call MUST end the builder of an active build past its build deadline, as a non-leak. Reconcile MUST then terminate every other builder-tagged instance, delete objects under the prefix that are not the active archive and are older than one hour, within the bound of the next requirement, and, before any start, clean failed builds' images only under the image deletion rule. Owed archive deletions MUST run last, on the time the pass leaves.
+Every pass MUST reconcile before any transition; its first call MUST end the builder of an active build past its build deadline, as a non-leak. Reconcile MUST then terminate every other builder-tagged instance, delete objects under the prefix that are older than one hour and that no row names with no recorded deletion, within the bound of the next requirement, and, before any start, clean failed builds' images only under the image deletion rule.
 
 #### Scenario: A leaked builder
 - **WHEN** a builder is tagged for the deployment and the state file has no matching active build
 - **THEN** reconcile terminates it before any other step
 
 #### Scenario: A stray archive
-- **WHEN** the pass starts with no active build, an object older than one hour sits under the prefix and is not the active archive, and the sweep has not reached its bound (see the next requirement)
+- **WHEN** the pass starts with no active build, an object older than one hour sits under the prefix that no row names with no recorded deletion, and the sweep has not reached its bound (see the next requirement)
 - **THEN** reconcile deletes it
 
-#### Scenario: The sweep leaves an owed archive to the bounded retry
-- **WHEN** an object older than one hour sits under the prefix and a finished build owes its deletion, whether the pass retried it, it was refused or the bound deferred it
-- **THEN** the sweep does not delete it, and only the owed retry does, within its bound
+#### Scenario: The sweep leaves an archive whose deletion was refused
+- **WHEN** an object older than one hour sits under the prefix and the row of a finished build names it with no `archive_deleted_at`
+- **THEN** the sweep does not delete it
 - **AND** a stray object that no row names is still deleted by the sweep
 
 #### Scenario: An overdue builder
@@ -974,11 +933,6 @@ The sweep of stray archives runs in reconcile, before the work of the pass. A st
 - **WHEN** a stray delete passes the check of the pass, and before it starts the wall clock reaches the cutoff, or elapsed time on the monotonic clock reaches 30 seconds while the wall clock was stepped back and shows the pass as younger
 - **THEN** the AWS client does not call the delete, the sweep stops with `archive:sweep_deferred` and the stray object remains for a later pass
 - **AND** with neither cutoff reached, the AWS client calls the delete
-
-#### Scenario: A stray backlog ends at the bound and the owed deletion is attempted
-- **WHEN** many strays older than one hour sit under the prefix, each of their deletes takes long, a finished build owes its archive deletion, and the work of the pass, which can end a build and leaves no active build whose builder it has not ended, ends before the last start of an owed deletion
-- **THEN** the sweep stops at its bound, the work runs, and the pass attempts the owed deletion at its end
-- **AND** no stray delete starts after the bound
 
 ### Requirement: Orphans are recorded and the builder has its own backstop
 A tagged image that has no state row MUST be recorded as an unverified `candidate`, in whatever state the image is, and MUST NOT be pinned. The builder's lifetime timer and terminate-on-shutdown setting MUST remain the leak backstop that does not depend on the controller.

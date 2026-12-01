@@ -684,8 +684,7 @@ A refusal prevents what its reason code names: the start of a build, a promotion
 a write. It does not undo what the run did before it declined. An applying pass
 reconciles first, so before it refuses a start (`IMAGE_MIN_INTERVAL`,
 `IMAGE_DAILY_CAP` or another answer of [When a build starts](#when-a-build-starts))
-it can have ended a leftover builder, deleted a stray archive or the archive of
-a finished build, run retention and written the state file, the event file and the metrics textfile. When the pass
+it can have ended a leftover builder, deleted a stray archive, run retention and written the state file, the event file and the metrics textfile. When the pass
 returns its refusal as a result, the run also records the pin evidence; the
 `reconcile`, `retention` and `pin_evidence` of the result say what it did. A refusal
 that a pass raises can follow the same reconcile. On the promotion path,
@@ -747,12 +746,9 @@ a start refusal such as `IMAGE_CREDENTIAL_SHORT` ends the row `refused` without 
 failure, and a definite refusal of the archive request ends it as a failed build,
 counted, with exit `1`. Both hold only when neither deadline has passed when the
 refused call returns: a deadline decides first. A pass that
-finds a build in flight, or an archive deletion that a finished build still owes,
-runs and settles it even without a gate; a launch that pass would then make is
-refused with `IMAGE_GATE_REQUIRED`, answered `refused`, and counts no failure.
-When it started with no build in flight, it is a cleanup pass: it runs the bounded
-owed deletions only and answers `refused` with `IMAGE_GATE_REQUIRED`, with no
-provider read besides them and no read of the forge.
+finds a build in flight runs and settles it even without a gate; a launch that
+pass would then make is refused with `IMAGE_GATE_REQUIRED`, answered `refused`,
+and counts no failure.
 
 A pass deadline can end a pass after the build row is written and before the
 builder is launched. The next pass stages that build again. Past the build deadline
@@ -1067,7 +1063,7 @@ query string and a literal match of the recorded archive key are replaced by
 | `image_created` | `CreateImage` returned an id, or the pass found the image by its tags while creating it (an image that reconcile adopts writes `image_reconciled` instead) | `build_id`, `builder_id`, `image_id` |
 | `image_candidate_ready` | the candidate version was created and compared `clean` | `build_id`, `image_id`, `template_version`, `digest`, `duration_seconds` |
 | `image_build_failed` | a build failed and the failure was counted. A refused start or restage that ends its row `failed` (such as `IMAGE_INPUTS_CHANGED`) writes none and shows in `image_check` with `decision: refused`; a recorded orphan that is ended `failed` writes none either | `build_id`, `reason`, `image_id`, `digest`, `duration_seconds`, `drift_fields`, `framed_tail` |
-| `image_reconciled` | reconcile ended a builder, deleted an archive (a stray object or one that a finished build owed), recorded an image or adopted a leftover; the owed-deletion tail of a pass wrote it too when it deleted, was refused or deferred an archive, also in a pass that ended on a refusal (counts only, never a key or a bucket) | `builders_terminated`, `archives_deleted`, `owed_archives_deleted`, `owed_archive_delete_failed`, `owed_archives_deferred`, `images_recorded`, `builder_adopted`, `image_adopted`, `build_id` |
+| `image_reconciled` | reconcile ended a builder, deleted a stray archive, recorded an image or adopted a leftover | `builders_terminated`, `archives_deleted`, `images_recorded`, `builder_adopted`, `image_adopted`, `build_id` |
 | `image_pruned` | the deletion rule deregistered an image, deleted a snapshot or failed to | `deregistered`, `snapshots_deleted`, `failed`, `skipped` |
 | `image_blocked` | the failure that set `blocked` | `consecutive_failures`, `build_id` |
 | `image_promoted` | `promote --write` completed a promotion or a rollback | `old_pin`, `new_pin`, `build_id`, `image_id`, `rollback`, `file_digest` |
@@ -1209,7 +1205,7 @@ To find such a builder, filter on both `ci-burst:image-build = true` and `ci-bur
 When passes do run, every applying pass reconciles before it does anything else.
 It terminates the active build's builder once its deadline has passed. It then
 terminates every tagged builder that is not the active build's. It deletes any object under the archive
-prefix that is not the active archive and is older than one hour, but starts no delete once the
+prefix that is older than one hour and that no build row names with no recorded deletion, but starts no delete once the
 pass is 30 seconds old (see below); it checks neither
 the key name nor the writer of the object, so the prefix must belong to this
 deployment alone
@@ -1220,29 +1216,13 @@ unverified candidate that is never pinned. Such a row has the reason
 `image status` can show it as `last_build`, but never as the `candidate`, and
 `promote` cannot select it. Removals of leaked resources add to
 `ci_burst_image_leaked_resources_total`; the termination of an overdue builder of an
-active build does not, so do not use the counter to account for those. The archive deletions that finished builds still owe run at the end of the pass, not
-here (see below). The bucket lifecycle rule on the staging
+active build does not, so do not use the counter to account for those. The bucket lifecycle rule on the staging
 prefix is a backstop only. The row of a build records the bucket and the key of its
 archive (`archive_bucket`, `archive_key`) before the upload starts, and a stage
 done again uses the recorded pair, not the configured bucket and prefix of the
-day. When a build ends, ci-burst deletes that object and records the time in
-`archive_deleted_at`. A refused call is noted `archive:delete_failed`; the row
-keeps its end state and the deletion stays owed. A finished build that names an
-archive and has no `archive_deleted_at` owes its deletion, and every applying pass
-retries it last, unless it leaves an active build whose builder it has not ended (a pass
-ends the builder of an overdue build in its first step): after the pass's own work, on the time that work leaves, at most 8 in one pass, and also when the pass
-ended on a refusal (an overdue build whose listing was denied, for example). A pass
-that leaves such a build starts none: the time of a delete would
-delay the next pass, which could then read the marker of that build only after the
-build deadline. The deletions never run before
-the work, because one delete that times out takes 30 seconds of a pass of 240, and the
-stage or the decision that follows could then miss the pass deadline. A pass whose
-work uses the pass leaves no time and notes `archive:delete_deferred`, as one that the
-bound or a build in flight left rows for does. If passes never leave time, the lifecycle rule of the bucket
-stays the backstop. The result of the pass counts the
-successes in `reconcile.owed_archives_deleted`, apart from the stray objects of
-`reconcile.archives_deleted`. S3 answers a delete of a key that was never written
-as done, so a row whose upload never happened settles at the first try.
+day. When a build ends, ci-burst deletes that object once and records the time in
+`archive_deleted_at`. S3 answers a delete of a key that was never written
+as done, so a row whose upload never happened is recorded as deleted.
 `archive_deleted_at` is therefore the time of a successful delete, not proof that the
 key stays empty. If the process stops, or the answer is lost, after it sent
 `CompleteMultipartUpload` and before S3 published the object, a build that ends
@@ -1250,59 +1230,35 @@ without another stage can be recorded as deleted first and the object can appear
 afterwards. The stray sweep removes it while the configured bucket and prefix still
 cover the key; after either changes, only the lifecycle rule does
 ([#224](https://github.com/mikomiel/ci-burst/issues/224), to settle before
-`[image]` is enabled). A delete
-that the provider refuses for good, such as one at an old bucket or prefix that the
-image role's policy no longer covers, stays owed: every pass that tries it notes
-`archive:delete_failed`, and a pass runs for it even without a gate. Widen the
-grant to cover the old location, which must still be this deployment's alone: the retry
-deletes whatever object is at the recorded key
-([deployment.md](deployment.md#the-image-tables-optional)). Do not edit the state file by hand.
+`[image]` is enabled).
 
-The retries are bounded, so that a backlog of slow refused deletions cannot take the
-time that a stage, a decision or a build needs. A pass starts none while a build is
-active whose builder it has not ended, at most 8 owed deletions otherwise
-(`OWED_ARCHIVES_PER_PASS`), and none once the pass deadline is less than 40 seconds away
-(`OWED_DELETE_RESERVE_SECONDS`, the 30 second read timeout of the AWS client plus a
-margin); the clock is read before each one. A row whose delete this pass attempted,
-whatever the outcome, is not tried again in it: the pass keeps the ids of its attempts in
-memory, so a clock that moves does not decide it. When owed rows remain
-after the bound, the pass notes `archive:delete_deferred`. Each failed attempt takes the next
-place in the row's `archive_delete_seq` (one more than the largest place of any row, set with the
-attempt) and records its time (`archive_delete_tried_at`) for diagnosis only. The rows never
-tried go first, then the rows by `archive_delete_seq`, the least recently tried first, then the
-oldest, so a deletion that stays refused goes behind the other rows and cannot keep them from
-their turn, and a clock that steps back changes nothing.
+A refused deletion is not retried. The pass notes `archive:delete_failed`, the row keeps
+its end state and no `archive_deleted_at`, and no later pass deletes the archive: the
+sweep leaves it alone too. The same holds, without the note, when the process stops between
+the end of the build and the delete. The archive stays until you remove it, or until a
+lifecycle rule that you put on the bucket does. ci-burst ships no such rule; the
+[pilot checklist](pilot-checklist.md) asks for one of 7 days on the staging prefix.
+
+To find these archives, read the state file in `[image].state_directory` on the host, with
+the `sqlite3` program of the host (the container image does not install it; the key is
+`<prefix>/<build-id>.tar.gz` with the prefix of the day of the build; `image status` shows
+the id of the last build, but no bucket and no key):
+
+```sh
+sqlite3 "file:<state_directory>/image-state.sqlite?mode=ro" "
+  SELECT id, archive_bucket, archive_key FROM image_builds
+  WHERE archive_key IS NOT NULL AND archive_deleted_at IS NULL
+    AND state NOT IN ('building', 'imaging')"
+```
+
+Delete each object with an identity of the account that owns the bucket. Do not edit the
+state file: a row stays in the list after you remove its object.
 
 The row also records the account that owned its bucket when the archive was first staged
 (`archive_owner`). Every delete and every stage done again names it as the bucket's expected
 owner. When the role of the pass is in another account, or the row records no owner, no S3 call
-is made about that archive: the delete counts in `owed_archive_delete_failed`, the pass notes
-`archive:delete_failed` and `archive:owner_changed`, and the row stays owed and is never marked
-deleted. Restore the role's account, or remove the object by hand, and let the lifecycle rule
-age it out; do not edit the state file.
-
-A pass runs for an owed deletion even when the gate is withdrawn (`gate_command`
-empty and `allow_no_gate` false) and no build is in flight. That cleanup pass runs
-the bounded owed deletions and nothing else: it reads no pin, builders, stray
-archives or images of the provider, applies no retention, reads no file of the
-forge, and answers `refused` with `IMAGE_GATE_REQUIRED`. A refusal of one of those
-reads therefore cannot hide the result. The pin fields that it did not read are
-`null` in the result, as is `retention`, and the result carries `cleanup_only: true`.
-The command line then stamps no pin evidence (`pin_evidence` is
-`{"recorded": false, "reason": "IMAGE_CLEANUP_ONLY"}`), so the run makes no describe
-call either. When nothing is owed, the same file is refused before any client is built.
-
-A pass that is cancelled (`KeyboardInterrupt`, `SystemExit`, a cancelled task) starts
-no owed deletion and re-raises. A pass that ends on a refusal still runs them, under the same
-conditions, and an
-owed deletion that was refused or deferred is not lost with the result: the pass
-writes an `image_reconciled` event with the counts `owed_archives_deleted`,
-`owed_archive_delete_failed` and `owed_archives_deferred`, and the result carries the
-same counts in `reconcile` when it is returned.
-
-The sweep of stray archives leaves every owed archive alone, including one that the
-bound deferred in this pass: only the owed deletion retries it, within the bound, and
-records the attempt.
+is made about that archive: the pass notes `archive:delete_failed` and
+`archive:owner_changed`, and the row is never marked deleted.
 
 A pass that starts with an active build makes no sweep and does not list the prefix: the
 listing and its owner lookup would delay or stop the pass that has to settle that build. The
@@ -1316,24 +1272,21 @@ that is stepped back (a time correction, a host that resumed) cannot stretch the
 monotonic clock still reaches it. A backlog of slow or refused deletes, or a listing that
 returns after that time, starts no delete after it. The sweep stops, the pass notes
 `archive:sweep_deferred`, and a later pass sweeps the strays that it left. Elapsed time measures this
-bound only: the pass deadline, the build deadline and the cutoff of the owed deletions are times on
+bound only: the pass deadline and the build deadline are times on
 the wall clock, as every stored time is, and a wall clock that is stepped back stretches them.
 The bound is on when a delete starts, not on when the last one ends: that one can run for the
 timeouts of the AWS client, and a credential refresh inside the SDK, which ci-burst sets no
-timeout for, can add to them. The last start of an owed deletion is at 200 seconds (240 minus
-the 40 second reserve). Four limits remain:
+timeout for, can add to them. Three limits remain:
 
 1. The listing reads every page before the first delete, and only the pass deadline bounds it. A
    listing that returns after the 30 second cutoff is followed by no delete, and a listing that runs
-   to the pass deadline leaves nothing for the work or the owed deletions.
+   to the pass deadline leaves nothing for the work.
 2. A pass whose reads before the sweep take 30 seconds or longer sweeps nothing and, when a stray is
    due, notes `archive:sweep_deferred`.
-3. Slow stray deletes can push the work of a pass past 200 seconds, and the pass then loses its
-   owed turn, as one whose work ends after 200 seconds does with or without strays.
-4. The sweep keeps no record of its attempts and the listing is in key order, so a stray at the
+3. The sweep keeps no record of its attempts and the listing is in key order, so a stray at the
    front whose delete times out in every pass can keep the strays behind it from being swept.
 
-Each limit costs storage only: the bucket lifecycle rule on the prefix removes the objects in the
+Each limit costs storage only: a lifecycle rule on the prefix removes the objects in the
 end ([deployment.md](deployment.md#the-image-tables-optional)).
 
 A builder that outlives its lifetime is a defect. To remove it, filter on both `ci-burst:image-build = true` and `ci-burst:deployment = <your deployment>`, then terminate the exact instance id: the
@@ -1420,7 +1373,7 @@ passing plan does not rule these out.
 Cleanup after an oversize or failed upload is best-effort: once it has an upload
 id, ci-burst tries to abort it and delete the object, and either call can fail without
 changing the reason code. Do not assume that nothing is left. The row names the key
-before the upload, so when the build ends its deletion is owed and retried (see
+before the upload, so when the build ends the pass tries to delete it once more (see
 [Leaked builders and the backstop](#leaked-builders-and-the-backstop)); the reconcile sweep
 deletes stray objects under the prefix only once they are older than one hour, and
 starts no delete once the pass is 30 seconds old, and
@@ -1436,20 +1389,20 @@ and the codes of `promote` in [Promote reason codes](#promote-reason-codes).
 | Code | Meaning |
 | --- | --- |
 | `IMAGE_UNTIL_DONE_NEEDS_APPLY` | `--until-done` without `--apply` |
-| `IMAGE_GATE_REQUIRED` | `[image.warm].gate_command` is empty and `allow_no_gate` is `false`. Raised before any client is built by `image plan` and a run without `--apply`, and by an applying pass when no build is in flight and no archive deletion is owed; a pass that settles a build in flight or an owed deletion answers it `refused` for the launch it would make, or when it started with no build in flight (a cleanup pass: owed deletions only, no other provider read, no forge read), and a stage done again of a row inserted under `allow_no_gate` ends its row `failed` with it (a row inserted with a gate command ends as `IMAGE_INPUTS_CHANGED`) |
+| `IMAGE_GATE_REQUIRED` | `[image.warm].gate_command` is empty and `allow_no_gate` is `false`. Raised before any client is built by `image plan` and a run without `--apply`, and by an applying pass when no build is in flight; a pass that settles a build in flight answers it `refused` for the launch it would make, and a stage done again of a row inserted under `allow_no_gate` ends its row `failed` with it (a row inserted with a gate command ends as `IMAGE_INPUTS_CHANGED`) |
 | `IMAGE_INPUTS_CHANGED` | a stage done again found that the recorded hashes of the basis files, the warm or gate commands, `strip_components` or the script no longer give the row's digest, or that `basis_paths` is no longer the recorded set. No basis file is read. Answered `refused`; the row ends `failed`, the delete of its archive is attempted when it recorded one, and no failure is counted. A recorded path that `basis_paths` could never hold is damage and not this code: it is `IMAGE_STATE_UNREADABLE`, and the row stays |
 | `IMAGE_SOURCE_FORBIDDEN` | the forge answered `401` or `403` to the image token while the branch or a basis file was read, or, in `image plan`, the first chunk of the archive. The same answer to the archive request of a staging run ends the build `failed` (first table) |
 | `IMAGE_BRANCH_UNPROTECTED` | the configured branch is not protected on the forge |
 | `IMAGE_BASIS_PATH_MISSING` | the forge answered `404` for a `basis_paths` file, or the path escapes the repository, at the branch head that a decision reads |
 | `IMAGE_BUILD_TEMPLATE_UNSAFE` | the build launch template or its version is missing or fails a safety check; the detail names the properties, never a value. On a stage done again the row ends `failed`, uncounted, and the pass answers `refused`, when neither deadline has passed as the read returns (a deadline decides first, see `CONSOLE_BLIND`). A read of the template that the provider refuses, such as a version that EC2 reports as not found, is the provider's own refusal instead: it is raised (exit `1`), and on a stage done again it leaves the row for the next pass, when neither deadline has passed as the read returns. A read that returns at or after a deadline is decided by the deadline, whatever it showed or refused: a new start ends with `pass_deadline_exceeded`, a stage done again ends `CONSOLE_BLIND` at or after the build deadline, and its row stays `building` at or after the pass deadline only |
 | `IMAGE_USERDATA_TOO_LARGE` | in `image plan`: the user data, rendered with a synthetic URL, is 16384 bytes or more. In an applying run it ends the build `failed` instead (first table) |
-| `IMAGE_STAGING_BUCKET_DENIED` | S3 answered `AccessDenied` to a staging call. Every one names the account of the image role as the bucket's owner, so the bucket now belongs to another account (a released name that was reassigned), or the role may not use it. The refused call wrote and deleted nothing, and no call is made without the owner. A stage done again at the bucket that its row recorded ends the row `failed` with this code, counts no failure and answers `refused`, when neither deadline has passed as the answer returns (a deadline decides first, see `CONSOLE_BLIND`); the next pass stages under the configured bucket. As the row ends, the pass makes one delete of its archive, and the answer to that delete decides whether a deletion is owed. When S3 refuses it too (a bucket of another account, or a role that lost `s3:DeleteObject` as well), the pass notes `archive:delete_failed` and the row stays owed. That attempt does not add to `owed_archive_delete_failed`; only the retries of later passes count there. When the delete succeeds, the row records `archive_deleted_at`, the pass notes no `archive:delete_failed` and nothing is owed. It succeeds for a role that may no longer put at the old prefix but may still delete there, for example after a rotation that removed `s3:PutObject` and kept `s3:DeleteObject`. A first stage ends the build as a failure (first table), and a refused listing of the sweep refuses the pass |
-| `IMAGE_STAGING_BUCKET_MISSING` | S3 answered `NoSuchBucket` to the upload of a stage done again: the bucket that the row recorded does not exist, for example because it was removed after the earlier stage. The row ends `failed` with this code, counts no failure and the pass answers `refused`, when neither deadline has passed as the answer returns (a deadline decides first, see `CONSOLE_BLIND`); the next pass stages under the configured bucket. The row keeps its archive fields. As the row ends, the pass makes one delete of its archive, and the answer to that delete decides whether a deletion is owed. When S3 refuses it, as it does while the bucket stays missing, the pass notes `archive:delete_failed` and the row stays owed and is not marked deleted. That attempt does not add to `owed_archive_delete_failed`, because the owed deletions at the end of the pass skip a row that the pass already attempted; the retries of later passes count there. When the delete succeeds, which needs a bucket of that name again, the row records `archive_deleted_at` and nothing is owed. A first stage ends the build as a failure (first table). The sweep lists the configured bucket first, and a listing of a missing bucket refuses the pass with the provider's own reason |
-| `IMAGE_STAGING_OWNER_CHANGED` | a stage done again found that the account that owned the row's bucket when the archive was first staged (`archive_owner`) is not the account of this pass's role, or that the row records none. No S3 call is made. The row ends `failed` with this code, counts no failure and the pass answers `refused`; its delete is owed and counts as failed (see [Leaked builders and the backstop](#leaked-builders-and-the-backstop)). The next pass stages under the configured bucket |
+| `IMAGE_STAGING_BUCKET_DENIED` | S3 answered `AccessDenied` to a staging call. Every one names the account of the image role as the bucket's owner, so the bucket now belongs to another account (a released name that was reassigned), or the role may not use it. The refused call wrote and deleted nothing, and no call is made without the owner. A stage done again at the bucket that its row recorded ends the row `failed` with this code, counts no failure and answers `refused`, when neither deadline has passed as the answer returns (a deadline decides first, see `CONSOLE_BLIND`); the next pass stages under the configured bucket. As the row ends, the pass makes one delete of its archive, and does not retry it. When S3 refuses it too (a bucket of another account, or a role that lost `s3:DeleteObject` as well), the pass notes `archive:delete_failed` and the row is not marked deleted. When the delete succeeds, the row records `archive_deleted_at` and the pass notes no `archive:delete_failed`. It succeeds for a role that may no longer put at the old prefix but may still delete there, for example after a rotation that removed `s3:PutObject` and kept `s3:DeleteObject`. A first stage ends the build as a failure (first table), and a refused listing of the sweep refuses the pass |
+| `IMAGE_STAGING_BUCKET_MISSING` | S3 answered `NoSuchBucket` to the upload of a stage done again: the bucket that the row recorded does not exist, for example because it was removed after the earlier stage. The row ends `failed` with this code, counts no failure and the pass answers `refused`, when neither deadline has passed as the answer returns (a deadline decides first, see `CONSOLE_BLIND`); the next pass stages under the configured bucket. The row keeps its archive fields. As the row ends, the pass makes one delete of its archive, and does not retry it. When S3 refuses it, as it does while the bucket stays missing, the pass notes `archive:delete_failed` and the row is not marked deleted. When the delete succeeds, which needs a bucket of that name again, the row records `archive_deleted_at`. A first stage ends the build as a failure (first table). The sweep lists the configured bucket first, and a listing of a missing bucket refuses the pass with the provider's own reason |
+| `IMAGE_STAGING_OWNER_CHANGED` | a stage done again found that the account that owned the row's bucket when the archive was first staged (`archive_owner`) is not the account of this pass's role, or that the row records none. No S3 call is made. The row ends `failed` with this code, counts no failure and the pass answers `refused`; its delete is noted `archive:delete_failed` and `archive:owner_changed` (see [Leaked builders and the backstop](#leaked-builders-and-the-backstop)). The next pass stages under the configured bucket |
 | `IMAGE_SCRIPT_MISSING` | the container image does not hold the shipped warm script |
 | `pass_deadline_exceeded` | the 240-second budget of a pass ran out. It is raised in `image plan` and before a decision. Elsewhere it is a `notes` entry, alone (the row waits for the next pass) or after the name of a lookup that the pass then goes without (such as `image_lookup:` or `base_image:`), or the `refused` code of the `retention` or `deletion` part |
 | `IMAGE_STATE_LOCKED` | another pass, refresh or `promote --write` holds the writer lock of the state file; an applying run also meets it when it resolves a pending journal row |
-| `IMAGE_STATE_VERSION_UNSUPPORTED`, `IMAGE_STATE_UNREADABLE` | the state file has a schema this version does not know, or cannot be opened as the state file, or a build row holds damage that a pass reads (the recorded `basis_file_hashes` of a row that a stage done again checks: text that is not a JSON object of hashes, a path that `basis_paths` could never hold or that is no text in UTF-8, or a path named twice); the error names the row and never the value, and the row stays as it is. Keep the file and do not edit it. Schema 2 added `archive_bucket`, `archive_deleted_at`, `archive_delete_tried_at` and `basis_file_hashes` to `image_builds` and has no migration: remove a schema 1 state file from a pre-release run, since no deployment holds one with `[image]` enabled |
+| `IMAGE_STATE_VERSION_UNSUPPORTED`, `IMAGE_STATE_UNREADABLE` | the state file has a schema this version does not know, or cannot be opened as the state file, or a build row holds damage that a pass reads (the recorded `basis_file_hashes` of a row that a stage done again checks: text that is not a JSON object of hashes, a path that `basis_paths` could never hold or that is no text in UTF-8, or a path named twice); the error names the row and never the value, and the row stays as it is. Keep the file and do not edit it. Schema 2 added `archive_bucket`, `archive_owner`, `archive_deleted_at`, `basis_file_hashes`, `source_template` and `source_region` to `image_builds` and has no migration: remove a schema 1 state file from a pre-release run, since no deployment holds one with `[image]` enabled |
 | `IMAGE_STATE_RECOVERY_NEEDED` | a process stopped inside a commit and left a rollback journal (`image-state.sqlite-journal`) that a read-only open cannot roll back; `status`, `plan`, the previews and `run` without `--apply` refuse and leave it. A writing command rolls it back: `image run --apply`, `image promote --write` (with or without `--rollback`) or `image status --refresh` takes the writer lock before its writable open, which rolls the journal back, and then does what it always does (a run resolves a pending row and runs its pass; a promotion also writes the pin). Another holder of the lock gives `IMAGE_STATE_LOCKED` with the journal left as it is. Do not delete the journal file: it holds the pages that make the file consistent |
 | `IMAGE_PROFILE_INVALID` | the image role profile is missing or breaks the profile rules of [deployment.md](deployment.md#image-build-role-and-source-identity-optional); a provider failure, exit `1` |
 | `IMAGE_DELETION_UNSAFE` | the deletion rule could not resolve the images it must protect, or read the deployment file through a stale view, so it deleted nothing. It appears inside the `retention` part of a pass result (`deletion` in a plan) and does not fail the command; that part can carry another refusal code, such as a provider code, in the same way |

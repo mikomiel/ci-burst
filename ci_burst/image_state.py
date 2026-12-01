@@ -21,10 +21,9 @@ from pathlib import Path
 from .config import _image_basis_paths
 from .errors import ConfigRefusal, StateRefusal
 
-#: Schema 2 added ``archive_bucket``, ``archive_owner``, ``archive_deleted_at``, ``archive_delete_tried_at``,
-#: ``archive_delete_seq``, ``basis_file_hashes``, ``source_template`` and ``source_region`` to ``image_builds``. A file
-#: at schema 1 is refused, not migrated: no deployment held one when schema 2 was made, so a pre-release file is
-#: removed by hand.
+#: Schema 2 added ``archive_bucket``, ``archive_owner``, ``archive_deleted_at``, ``basis_file_hashes``,
+#: ``source_template`` and ``source_region`` to ``image_builds``. A file at schema 1 is refused, not migrated: no
+#: deployment held one when schema 2 was made, so a pre-release file is removed by hand.
 SCHEMA_VERSION = 2
 STATE_FILE = "image-state.sqlite"
 #: A process that stopped inside a commit left a hot rollback journal, which only a writable connection rolls back.
@@ -61,8 +60,6 @@ _SCHEMA_SQL = f"""
         archive_key TEXT,
         archive_sha256 TEXT,
         archive_deleted_at REAL,
-        archive_delete_tried_at REAL,
-        archive_delete_seq INTEGER,
         builder_id TEXT,
         image_id TEXT,
         template_version INTEGER,
@@ -168,13 +165,9 @@ class Build:
     archive_owner: str | None = None
     archive_key: str | None = None
     archive_sha256: str | None = None
-    #: When ``DeleteObject`` succeeded, not proof that the key stays empty (issue #224). A terminal row that names a key and has no such time still owes the deletion.
+    #: When ``DeleteObject`` succeeded, not proof that the key stays empty (issue #224). A terminal row that names a
+    #: key and has no such time records no deletion, and no pass tries one again.
     archive_deleted_at: float | None = None
-    #: When a deletion last failed. For diagnosis only: the turn of the owed rows is ``archive_delete_seq``.
-    archive_delete_tried_at: float | None = None
-    #: The place of the last failed deletion in the order of all of them (``mark_archive_delete_tried``): it only
-    #: grows, whatever the clock does, and orders the owed rows (``ImageState.archives_owed``).
-    archive_delete_seq: int | None = None
     builder_id: str | None = None
     image_id: str | None = None
     template_version: int | None = None
@@ -558,25 +551,6 @@ class ImageState:
         )
         return [_build(row) for row in rows]
 
-    def archives_owed(self, deployment):
-        """The builds of ``deployment`` that are over, name an archive and have not had it deleted.
-
-        A terminal state, an ``archive_key`` and no ``archive_deleted_at``: the deletion stays owed until it
-        succeeds, however many passes it takes and whatever the configuration says by then. A row that names a key
-        without a bucket cannot be deleted from and is not listed: both are written together. The order is the turn:
-        rows never tried first, then by ``archive_delete_seq``, which grows with every failed attempt whatever the
-        clock does (the least recently tried first), then oldest first, so a deletion that stays refused goes behind
-        the others.
-        """
-        rows = self._require().execute(
-            f"SELECT {_BUILD_COLUMNS} FROM image_builds WHERE deployment = ? AND state NOT IN ({_ACTIVE_SQL})"
-            " AND archive_key IS NOT NULL AND archive_key != '' AND archive_bucket IS NOT NULL"
-            " AND archive_deleted_at IS NULL"
-            " ORDER BY archive_delete_seq IS NOT NULL, archive_delete_seq, created_at, rowid",
-            (deployment,),
-        )
-        return [_build(row) for row in rows]
-
     def builds_started_since(self, deployment, since):
         """How many builds of ``deployment``, in any state, started strictly after ``since``.
 
@@ -740,28 +714,10 @@ class ImageState:
         """Record that the delete of one row's archive succeeded, and change nothing else.
 
         ``updated_at`` stays as it was, as ``record_verification`` leaves it: for a candidate it is the moment the
-        build ended, which ``promote`` reports as the build duration, and a deletion that a later pass retries must
-        not move it.
+        build ended, which ``promote`` reports as the build duration.
         """
         cursor = self._require().execute(
             "UPDATE image_builds SET archive_deleted_at = ? WHERE id = ?", (deleted_at, build_id)
-        )
-        if cursor.rowcount != 1:
-            raise StateRefusal("IMAGE_BUILD_UNKNOWN", build_id)
-        return self.build(build_id)
-
-    def mark_archive_delete_tried(self, build_id, tried_at):
-        """Record a deletion attempt that failed, and change nothing else (``updated_at`` stays).
-
-        The attempt takes the next place in ``archive_delete_seq``: one more than the largest place of any row, set
-        by the one statement that records the time. The order of the owed rows follows it, so a clock that moves
-        back, or a time that is wrong, does not change the turn. ``tried_at`` is for diagnosis.
-        """
-        cursor = self._require().execute(
-            "UPDATE image_builds SET archive_delete_tried_at = ?,"
-            " archive_delete_seq = (SELECT COALESCE(MAX(archive_delete_seq), 0) + 1 FROM image_builds)"
-            " WHERE id = ?",
-            (tried_at, build_id),
         )
         if cursor.rowcount != 1:
             raise StateRefusal("IMAGE_BUILD_UNKNOWN", build_id)

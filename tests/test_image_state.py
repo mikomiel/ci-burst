@@ -358,8 +358,8 @@ class ArchiveRecordTests(ImageStateCase):
 
     def test_every_reader_of_a_build_row_gives_a_row_whose_stored_hashes_are_not_utf8_text(self):
         # The column is part of every row that a reader of the table gives, so each of them meets the damage.
-        self.add_build("owed", basis_file_hashes=GOOD_HASHES)
-        self.end("owed", "failed", archive_bucket="example-bucket", archive_key="prefix/owed.tar.gz")
+        self.add_build("ended", basis_file_hashes=GOOD_HASHES)
+        self.end("ended", "failed", archive_bucket="example-bucket", archive_key="prefix/ended.tar.gz")
         self.add_build("candidate", basis_file_hashes=GOOD_HASHES)
         self.end("candidate", "candidate", template_version=7)
         with self.state.transaction():
@@ -372,12 +372,11 @@ class ArchiveRecordTests(ImageStateCase):
         self.assert_sqlite_will_not_hand_the_hashes_over()
         deployment = "example-deployment"
         readers = {
-            "build": (lambda: [self.state.build("owed")], ["owed"]),
+            "build": (lambda: [self.state.build("ended")], ["ended"]),
             "active_build": (lambda: [self.state.active_build(deployment)], ["active"]),
-            "builds": (lambda: self.state.builds(deployment), ["owed", "candidate", "active"]),
-            "archives_owed": (lambda: self.state.archives_owed(deployment), ["owed"]),
+            "builds": (lambda: self.state.builds(deployment), ["ended", "candidate", "active"]),
             "last_build": (lambda: [self.state.last_build(deployment)], ["active"]),
-            "last_failed_build": (lambda: [self.state.last_failed_build(deployment)], ["owed"]),
+            "last_failed_build": (lambda: [self.state.last_failed_build(deployment)], ["ended"]),
             "candidate": (lambda: [self.state.candidate(deployment)], ["candidate"]),
             "verified_candidate": (lambda: [self.state.verified_candidate(deployment)], ["candidate"]),
             "version_owner": (lambda: [self.state.version_owner(deployment, 7)], ["candidate"]),
@@ -581,75 +580,21 @@ class ArchiveRecordTests(ImageStateCase):
             self.add_build("build-bad", basis_file_hashes=hashes)
         self.assertIsNone(self.state.build("build-bad"))
 
-    def test_an_archive_is_owed_by_a_finished_build_that_names_one_and_has_no_deletion_time(self):
+    def test_marking_an_archive_deleted_changes_the_deletion_time_only(self):
         self.add_build("build-1", basis_file_hashes=GOOD_HASHES)
         self.state.advance_build("build-1", archive_bucket="example-bucket", archive_key="prefix/build-1.tar.gz")
-        # A build in flight owes nothing yet.
-        self.assertEqual(self.state.archives_owed("example-deployment"), [])
         ended = self.end("build-1", reason_code="CONSOLE_BLIND")
-        self.assertEqual(self.state.archives_owed("example-deployment"), [ended])
-        self.assertEqual(self.state.archives_owed("another-deployment"), [])
+        self.assertIsNone(ended.archive_deleted_at)
         self.clock.advance(60)
         deleted = self.state.mark_archive_deleted("build-1", self.clock())
         self.assertEqual(deleted.archive_deleted_at, self.clock())
         # Only the deletion time changes: ``updated_at`` is the end of the build, which ``promote`` reports.
         self.assertEqual(deleted.updated_at, ended.updated_at)
-        self.assertEqual(self.state.archives_owed("example-deployment"), [])
-
-    def test_every_terminal_state_owes_and_a_row_with_no_key_owes_nothing(self):
-        for number, state in enumerate(("failed", "candidate", "promoted")):
-            build_id = f"build-{number}"
-            self.add_build(build_id)
-            self.state.advance_build(build_id, archive_bucket="example-bucket", archive_key=f"prefix/{build_id}.tar.gz")
-            self.end(build_id, state=state)
-            self.clock.advance(1)
-        self.add_build("build-none")
-        self.end("build-none")
-        self.assertEqual([row.id for row in self.state.archives_owed("example-deployment")], ["build-0", "build-1", "build-2"])
 
     def test_marking_an_unknown_row_is_refused(self):
         with self.assertRaises(StateRefusal) as raised:
             self.state.mark_archive_deleted("missing", 1.0)
         self.assertEqual(raised.exception.reason, "IMAGE_BUILD_UNKNOWN")
-        with self.assertRaises(StateRefusal) as raised:
-            self.state.mark_archive_delete_tried("missing", 1.0)
-        self.assertEqual(raised.exception.reason, "IMAGE_BUILD_UNKNOWN")
-
-    def owed_rows(self, count=4):
-        for number in range(count):
-            build_id = f"build-{number}"
-            self.add_build(build_id)
-            self.state.advance_build(build_id, archive_bucket="example-bucket", archive_key=f"prefix/{build_id}.tar.gz")
-            self.end(build_id)
-            self.clock.advance(1)
-        return lambda: [row.id for row in self.state.archives_owed("example-deployment")]
-
-    def test_the_owed_rows_come_never_tried_first_then_by_the_place_of_their_last_attempt_then_oldest(self):
-        ids = self.owed_rows()
-        self.assertEqual(ids(), ["build-0", "build-1", "build-2", "build-3"])
-        ended = self.state.build("build-0")
-        self.assertIsNone(ended.archive_delete_seq)
-        tried = self.state.mark_archive_delete_tried("build-0", 500.0)
-        self.assertEqual((tried.archive_delete_tried_at, tried.archive_delete_seq), (500.0, 1))
-        # Only the attempt changes: ``updated_at`` is the end of the build, which ``promote`` reports.
-        self.assertEqual(tried.updated_at, ended.updated_at)
-        self.assertEqual(ids(), ["build-1", "build-2", "build-3", "build-0"])
-        self.state.mark_archive_delete_tried("build-1", 400.0)
-        self.assertEqual(ids(), ["build-2", "build-3", "build-0", "build-1"])
-        self.state.mark_archive_delete_tried("build-0", 600.0)
-        self.assertEqual(ids(), ["build-2", "build-3", "build-1", "build-0"])
-
-    def test_the_place_of_an_attempt_is_one_more_than_the_largest_whatever_the_time_says(self):
-        ids = self.owed_rows(3)
-        places = []
-        # The times go backward, and one is far in the future: the order of the attempts is the order of the calls.
-        for build_id, tried_at in (("build-2", 9e9), ("build-0", 10.0), ("build-1", -5.0), ("build-2", 1.0)):
-            row = self.state.mark_archive_delete_tried(build_id, tried_at)
-            places.append((build_id, row.archive_delete_seq, row.archive_delete_tried_at))
-        self.assertEqual(
-            places, [("build-2", 1, 9e9), ("build-0", 2, 10.0), ("build-1", 3, -5.0), ("build-2", 4, 1.0)]
-        )
-        self.assertEqual(ids(), ["build-0", "build-1", "build-2"])
 
     def test_the_owner_of_an_archive_is_written_with_the_bucket_and_is_none_until_then(self):
         self.add_build("build-1")

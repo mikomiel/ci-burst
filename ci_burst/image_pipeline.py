@@ -21,8 +21,8 @@ Three entry points make up the Python API (the command line is task 6.1):
 A pass holds the state file's writer lock and runs, in this order:
 
 1. reconcile: terminate the active build's builder once its deadline has come;
-   terminate every builder that is not the active build's; with no build in flight
-   before its deadline, delete stray archives (a sweep that starts no delete once
+   terminate every builder that is not the active build's; with no active build,
+   delete stray archives (a sweep that starts no delete once
    the pass is ``STRAY_SWEEP_SECONDS`` old); adopt
    what a crash left behind; record every tagged image that has no row as an
    unverified candidate and follow it; remove the images of failed builds
@@ -110,8 +110,8 @@ bucket that the row recorded no longer exists. Rows that the
 bound left are noted ``archive:delete_deferred``.
 
 The stray archives (older than an hour, named by no row) are swept in reconcile, before the work of the pass, and
-a pass with a build in flight before its deadline makes none, because the listing and its owner lookup would delay
-the read of the marker. The sweep has a bound of its own: no delete starts once the pass is
+a pass that starts with an active build makes none, because the listing and its owner lookup would delay or stop
+the pass that has to settle that build. The sweep has a bound of its own: no delete starts once the pass is
 ``STRAY_SWEEP_SECONDS`` old. Two clocks measure that age, and the first to reach it stops the sweep: the wall
 clock, and elapsed time on a monotonic clock, which a wall clock that is stepped back cannot stretch. The adapter evaluates both where the delete starts
 (``ImageAws._check_deadline``, ``stop``), and the pass reads the monotonic clock before each delete too, as an early
@@ -1344,10 +1344,6 @@ class _Pass:
             **self.check,
         )
 
-    def _in_flight(self, build):
-        """True while ``build`` can still end before its deadline: a pass then spends no time on archives of the past."""
-        return build is not None and self.clock() < build.deadline_at
-
     # -- reconcile ---------------------------------------------------------------
     def _sweep_over(self):
         """True once the pass is ``STRAY_SWEEP_SECONDS`` old by elapsed time on the monotonic clock.
@@ -1391,8 +1387,8 @@ class _Pass:
             summary["builders_terminated"] += len(foreign)
             self.terminated_foreign = len(foreign)
             self.tele.leak("builder", len(foreign))
-        # Stray archives. A pass with a build in flight lists none: the listing asks for the account first, and both
-        # would delay the read of the marker. A stray: not the active archive, not one that a finished build still
+        # Stray archives. A pass with an active build lists none: the listing asks for the account first, and either
+        # call would delay or stop the pass that has to settle that build. A stray: not one that a finished build still
         # owes (whether or not the bound reached it in this pass: its retries and their timestamps belong to
         # ``_delete_owed``), and older than an hour. The listing is bounded by the pass deadline and ends before the
         # first delete, so the deletes have a bound of their own: none starts once the pass is ``STRAY_SWEEP_SECONDS`` old, whether the listing
@@ -1402,11 +1398,10 @@ class _Pass:
         # delete starts (``stop``), because time passes between this loop and that point; the read here is an early
         # stop that saves the call. A stray that the bound leaves is swept by a later pass.
         storage = self.cfg.storage
-        keep = {active.archive_key} if active is not None and active.archive_key else set()
-        keep.update(row.archive_key for row in s.archives_owed(dep) if row.archive_bucket == storage.bucket)
+        keep = {row.archive_key for row in s.archives_owed(dep) if row.archive_bucket == storage.bucket}
         sweep_until = self.started_at + STRAY_SWEEP_SECONDS
         prefix = _archive_prefix(storage.prefix)
-        strays = [] if self._in_flight(active) else aws.list_objects(storage.bucket, prefix, deadline=self.deadline)
+        strays = [] if active is not None else aws.list_objects(storage.bucket, prefix, deadline=self.deadline)
         for stored in strays:
             if stored.key in keep or stored.last_modified is None:
                 continue
@@ -1508,7 +1503,8 @@ class _Pass:
         # A row whose delete was attempted in this pass already, for instance at the end of its own build, is not
         # tried again. The set lives in memory, so a clock that moved does not decide it.
         rows = [row for row in self.s.archives_owed(self.dep) if row.id not in self.delete_attempted]
-        most = 0 if self._in_flight(self.s.active_build(self.dep)) else OWED_ARCHIVES_PER_PASS
+        build = self.s.active_build(self.dep)
+        most = 0 if build is not None and self.clock() < build.deadline_at else OWED_ARCHIVES_PER_PASS
         cutoff = self.deadline - OWED_DELETE_RESERVE_SECONDS
         started = 0
         for index, owed in enumerate(rows):
@@ -1666,16 +1662,19 @@ class _Pass:
         opt-out (``ImagePipeline._inputs``), and a launch needs one of them, whether the build is new or a stage that
         is done again.
 
-        The lookup of the credential and the listing of the builders take time, so a deadline decides before their
-        outcome (``_deadline_first``, ``_check_no_builder``): a deadline that has passed is raised instead of a reason
-        (a listing that shows a builder excepted), and ``None`` means that neither had passed when the last check
-        returned. ``build`` is the row of a stage that is done again, or ``None`` before a row exists, when only the
-        pass deadline applies.
+        The lookup of the account, the one of the credential and the listing of the builders take time, so a deadline
+        decides before their outcome (``_deadline_first``, ``_check_no_builder``): a deadline that has passed is raised
+        instead of a reason (a listing that shows a builder excepted), and ``None`` means that neither had passed when
+        the last check returned. ``build`` is the row of a stage that is done again, or ``None`` before a row exists,
+        when only the pass deadline applies.
         """
         if self.p._gate_missing():
             return IMAGE_GATE_REQUIRED
         try:
             with self._deadline_first(build):
+                # The stage names the account. A refusal of its lookup ends the pass: no row is inserted, and one that
+                # exists stays for the next pass.
+                self.aws.account_id(deadline=self._cutoff(build))
                 self.aws.check_credential_life(self.cfg.source.presign_seconds, deadline=self._cutoff(build))
             self._check_no_builder(build)
         except Refusal as refusal:
@@ -1928,12 +1927,10 @@ class _Pass:
         (``IMAGE_CREDENTIAL_SHORT``, an unsafe template, a bucket that S3 refused) is not acted on, as a result is not
         either. With no deadline passed, a refusal goes on as it was raised.
 
-        Three things are not read this way, because nothing is gained by it. The answer of the launch call itself: a
+        Two things are not read this way, because nothing is gained by it. The answer of the launch call itself: a
         builder that it started must be recorded, and a refusal of it ends the row by the provider's code. The result
         of a listing that shows a builder (``_check_no_builder``). The lookup of the account that owns the bucket
-        (``account_id``): every lookup takes the cutoffs of the call that needs it (``ImageAws._check_deadline``), the
-        listing of the stray archives in reconcile, which every pass runs before it can stage, looks it up first, and
-        the adapter keeps the answer, so the lookup takes no time here.
+        (``account_id``) takes no time in a stage: ``_start_refusal`` asked before it, and the adapter keeps the answer.
         """
         try:
             yield

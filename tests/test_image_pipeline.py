@@ -2105,7 +2105,7 @@ class FailureTests(PipelineCase):
         self.assertIn("run_builder:uncertain", self.apply()["notes"])
         (ghost,) = self.world.instances
         self.clock.advance(BUILD_DEADLINE)
-        self.world.fail("list_objects_v2", ProviderError("RequestLimitExceeded"))
+        self.world.fail("describe_images", ProviderError("RequestLimitExceeded"))
         self.refused(self.apply, "AWS_UNCERTAIN")
         self.assertEqual(self.world.arguments("terminate_instances"), [{"InstanceIds": [ghost]}])
         self.assertEqual(self.only_build().builder_id, ghost)
@@ -5458,6 +5458,42 @@ class OwedArchiveBoundTests(PipelineCase):
         self.assertNotIn("get_caller_identity", names[: names.index("create_image")])
         self.assertEqual(sts.seconds, 20)
 
+    def test_a_refused_account_lookup_does_not_stop_a_build_whose_deadline_passes_in_the_builder_listing(self):
+        self.assertEqual(self.apply()["decision"], "building")
+        build = self.only_build()
+        sts = self.uncached_account(0)
+        sts.error = ProviderError("ServiceUnavailable")
+        self.clock.now = build.deadline_at - 5
+        self.world.hooks["describe_instances"] = lambda _: self.clock.advance(6)
+        result = self.apply()
+        self.assertEqual(result["decision"], "failed", result)
+        self.assertEqual(self.world.instances[build.builder_id]["State"]["Name"], "terminated")
+
+    def test_a_refused_account_lookup_leaves_a_stage_that_is_done_again_for_a_later_pass(self):
+        # The first pass ran out of time before the launch. The next one asks for the account with no listing before it,
+        # and the answer is a refusal, at once or after the pass deadline.
+        for seconds in (0, 2 * PASS_DEADLINE_SECONDS):
+            with self.subTest(seconds=seconds):
+                self.setUp()
+                self.world.hooks["generate_presigned_url"] = lambda _: self.clock.advance(400)
+                self.apply()
+                del self.world.hooks["generate_presigned_url"]
+                first = self.only_build()
+                sts = self.uncached_account(seconds)
+                sts.error = ProviderError("ServiceUnavailable")
+                if seconds:
+                    self.assertEqual(self.apply()["decision"], "building")
+                else:
+                    self.refused(self.apply, "AWS_UNCERTAIN")
+                row = self.only_build()
+                self.assertEqual((row.id, row.state, row.builder_id), (first.id, "building", None))
+                self.assertEqual(self.control().consecutive_failures, 0)
+                self.assertIn("get_caller_identity", self.world.names())
+                # A later pass stages the row again and launches.
+                sts.seconds = 0
+                self.assertEqual(self.apply()["decision"], "building")
+                self.assertIsNotNone(self.only_build().builder_id)
+
     def test_a_pass_whose_work_uses_the_pass_leaves_no_time_for_an_owed_deletion(self):
         self.owe(3, stuck=range(3))
         result = self.apply()
@@ -5802,12 +5838,12 @@ class OwedArchiveBoundTests(PipelineCase):
         self.assertEqual(len(self.remaining_strays()), 3)
         self.assertEqual(result["reconcile"]["archives_deleted"], 0)
         self.assertIn("archive:sweep_deferred", result["notes"])
-        # The pass went on with its own work, and a later pass, with no build in flight before its deadline and a quick
-        # listing, sweeps them.
+        # The pass went on with its own work, and a later pass, with no active build and a quick listing, sweeps them.
         self.assertEqual(result["decision"], "building", result)
         self.assertEqual(len(self.world.arguments("run_instances")), 1)
         del self.world.hooks["list_objects_v2"]
         self.clock.now = self.only_build().deadline_at
+        self.apply()
         later = self.apply()
         self.assertEqual(later["reconcile"]["archives_deleted"], 3, later)
         self.assertEqual(self.remaining_strays(), [])
@@ -5984,11 +6020,12 @@ class OwedArchiveBoundTests(PipelineCase):
         self.assertEqual(len(self.remaining_strays()), 2)
         self.assertEqual(result["reconcile"]["failures"], [])
         self.assertIn("archive:sweep_deferred", result["notes"])
-        # The pass went on with its own work, and a later pass with no build in flight sweeps what the bound left.
+        # The pass went on with its own work, and a later pass with no active build sweeps what the bound left.
         self.assertEqual(result["decision"], "building", result)
         self.assertEqual(len(self.world.arguments("run_instances")), 1)
         del self.world.hooks["delete_object"]
         self.clock.now = self.only_build().deadline_at
+        self.apply()
         later = self.apply()
         self.assertEqual(later["reconcile"]["archives_deleted"], 2, later)
         self.assertEqual(self.remaining_strays(), [])
@@ -6993,19 +7030,22 @@ class ReconcileTests(PipelineCase):
         self.assertEqual(result["decision"], "building")
         self.assertEqual(set(self.world.objects), set(objects))
         self.assertEqual(self.world.names().count("list_objects_v2"), 0)
-        # At the deadline it sweeps, and the archive of the build goes with the end of the build and not as a stray.
+        # The pass that ends the build deletes its archive and sweeps none; the next pass, with no active build, sweeps.
         self.clock.now = deadline = NOW - 600 + BUILD_DEADLINE
         self.world.objects[f"{PREFIX}recent.tar.gz"] = (b"x", deadline - 1800)
         self.world.objects[f"{PREFIX}edge.tar.gz"] = (b"x", deadline - 3600)
         result = self.apply()
         self.assertEqual(result["decision"], "failed")
+        self.assertEqual(result["reconcile"]["archives_deleted"], 0)
+        self.assertEqual(set(self.world.objects), set(objects) - {active})
+        result = self.apply()
+        self.assertEqual(result["reconcile"]["archives_deleted"], 1)
         self.assertEqual(set(self.world.objects), set(objects) - {old, active})
         self.assertEqual(
             self.world.arguments("delete_object"),
-            [{"Bucket": BUCKET, "Key": key, "ExpectedBucketOwner": ACCOUNT} for key in (old, active)],
+            [{"Bucket": BUCKET, "Key": key, "ExpectedBucketOwner": ACCOUNT} for key in (active, old)],
         )
-        self.assertEqual(result["reconcile"]["archives_deleted"], 1)
-        (event,) = self.events("image_reconciled")
+        event = self.events("image_reconciled")[-1]
         self.assertEqual(event["archives_deleted"], 1)
         self.assertEqual(self.metric("ci_burst_image_leaked_resources_total", kind="archive"), 1.0)
 

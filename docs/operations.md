@@ -1304,9 +1304,9 @@ The sweep of stray archives leaves every owed archive alone, including one that 
 bound deferred in this pass: only the owed deletion retries it, within the bound, and
 records the attempt.
 
-A pass with a build in flight before its deadline makes no sweep and does not list the
-prefix: the listing and its owner lookup would delay the read of the marker. The sweep
-of the other passes has a bound of its own, in time. It runs in reconcile, before the work of the pass, so it
+A pass that starts with an active build makes no sweep and does not list the prefix: the
+listing and its owner lookup would delay or stop the pass that has to settle that build. The
+sweep of the other passes has a bound of its own, in time. It runs in reconcile, before the work of the pass, so it
 takes a fixed early share of the pass: no stray delete starts once the pass is 30 seconds old
 (`STRAY_SWEEP_SECONDS`). Two clocks measure that age, and the first to reach it stops the sweep:
 the wall clock, and elapsed time on a monotonic clock. The pass reads the monotonic clock before

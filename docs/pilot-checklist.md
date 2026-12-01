@@ -125,7 +125,8 @@ which no numbered gate covers: while the console read is refused, each pass
 before the build deadline refuses, and a pass that reads the console at or after
 the deadline fails the build `CONSOLE_BLIND`. Also
 keep it false until a local resolve-only path for a diverged promotion journal
-exists ([#205](https://github.com/mikomiel/ci-burst/issues/205)). The other
+exists ([#205](https://github.com/mikomiel/ci-burst/issues/205)) and the late
+multipart completion of [#224](https://github.com/mikomiel/ci-burst/issues/224) is settled. The other
 gates are recorded later, in the items that name them: G6 after enabling and
 before the first build, G7 and G11 from the first build, and G8 only once a timer
 unit exists. Record the evidence in your own deployment records, not in this
@@ -173,7 +174,9 @@ repository.
       ([deployment.md](deployment.md#the-dedicated-toml-directory)).
       `[image]` is added with `enabled = false`, and `image plan` reports
       `disabled` and makes no network call.
-- [ ] Only after the gates that come before enabling have passed,
+- [ ] Only after the gates that come before enabling have passed, and
+      [#224](https://github.com/mikomiel/ci-burst/issues/224) (a late multipart
+      completion) is settled,
       `[image].enabled = true` is set, as its own approved step. `image plan`
       then confirms: the token reads the branch, every basis file and the first
       chunk of the archive; the branch is reported protected; the rendered

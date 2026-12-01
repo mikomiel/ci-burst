@@ -42,18 +42,23 @@ from ci_burst.aws import (
     DEPLOYMENT_TAG,
     EXPIRES_TAG,
     IMAGE_BUILD_TAG,
+    READ_TIMEOUT_SECONDS,
     ImageAws,
     SecurityGroup,
 )
 from ci_burst.config import load
-from ci_burst.errors import ObservationRefusal, ProviderRefusal, Refusal
+from ci_burst.errors import DeadlineRefusal, ObservationRefusal, ProviderRefusal, Refusal
 from ci_burst.forgejo import BranchHead
-from ci_burst.image_pipeline import ImagePipeline
+from ci_burst.image_pipeline import (
+    PASS_DEADLINE_SECONDS,
+    STRAY_SWEEP_SECONDS,
+    ImagePipeline,
+)
 from ci_burst.image_state import ImageState
 
 from support import Clock, write_config
 from test_aws import sdk_client_error
-from test_image_aws import SENTINELS, ProviderError, tag_list
+from test_image_aws import ACCOUNT, SENTINELS, ProviderError, tag_list
 
 NOW = 1_800_000_000.0
 HOUR = 3600
@@ -382,7 +387,11 @@ class WorldEc2:
                 ClientToken=ClientToken,
             ),
         )
+        request = (LaunchTemplateName, SourceVersion, LaunchTemplateData, VersionDescription)
         if ClientToken in self.w.version_tokens:
+            # EC2 answers a token that comes back with another request with this error, and creates nothing.
+            if self.w.version_requests[ClientToken] != request:
+                raise ProviderError("IdempotentParameterMismatch")
             return {"LaunchTemplateVersion": {"VersionNumber": self.w.version_tokens[ClientToken]}}
         source = self.w.versions[(LaunchTemplateName, int(SourceVersion))]
         data = copy.deepcopy(source["LaunchTemplateData"])
@@ -392,47 +401,81 @@ class WorldEc2:
         self.w.next_version += 1
         self.w.set_version(LaunchTemplateName, number, data, description=VersionDescription)
         self.w.version_tokens[ClientToken] = number
+        self.w.version_requests[ClientToken] = copy.deepcopy(request)
         return {"LaunchTemplateVersion": {"VersionNumber": number}}
 
 
 class WorldS3:
-    """The S3 client calls the adapter makes."""
+    """The S3 client calls the adapter makes. A call whose owner is not the bucket's owner is refused, as S3 does."""
 
     def __init__(self, world):
         self.w = world
         self.parts = {}
 
-    def create_multipart_upload(self, *, Bucket, Key):
-        self.w.enter("create_multipart_upload", dict(Bucket=Bucket, Key=Key))
+    def create_multipart_upload(self, *, Bucket, Key, ExpectedBucketOwner):
+        self.w.enter("create_multipart_upload", dict(Bucket=Bucket, Key=Key, ExpectedBucketOwner=ExpectedBucketOwner))
+        self.w.check_owner(Bucket, ExpectedBucketOwner)
         upload_id = self.w.new_id("upload")
         self.parts[upload_id] = []
         return {"UploadId": upload_id}
 
-    def upload_part(self, *, Bucket, Key, UploadId, PartNumber, Body):
-        self.w.enter("upload_part", dict(Bucket=Bucket, Key=Key, UploadId=UploadId, PartNumber=PartNumber, Body=Body))
+    def upload_part(self, *, Bucket, Key, UploadId, PartNumber, Body, ExpectedBucketOwner):
+        self.w.enter(
+            "upload_part",
+            dict(
+                Bucket=Bucket,
+                Key=Key,
+                UploadId=UploadId,
+                PartNumber=PartNumber,
+                Body=Body,
+                ExpectedBucketOwner=ExpectedBucketOwner,
+            ),
+        )
+        self.w.check_owner(Bucket, ExpectedBucketOwner)
         self.parts[UploadId].append(bytes(Body))
         return {"ETag": f"etag-{PartNumber}"}
 
-    def complete_multipart_upload(self, *, Bucket, Key, UploadId, MultipartUpload):
+    def complete_multipart_upload(self, *, Bucket, Key, UploadId, MultipartUpload, ExpectedBucketOwner):
         self.w.enter(
             "complete_multipart_upload",
-            dict(Bucket=Bucket, Key=Key, UploadId=UploadId, MultipartUpload=MultipartUpload),
+            dict(
+                Bucket=Bucket,
+                Key=Key,
+                UploadId=UploadId,
+                MultipartUpload=MultipartUpload,
+                ExpectedBucketOwner=ExpectedBucketOwner,
+            ),
         )
+        self.w.check_owner(Bucket, ExpectedBucketOwner)
         self.w.objects[Key] = (b"".join(self.parts.pop(UploadId)), self.w.clock())
         return {}
 
-    def abort_multipart_upload(self, *, Bucket, Key, UploadId):
-        self.w.enter("abort_multipart_upload", dict(Bucket=Bucket, Key=Key, UploadId=UploadId))
+    def abort_multipart_upload(self, *, Bucket, Key, UploadId, ExpectedBucketOwner):
+        self.w.enter(
+            "abort_multipart_upload",
+            dict(Bucket=Bucket, Key=Key, UploadId=UploadId, ExpectedBucketOwner=ExpectedBucketOwner),
+        )
+        self.w.check_owner(Bucket, ExpectedBucketOwner)
         self.parts.pop(UploadId, None)
         return {}
 
-    def delete_object(self, *, Bucket, Key):
-        self.w.enter("delete_object", dict(Bucket=Bucket, Key=Key))
+    def delete_object(self, *, Bucket, Key, ExpectedBucketOwner):
+        self.w.enter("delete_object", dict(Bucket=Bucket, Key=Key, ExpectedBucketOwner=ExpectedBucketOwner))
+        self.w.check_owner(Bucket, ExpectedBucketOwner)
         self.w.objects.pop(Key, None)
         return {}
 
-    def list_objects_v2(self, *, Bucket, Prefix, ContinuationToken=None):
-        self.w.enter("list_objects_v2", dict(Bucket=Bucket, Prefix=Prefix, ContinuationToken=ContinuationToken))
+    def list_objects_v2(self, *, Bucket, Prefix, ExpectedBucketOwner, ContinuationToken=None):
+        self.w.enter(
+            "list_objects_v2",
+            dict(
+                Bucket=Bucket,
+                Prefix=Prefix,
+                ExpectedBucketOwner=ExpectedBucketOwner,
+                ContinuationToken=ContinuationToken,
+            ),
+        )
+        self.w.check_owner(Bucket, ExpectedBucketOwner)
         contents = []
         for key, (body, modified) in sorted(self.w.objects.items()):
             if not key.startswith(Prefix):
@@ -484,17 +527,27 @@ class World:
         self.templates = {}
         self.versions = {}
         self.version_tokens = {}
+        self.version_requests = {}
         self.version_drift = {}
         self.omit_versions_once = set()
         self.groups = {}
         self.next_version = 5
         self.objects = {}
+        #: The account that the image identity runs in, and the owner of a bucket that is not listed.
+        self.account = ACCOUNT
+        #: A bucket that another account owns: bucket name -> account.
+        self.bucket_owners = {}
         self.credential_life = float(HOUR)
         self.url_padding = 0
         self.urls = []
         self.ec2 = WorldEc2(self)
         self.s3 = WorldS3(self)
         self.seed()
+
+    def check_owner(self, bucket, expected):
+        """S3 answers ``AccessDenied`` to a call that names an owner other than the bucket's."""
+        if expected != self.bucket_owners.get(bucket, self.account):
+            raise ProviderError("AccessDenied")
 
     # -- recording and fault injection -----------------------------------------
     def enter(self, method, kwargs):
@@ -632,6 +685,7 @@ class WorldAws(ImageAws):
             clients={"ec2": world.ec2, "s3": world.s3},
             clock=world.clock,
             expiry=world.clock() + world.credential_life,
+            account=world.account,
         )
         self.world = world
 
@@ -648,9 +702,71 @@ class WorldAws(ImageAws):
         self._refuse("create_image")
         return super().create_image(*arguments, **keywords)
 
-    def terminate(self, instance_ids):
+    def terminate(self, instance_ids, *, deadline):
         self._refuse("terminate")
-        return super().terminate(instance_ids)
+        return super().terminate(instance_ids, deadline=deadline)
+
+
+class WorldSts:
+    """``GetCallerIdentity`` of the world: the answer takes ``seconds`` of the fake clock, as a slow STS does.
+
+    ``error``, when set, is raised once in place of the answer, after the same ``seconds``.
+    """
+
+    def __init__(self, world, seconds):
+        self.w = world
+        self.seconds = seconds
+        self.error = None
+
+    def get_caller_identity(self):
+        self.w.enter("get_caller_identity", {})
+        self.w.clock.advance(self.seconds)
+        if self.error is not None:
+            error, self.error = self.error, None
+            raise error
+        return {"Account": self.w.account}
+
+
+class UncachedAccountAws(ImageAws):
+    """The real adapter on the world's clients, handed no account: its first ``account_id`` is a call to ``sts``.
+
+    ``WorldAws`` injects the account, so a pass never waits for it. Here the first use of the account pays for the
+    lookup, and the adapter caches the answer as it does in a real pass.
+    """
+
+    def __init__(self, world, sts):
+        super().__init__(
+            REGION,
+            PROFILE,
+            clients={"ec2": world.ec2, "s3": world.s3, "sts": sts},
+            clock=world.clock,
+            expiry=world.clock() + world.credential_life,
+        )
+
+
+class SlowLookupAws(WorldAws):
+    """The real adapter on the world's clients, whose lookups of the credential's expiry can take time.
+
+    ``WorldAws`` hands the adapter a fixed expiry, so no lookup of it ever waits. A session that assumes a role does
+    wait: its credentials are resolved, and refreshed, when they are first read. ``stalls`` maps the number of a lookup
+    in the pass (1 is the first) to the seconds of the clock that it takes. The answer is the expiry that the adapter
+    began with, so the credential has less life left after a stall. ``began`` holds the clock reading at which each
+    stalled lookup began, and ``lookups`` counts the lookups.
+    """
+
+    def __init__(self, world, stalls):
+        super().__init__(world)
+        self.stalls = stalls
+        self.lookups = 0
+        self.began = []
+
+    def credential_expiry(self, *, deadline):
+        self.lookups += 1
+        seconds = self.stalls.get(self.lookups, 0)
+        if seconds:
+            self.began.append(self.world.clock())
+            self.world.clock.advance(seconds)
+        return super().credential_expiry(deadline=deadline)
 
 
 class FakeSource:
@@ -874,7 +990,12 @@ class PipelineCase(unittest.TestCase):
         return self.query(lambda state: state.control_get())
 
     def add_build(self, build_id, state="failed", *, age=5 * DAY, digest="c" * 64, **fields):
-        """A build row of an earlier run, started ``age`` seconds ago."""
+        """A build row of an earlier run, started ``age`` seconds ago.
+
+        A row that names an archive was staged by the identity of the world, unless the test says another owner.
+        """
+        if fields.get("archive_key") and "archive_owner" not in fields:
+            fields["archive_owner"] = ACCOUNT
         created = NOW - age
         writer = ImageState(self.state_dir, clock=lambda: created)
         writer.connect()
@@ -1123,7 +1244,8 @@ class PlanTests(PipelineCase):
     def test_the_user_data_is_sized_with_a_url_as_long_as_a_real_one(self):
         result = self.plan()
         url = "https://" + "x" * (image_pipeline.SYNTHETIC_URL_CHARS - len("https://"))
-        text = image.render_user_data(SCRIPT, image.warm_exports(self.config.image, url, "0" * 64))
+        # Every automated launch exports the owner of the bucket too (``WARM_SRC_OWNER``, 12 digits).
+        text = image.render_user_data(SCRIPT, image.warm_exports(self.config.image, url, "0" * 64, "0" * 12))
         self.assertGreaterEqual(len(url), 4096)
         self.assertEqual(result["user_data"], {"bytes": len(text.encode("utf-8")), "limit": image.USER_DATA_LIMIT})
 
@@ -1516,10 +1638,14 @@ class BuildFlowTests(PipelineCase):
     def test_the_row_is_written_before_anything_is_staged(self):
         seen = []
         self.world.hooks["create_multipart_upload"] = lambda arguments: seen.append(
-            [(row.state, row.archive_key, row.builder_id) for row in self.builds()]
+            [
+                (row.id, row.state, row.archive_bucket, row.archive_key, row.archive_sha256, row.builder_id)
+                for row in self.builds()
+            ]
         )
-        self.start_build()
-        self.assertEqual(seen, [[("building", None, None)]])
+        _, build = self.start_build()
+        # The row names the bucket and the key before the upload, and not yet the hash of an archive or a builder.
+        self.assertEqual(seen, [[(build.id, "building", BUCKET, f"{PREFIX}{build.id}.tar.gz", None, None)]])
 
     def test_a_slow_staging_shortens_the_polling_and_the_pass_still_ends_in_time(self):
         started = self.clock()
@@ -1940,7 +2066,7 @@ class FailureTests(PipelineCase):
         self.assertIn("run_builder:uncertain", self.apply()["notes"])
         (ghost,) = self.world.instances
         self.clock.advance(BUILD_DEADLINE)
-        self.world.fail("list_objects_v2", ProviderError("RequestLimitExceeded"))
+        self.world.fail("describe_images", ProviderError("RequestLimitExceeded"))
         self.refused(self.apply, "AWS_UNCERTAIN")
         self.assertEqual(self.world.arguments("terminate_instances"), [{"InstanceIds": [ghost]}])
         self.assertEqual(self.only_build().builder_id, ghost)
@@ -2084,6 +2210,19 @@ class FailureTests(PipelineCase):
         self.world.hooks["describe_images"] = run_out_of_time
         result = self.apply()
         self.assertEqual(spent, [True])
+        self.assert_no_image_for_a_build_out_of_time(result, build)
+
+    def test_a_deadline_that_comes_after_the_last_clock_read_before_create_image_creates_no_image(self):
+        # The pass reads the clock with ten seconds left and is then held up for thirty before ``CreateImage``.
+        build = self.marker_with_ten_seconds_left()
+        create_image = WorldAws.create_image
+
+        def held_up(aws, *arguments, **keywords):
+            self.clock.advance(30)
+            return create_image(aws, *arguments, **keywords)
+
+        with mock.patch.object(WorldAws, "create_image", held_up):
+            result = self.apply()
         self.assert_no_image_for_a_build_out_of_time(result, build)
 
     def uncertain_create(self, *, hidden_for=0.0):
@@ -2348,7 +2487,9 @@ class FailureTests(PipelineCase):
     def test_a_row_that_never_got_a_builder_fails_and_nothing_starts_in_the_same_pass(self):
         key = f"{PREFIX}crashed.tar.gz"
         self.world.objects[key] = (ARCHIVE, NOW - 300)
-        self.add_build("crashed", "building", age=300, archive_key=key, archive_sha256=ARCHIVE_SHA)
+        self.add_build(
+            "crashed", "building", age=300, archive_bucket=BUCKET, archive_key=key, archive_sha256=ARCHIVE_SHA
+        )
         result = self.apply()
         self.assertEqual((result["decision"], result["reason"]), ("failed", "IMAGE_BUILDER_GONE"))
         self.assertEqual(self.world.arguments("run_instances"), [])
@@ -2563,6 +2704,106 @@ class FailureTests(PipelineCase):
         self.assertEqual(list(self.world.objects), [first.archive_key])
         self.assertEqual(self.events("image_build_failed"), [])
 
+    def a_pass_whose_last_listing_before_the_launch_takes(self, seconds):
+        """Run a pass that launches a builder, and make its last read before the launch call take ``seconds``.
+
+        The launch lists the builders once more after it presigned the URL (``_Pass._launch``): that listing starts
+        inside the pass, returns empty ``seconds`` later and is the last read before ``RunInstances``. The build deadline
+        is far off, so only the pass deadline can stop the launch. Returns the start of the pass and its result.
+        """
+        started_at = self.clock()
+        entered = []
+
+        def take_time(arguments):
+            if self.world.arguments("generate_presigned_url") and not entered:
+                entered.append(self.clock())
+                self.clock.advance(seconds)
+
+        self.world.hooks["describe_instances"] = take_time
+        result = self.apply()
+        del self.world.hooks["describe_instances"]
+        # The premise: the listing started before the pass deadline, so the adapter sent it.
+        self.assertEqual(len(entered), 1)
+        self.assertLess(entered[0], started_at + PASS_DEADLINE_SECONDS)
+        return started_at, result
+
+    def assert_a_last_listing_that_ended_the_pass_launched_nothing(self, started_at, result):
+        self.assertGreaterEqual(self.clock(), started_at + PASS_DEADLINE_SECONDS)
+        # The answer that matters most: no builder was launched after the pass deadline.
+        self.assertEqual(self.world.arguments("run_instances"), [])
+        self.assertEqual((result["decision"], result["reason"]), ("building", None), result)
+        self.assertIn("pass_deadline_exceeded", result["notes"])
+        first = self.only_build()
+        # The row waits for the next pass to stage it again: no builder, no archive hash and no failure.
+        self.assert_unstaged(first)
+        # The build deadline is far off, so it did not stop the launch.
+        self.assertLess(self.clock(), first.deadline_at)
+        self.assertEqual(first.archive_key, f"{PREFIX}{first.id}.tar.gz")
+        self.assertEqual(list(self.world.objects), [first.archive_key])
+        # The next pass stages the archive again under the same key and launches.
+        result = self.apply()
+        self.assertEqual(result["decision"], "building", result)
+        build = self.only_build()
+        self.assertEqual(build.id, first.id)
+        self.assertIsNotNone(build.builder_id)
+        self.assertEqual(build.archive_sha256, ARCHIVE_SHA)
+        self.assertEqual(len(self.world.arguments("run_instances")), 1)
+        self.assertEqual(self.events("image_build_failed"), [])
+
+    def test_a_last_listing_that_ends_at_the_pass_deadline_launches_no_builder(self):
+        started_at, result = self.a_pass_whose_last_listing_before_the_launch_takes(PASS_DEADLINE_SECONDS)
+        self.assert_a_last_listing_that_ended_the_pass_launched_nothing(started_at, result)
+
+    def test_a_last_listing_that_ends_after_the_pass_deadline_launches_no_builder(self):
+        started_at, result = self.a_pass_whose_last_listing_before_the_launch_takes(PASS_DEADLINE_SECONDS + 60)
+        self.assert_a_last_listing_that_ended_the_pass_launched_nothing(started_at, result)
+
+    @contextmanager
+    def time_after_the_last_listing(self, seconds):
+        """Let ``seconds`` pass after the last listing before the launch has been read, before the launch call."""
+        real = image_pipeline._Pass._check_no_builder
+
+        def then_wait(stage, build=None):
+            real(stage, build)
+            if self.world.arguments("generate_presigned_url"):
+                self.clock.advance(seconds)
+
+        with mock.patch.object(image_pipeline._Pass, "_check_no_builder", then_wait):
+            yield
+
+    def test_a_launch_call_that_would_start_after_the_build_deadline_is_not_made(self):
+        first = self.resumed_stage_with_100_seconds_left()
+        mark = len(self.world.calls)
+        with self.time_after_the_last_listing(150):
+            result = self.apply()
+        self.assertGreaterEqual(self.clock(), first.deadline_at)
+        self.assertEqual(self.world.arguments("run_instances"), [])
+        self.assert_nothing_launched_for_a_build_out_of_time(result, first, mark)
+
+    def test_a_launch_call_that_would_start_after_the_pass_deadline_leaves_the_row_for_the_next_pass(self):
+        started_at = self.clock()
+        with self.time_after_the_last_listing(PASS_DEADLINE_SECONDS):
+            result = self.apply()
+        self.assert_a_last_listing_that_ended_the_pass_launched_nothing(started_at, result)
+
+    def test_the_archive_url_and_the_builder_are_bound_to_the_recorded_owner(self):
+        self.apply()
+        build = self.only_build()
+        (presign,) = self.world.arguments("generate_presigned_url")
+        self.assertEqual(presign["Params"]["ExpectedBucketOwner"], build.archive_owner)
+        (launch,) = self.world.launches
+        self.assertIn(f"export WARM_SRC_OWNER={build.archive_owner}\n", launch["UserData"])
+
+    def test_a_last_listing_that_ends_just_inside_the_pass_deadline_launches_the_builder(self):
+        # The same pass with a listing that ends inside the deadline, so the refusals above are the deadline's.
+        started_at, _ = self.a_pass_whose_last_listing_before_the_launch_takes(PASS_DEADLINE_SECONDS - 1)
+        self.assertLess(self.clock(), started_at + PASS_DEADLINE_SECONDS)
+        self.assertEqual(len(self.world.arguments("run_instances")), 1)
+        build = self.only_build()
+        self.assertIsNotNone(build.builder_id)
+        self.assertEqual((build.state, build.archive_sha256), ("building", ARCHIVE_SHA))
+        self.assertEqual(self.events("image_build_failed"), [])
+
     def unstaged_build(self):
         """A build whose first pass ran out of time during the stage. That pass is over."""
         self.source.on_chunk = lambda: self.clock.advance(400)
@@ -2592,7 +2833,7 @@ class FailureTests(PipelineCase):
         result = self.apply()
         self.assert_failed(result, "CONSOLE_BLIND")
         self.assertEqual(self.world.objects, {})
-        self.assertEqual(self.world.arguments("delete_object"), [{"Bucket": BUCKET, "Key": build.archive_key}])
+        self.assertEqual(self.world.arguments("delete_object"), [{"Bucket": BUCKET, "Key": build.archive_key, "ExpectedBucketOwner": ACCOUNT}])
         self.assertEqual(self.world.arguments("run_instances"), [])
 
     def test_a_build_one_second_short_of_its_deadline_is_staged_again(self):
@@ -2641,7 +2882,7 @@ class FailureTests(PipelineCase):
         build = self.only_build()
         self.assertEqual((build.id, build.state, build.reason_code), (first.id, "failed", "IMAGE_BUILD_TEMPLATE_UNSAFE"))
         self.assertEqual(self.world.objects, {})
-        self.assertEqual(self.world.arguments("delete_object"), [{"Bucket": BUCKET, "Key": first.archive_key}])
+        self.assertEqual(self.world.arguments("delete_object"), [{"Bucket": BUCKET, "Key": first.archive_key, "ExpectedBucketOwner": ACCOUNT}])
         self.assertEqual(len(self.archive_keys()), 1)
         self.assertEqual(self.world.arguments("run_instances"), [])
 
@@ -2721,43 +2962,34 @@ class FailureTests(PipelineCase):
         self.configure(render_toml(gate=NO_GATE))
         result = self.apply()
         self.assert_inputs_changed(result, first)
-        self.assertEqual(self.world.arguments("delete_object"), [{"Bucket": BUCKET, "Key": first.archive_key}])
+        self.assertEqual(self.world.arguments("delete_object"), [{"Bucket": BUCKET, "Key": first.archive_key, "ExpectedBucketOwner": ACCOUNT}])
 
-    def test_a_resumed_stage_whose_basis_path_is_answered_missing_leaves_the_row(self):
-        # The commit is immutable and held the path when the row was written, so a 404 can come from an unavailable
-        # route as well as from a removed path: it ends no row, and the next pass reads again.
+    def test_a_resumed_stage_does_not_ask_the_forge_for_a_basis_path_so_a_missing_answer_changes_nothing(self):
+        # The row recorded the hash of every basis file when it was inserted: a forge that answers a path as missing
+        # (a 404 can come from an unavailable route too) is not asked, and the stage goes on.
         first = self.unstaged_build()
         self.source.errors["raw_file"] = ObservationRefusal("IMAGE_BASIS_PATH_MISSING")
-        mark = len(self.world.calls)
-        self.refused(self.apply, "IMAGE_BASIS_PATH_MISSING")
-        self.assertNotIn("create_multipart_upload", self.world.names(mark))
-        self.assertNotIn("delete_object", self.world.names(mark))
-        self.assert_unstaged(self.only_build())
+        self.world.console_plan = [(30.0, READY)]
+        mark = len(self.source.calls)
+        result = self.apply()
+        self.assertEqual(result["decision"], "candidate", result)
         self.assertEqual(self.only_build().id, first.id)
+        self.assertEqual(len(self.world.arguments("run_instances")), 1)
+        self.assertNotIn(("raw_file", "example.lock"), self.source.calls[mark:])
 
-    def test_a_basis_path_that_the_commit_lacks_ends_the_row_only_at_its_build_deadline(self):
+    def test_a_basis_path_that_the_file_gained_ends_the_row_at_once_and_asks_the_forge_for_nothing(self):
         first = self.unstaged_build()
-        # The file now names a second basis path that the commit of the row does not hold.
+        # The file now names a second basis path that the row did not record.
         paths = 'basis_paths = ["example.lock"]'
         self.assertIn(paths, render_toml())
         self.configure(render_toml().replace(paths, 'basis_paths = ["example.lock", "other.lock"]'))
-        self.refused(self.apply, "IMAGE_BASIS_PATH_MISSING")
-        self.assert_unstaged(self.only_build())
-        self.clock.advance(first.deadline_at - self.clock() + 1)
-        self.apply()
-        build = self.only_build()
-        self.assertEqual((build.id, build.state, build.reason_code), (first.id, "failed", "CONSOLE_BLIND"))
+        mark = len(self.source.calls)
+        self.assert_inputs_changed(self.apply(), first)
+        self.assertEqual(self.source.calls[mark:], [])
 
-    def test_a_resumed_stage_whose_forge_read_fails_raises_and_leaves_the_row_unstaged(self):
+    def test_a_resumed_stage_does_not_depend_on_a_forge_read_that_fails(self):
         first = self.unstaged_build()
         self.source.errors["raw_file"] = ObservationRefusal("FORGEJO_UNAVAILABLE")
-        mark = len(self.world.calls)
-        self.refused(self.apply, "FORGEJO_UNAVAILABLE")
-        self.assertNotIn("create_multipart_upload", self.world.names(mark))
-        self.assert_unstaged(self.only_build())
-        self.assertEqual(self.only_build().id, first.id)
-        # The refusal is neither an ended row nor a failure: the next pass reads again and stages.
-        del self.source.errors["raw_file"]
         self.world.console_plan = [(30.0, READY)]
         result = self.apply()
         self.assertEqual(result["decision"], "candidate", result)
@@ -2767,45 +2999,30 @@ class FailureTests(PipelineCase):
     # The forge client puts no deadline on a read of a basis file, so the pass deadline passes during the reads only
     # because the clock moves while they run.
 
-    def test_a_resumed_stage_whose_basis_reads_outlast_the_pass_leaves_the_build_for_the_next_pass(self):
+    def test_a_resumed_stage_is_not_held_by_basis_reads_that_would_outlast_the_pass(self):
         first = self.unstaged_build()
         self.source.on_read = lambda: self.clock.advance(400)
-        mark = len(self.world.calls)
-        result = self.apply()
-        self.assertEqual((result["decision"], result["reason"]), ("building", None))
-        self.assertIn("pass_deadline_exceeded", result["notes"])
-        self.assert_unstaged(self.only_build())
-        self.assertEqual(self.only_build().id, first.id)
-        self.assertNotIn("create_multipart_upload", self.world.names(mark))
-        self.assertEqual(len(self.archive_keys()), 1)
-        # Nothing is lost: the next pass reads the files again, stages the archive and launches.
-        self.source.on_read = None
         self.world.console_plan = [(30.0, READY)]
         result = self.apply()
         self.assertEqual(result["decision"], "candidate", result)
+        self.assertNotIn("pass_deadline_exceeded", result["notes"])
         self.assertEqual(self.only_build().id, first.id)
         self.assertEqual(len(self.archive_keys()), 2)
         self.assertEqual(len(self.world.arguments("run_instances")), 1)
         self.assertEqual(self.events("image_build_failed"), [])
 
-    def test_a_resumed_stage_that_finds_the_inputs_changed_after_the_pass_deadline_ends_no_row(self):
-        # The digest differs, but the pass has no time left to end the row: the next pass does.
+    def test_a_resumed_stage_that_finds_the_inputs_changed_ends_the_row_although_reads_would_outlast_the_pass(self):
+        # No read is made, so the pass has the time to end the row at once.
         first = self.unstaged_build()
         self.configure(render_toml(gate=NO_GATE))
         self.source.on_read = lambda: self.clock.advance(400)
-        result = self.apply()
-        self.assertEqual((result["decision"], result["reason"]), ("building", None))
-        self.assertIn("pass_deadline_exceeded", result["notes"])
-        self.assert_unstaged(self.only_build())
-        self.assertEqual(self.only_build().id, first.id)
-        self.source.on_read = None
         self.assert_inputs_changed(self.apply(), first)
 
-    def test_a_resumed_stage_under_the_same_inputs_reads_the_commit_of_the_row_and_launches(self):
+    def test_a_resumed_stage_under_the_same_inputs_reads_no_file_and_stages_the_commit_of_the_row(self):
         self.source = CommitSource()
         first = self.unstaged_build()
         self.assertEqual(first.source_sha, SOURCE_SHA)
-        # The branch moved on and its head holds another lock file. The commit of the row still holds the first one.
+        # The branch moved on and its head holds another lock file. The row recorded the hash of the first one.
         self.source.sha = "cd" * 20
         self.source.at[self.source.sha] = {"example.lock": b"a lock file of a later commit\n"}
         self.source.reads.clear()
@@ -2815,9 +3032,9 @@ class FailureTests(PipelineCase):
         self.assertEqual(result["decision"], "candidate", result)
         build = self.only_build()
         self.assertEqual((build.id, build.source_sha), (first.id, SOURCE_SHA))
-        self.assertEqual(self.source.reads, [(SOURCE_SHA, "example.lock")])
-        # One read of the basis file at the row's commit, then the archive of that commit: the branch head is not read.
-        self.assertEqual(self.source.calls[mark:], [("raw_file", "example.lock"), ("archive", SOURCE_SHA)])
+        self.assertEqual(self.source.reads, [])
+        # Only the archive of the commit of the row is read: neither a basis file nor the branch head.
+        self.assertEqual(self.source.calls[mark:], [("archive", SOURCE_SHA)])
         self.assertEqual(len(self.world.arguments("run_instances")), 1)
         self.assertEqual(self.events("image_build_failed"), [])
 
@@ -2857,7 +3074,7 @@ class FailureTests(PipelineCase):
         self.configure(render_toml(gate=""))
         result = self.apply()
         self.assert_inputs_changed(result, first)
-        self.assertEqual(self.world.arguments("delete_object"), [{"Bucket": BUCKET, "Key": first.archive_key}])
+        self.assertEqual(self.world.arguments("delete_object"), [{"Bucket": BUCKET, "Key": first.archive_key, "ExpectedBucketOwner": ACCOUNT}])
         self.assertEqual(self.control().consecutive_failures, 0)
 
     def test_the_pass_after_a_row_that_ended_for_a_lost_gate_is_refused_before_any_client(self):
@@ -2883,7 +3100,7 @@ class FailureTests(PipelineCase):
         self.assert_refused(result, "IMAGE_GATE_REQUIRED")
         build = self.only_build()
         self.assertEqual((build.id, build.state, build.reason_code), (first.id, "failed", "IMAGE_GATE_REQUIRED"))
-        self.assertEqual(self.world.arguments("delete_object"), [{"Bucket": BUCKET, "Key": first.archive_key}])
+        self.assertEqual(self.world.arguments("delete_object"), [{"Bucket": BUCKET, "Key": first.archive_key, "ExpectedBucketOwner": ACCOUNT}])
         self.assertEqual(self.world.objects, {})
         self.assertEqual(len(self.archive_keys()), 1)
         self.assertEqual(self.world.launches, [])
@@ -2899,7 +3116,7 @@ class FailureTests(PipelineCase):
         self.assert_refused(result, "IMAGE_GATE_REQUIRED")
         build = self.only_build()
         self.assertEqual((build.state, build.reason_code), ("failed", "IMAGE_GATE_REQUIRED"))
-        self.assertEqual(self.world.arguments("delete_object"), [{"Bucket": BUCKET, "Key": first.archive_key}])
+        self.assertEqual(self.world.arguments("delete_object"), [{"Bucket": BUCKET, "Key": first.archive_key, "ExpectedBucketOwner": ACCOUNT}])
         self.assertEqual(self.world.arguments("run_instances"), [])
 
     def test_a_lost_opt_out_is_reported_before_an_unsafe_template(self):
@@ -2932,7 +3149,7 @@ class FailureTests(PipelineCase):
         self.assertEqual(self.world.arguments("terminate_instances"), [])
         self.assertEqual(self.world.objects, {})
         deleted = [kwargs for name, kwargs in self.world.calls[mark:] if name == "delete_object"]
-        self.assertEqual(deleted, [{"Bucket": BUCKET, "Key": f"{PREFIX}{first.id}.tar.gz"}])
+        self.assertEqual(deleted, [{"Bucket": BUCKET, "Key": f"{PREFIX}{first.id}.tar.gz", "ExpectedBucketOwner": ACCOUNT}])
         self.assertEqual(self.control().consecutive_failures, 1)
 
     def test_a_resumed_stage_whose_upload_outlasts_the_build_deadline_launches_nothing_and_deletes_the_archive(self):
@@ -2957,6 +3174,1128 @@ class FailureTests(PipelineCase):
         result = self.apply()
         self.assertEqual(spent, [True])
         self.assert_nothing_launched_for_a_build_out_of_time(result, first, mark)
+
+    # -- the build deadline decides before the pass deadline, from the end of the upload on ----------------------
+    # A stage that outlasts the build deadline ends the build ``CONSOLE_BLIND`` in the pass that sees it, also when it
+    # outlasts the pass deadline too. The pass deadline alone leaves the row for the next pass.
+
+    def assert_no_listing_before_the_row_ends(self, mark):
+        """No builder is listed between the completion of the upload and the delete that ends the row.
+
+        The pass that began at call ``mark`` lists builders earlier too (reconcile and the start check), so the
+        completion splits the two, and ``_fail`` sends the delete as the first call of the row's end.
+        """
+        names = self.world.names(mark)
+        completed = names.index("complete_multipart_upload")
+        deleted = names.index("delete_object", completed)
+        self.assertNotIn("describe_instances", names[completed:deleted])
+
+    def a_call_that_takes(self, call, seconds):
+        """Make the provider call ``call`` take ``seconds`` of the clock. Returns the times it began at."""
+        began = []
+
+        def slow(arguments):
+            began.append(self.clock())
+            self.clock.advance(seconds)
+
+        self.world.hooks[call] = slow
+        return began
+
+    def a_completion_that_takes(self, seconds):
+        """Make the completion of the multipart upload take ``seconds`` of the clock. Returns the times it began at."""
+        return self.a_call_that_takes("complete_multipart_upload", seconds)
+
+    @contextmanager
+    def a_last_listing_of_two_pages_that_takes(self, seconds):
+        """Make the listing that the launch runs after it presigned the URL return a first page that took ``seconds``.
+
+        The page promises a second one. The adapter reads the clock before it requests a page, so it refuses the second
+        page once the pass deadline has passed. The fake provider never paginates, which would leave that refusal,
+        inside the launch, unreachable. Yields the times at which a first page was cut this way.
+        """
+        real = WorldEc2.describe_instances
+        cut = []
+
+        def first_page_of_two(ec2, **arguments):
+            response = real(ec2, **arguments)
+            if ec2.w.arguments("generate_presigned_url") and not cut and arguments.get("NextToken") is None:
+                cut.append(ec2.w.clock())
+                ec2.w.clock.advance(seconds)
+                response = {**response, "NextToken": "second-page"}
+            return response
+
+        with mock.patch.object(WorldEc2, "describe_instances", first_page_of_two):
+            yield cut
+
+    def requested_second_pages(self):
+        return [call for call in self.world.arguments("describe_instances") if call["NextToken"]]
+
+    def test_a_resumed_stage_whose_upload_outlasts_both_deadlines_ends_the_build_blind_and_deletes_the_archive(self):
+        # The completion starts before both deadlines and returns after both. The build deadline decides: the row
+        # ends in this pass, and the pass deadline does not leave it for the next pass to stage again.
+        first = self.resumed_stage_with_100_seconds_left()
+        began = self.a_completion_that_takes(PASS_DEADLINE_SECONDS + 60)
+        started_at = self.clock()
+        mark = len(self.world.calls)
+        result = self.apply()
+        # The premise: the completion began inside both deadlines and ended after both.
+        self.assertEqual(len(began), 1)
+        self.assertLess(began[0], min(first.deadline_at, started_at + PASS_DEADLINE_SECONDS))
+        self.assertGreaterEqual(self.clock(), max(first.deadline_at, started_at + PASS_DEADLINE_SECONDS))
+        self.assert_nothing_launched_for_a_build_out_of_time(result, first, mark)
+        self.assert_no_listing_before_the_row_ends(mark)
+
+    def test_a_resumed_stage_whose_upload_outlasts_the_build_deadline_asks_for_no_builder_listing_before_it_ends(self):
+        # Inside the pass deadline the adapter would send the listing. The launch reads the build deadline before it
+        # asks for one, because a stage that is out of time can only end in a launch that the deadline then refuses.
+        first = self.resumed_stage_with_100_seconds_left()
+        began = self.a_completion_that_takes(150)
+        started_at = self.clock()
+        mark = len(self.world.calls)
+        result = self.apply()
+        self.assertEqual(len(began), 1)
+        self.assertGreaterEqual(self.clock(), first.deadline_at)
+        self.assertLess(self.clock(), started_at + PASS_DEADLINE_SECONDS)
+        self.assert_nothing_launched_for_a_build_out_of_time(result, first, mark)
+        self.assert_no_listing_before_the_row_ends(mark)
+
+    def test_a_resumed_stage_whose_upload_stream_passes_the_build_deadline_sends_no_part(self):
+        # The first chunk of the stream arrives after the build deadline and before the pass deadline: the adapter sends
+        # no part and no completion, and the build ends blind.
+        first = self.resumed_stage_with_100_seconds_left()
+        waits = []
+
+        def first_chunk_is_slow():
+            if not waits:
+                waits.append(self.clock())
+                self.clock.advance(150)
+
+        self.source.on_chunk = first_chunk_is_slow
+        started_at = self.clock()
+        mark = len(self.world.calls)
+        result = self.apply()
+        self.assertEqual(len(waits), 1)
+        self.assertGreaterEqual(self.clock(), first.deadline_at)
+        self.assertLess(self.clock(), started_at + PASS_DEADLINE_SECONDS)
+        names = self.world.names(mark)
+        self.assertIn("create_multipart_upload", names)
+        self.assertNotIn("upload_part", names)
+        self.assertNotIn("complete_multipart_upload", names)
+        build = self.assert_failed(result, "CONSOLE_BLIND")
+        self.assertEqual(build.id, first.id)
+        self.assertEqual(self.world.arguments("run_instances"), [])
+        self.assertEqual(self.world.objects, {})
+
+    def test_a_resumed_stage_whose_upload_outlasts_only_the_pass_deadline_is_staged_again_by_the_next_pass(self):
+        # The control of the two tests above: the same completion, with the build deadline far off, leaves the row for
+        # the next pass. The pass deadline alone never ends a build.
+        first = self.unstaged_build()
+        began = self.a_completion_that_takes(PASS_DEADLINE_SECONDS + 60)
+        started_at = self.clock()
+        mark = len(self.world.calls)
+        result = self.apply()
+        self.assertEqual(len(began), 1)
+        self.assertLess(began[0], started_at + PASS_DEADLINE_SECONDS)
+        self.assertGreaterEqual(self.clock(), started_at + PASS_DEADLINE_SECONDS)
+        self.assertEqual((result["decision"], result["reason"]), ("building", None), result)
+        self.assertIn("pass_deadline_exceeded", result["notes"])
+        build = self.only_build()
+        self.assertEqual(build.id, first.id)
+        self.assert_unstaged(build)
+        self.assertLess(self.clock(), build.deadline_at)
+        # The row still names the archive that the stage stored, and nothing deleted it.
+        self.assertEqual(list(self.world.objects), [build.archive_key])
+        self.assertNotIn("delete_object", self.world.names(mark))
+        # The next pass stages the archive again under the same key and launches.
+        del self.world.hooks["complete_multipart_upload"]
+        result = self.apply()
+        self.assertEqual(result["decision"], "building", result)
+        build = self.only_build()
+        self.assertEqual(build.id, first.id)
+        self.assertIsNotNone(build.builder_id)
+        self.assertEqual(build.archive_sha256, ARCHIVE_SHA)
+        self.assertEqual(len(self.world.arguments("run_instances")), 1)
+        self.assertEqual(self.events("image_build_failed"), [])
+
+    def test_a_last_listing_that_runs_out_of_both_deadlines_ends_the_build_blind(self):
+        # The listing starts inside both deadlines. Its first page returns after both, and the adapter refuses the
+        # second page for the pass deadline. The build deadline decides all the same.
+        first = self.resumed_stage_with_100_seconds_left()
+        started_at = self.clock()
+        mark = len(self.world.calls)
+        with self.a_last_listing_of_two_pages_that_takes(PASS_DEADLINE_SECONDS + 60) as cut:
+            result = self.apply()
+        self.assertEqual(len(cut), 1)
+        self.assertLess(cut[0], min(first.deadline_at, started_at + PASS_DEADLINE_SECONDS))
+        self.assertGreaterEqual(self.clock(), max(first.deadline_at, started_at + PASS_DEADLINE_SECONDS))
+        self.assertEqual(self.requested_second_pages(), [])
+        self.assert_nothing_launched_for_a_build_out_of_time(result, first, mark)
+
+    def test_a_last_listing_whose_first_page_ends_after_only_the_build_deadline_requests_no_second_page(self):
+        # The first page returns after the build deadline and before the pass deadline: the adapter refuses the second
+        # page for the build deadline, and the build ends blind.
+        first = self.resumed_stage_with_100_seconds_left()
+        started_at = self.clock()
+        mark = len(self.world.calls)
+        with self.a_last_listing_of_two_pages_that_takes(150) as cut:
+            result = self.apply()
+        self.assertEqual(len(cut), 1)
+        self.assertGreaterEqual(self.clock(), first.deadline_at)
+        self.assertLess(self.clock(), started_at + PASS_DEADLINE_SECONDS)
+        self.assertEqual(self.requested_second_pages(), [])
+        self.assert_nothing_launched_for_a_build_out_of_time(result, first, mark)
+
+    def test_a_last_listing_that_runs_out_of_only_the_pass_deadline_leaves_the_build_for_the_next_pass(self):
+        # The control of the test above: the same listing, with the build deadline far off, is the pass deadline's
+        # refusal, and the row waits for the next pass.
+        first = self.unstaged_build()
+        started_at = self.clock()
+        mark = len(self.world.calls)
+        with self.a_last_listing_of_two_pages_that_takes(PASS_DEADLINE_SECONDS + 60) as cut:
+            result = self.apply()
+        self.assertEqual(len(cut), 1)
+        self.assertLess(cut[0], started_at + PASS_DEADLINE_SECONDS)
+        self.assertGreaterEqual(self.clock(), started_at + PASS_DEADLINE_SECONDS)
+        self.assertEqual(self.requested_second_pages(), [])
+        self.assertEqual((result["decision"], result["reason"]), ("building", None), result)
+        self.assertIn("pass_deadline_exceeded", result["notes"])
+        build = self.only_build()
+        self.assertEqual(build.id, first.id)
+        self.assert_unstaged(build)
+        self.assertLess(self.clock(), build.deadline_at)
+        self.assertEqual(list(self.world.objects), [build.archive_key])
+        self.assertNotIn("delete_object", self.world.names(mark))
+        # The next pass stages the archive again under the same key and launches.
+        result = self.apply()
+        self.assertEqual(result["decision"], "building", result)
+        build = self.only_build()
+        self.assertEqual(build.id, first.id)
+        self.assertIsNotNone(build.builder_id)
+        self.assertEqual(len(self.world.arguments("run_instances")), 1)
+        self.assertEqual(self.events("image_build_failed"), [])
+
+    # -- a deadline decides before the credential does -----------------------------------------------------------------
+    # The launch presigns the URL, and the presign refuses ``IMAGE_CREDENTIAL_SHORT`` when the session has too little
+    # life left. A completion that ends late can leave the session short too. A stage that is out of time must not end
+    # as a refused start then: both deadlines are read before the presign, the build deadline first.
+
+    def a_session_that_runs_short_during_a_completion_that_takes(self, seconds):
+        """Make the completion of the upload take ``seconds``, on a session that is then too short for the URL.
+
+        The session has 1850 seconds of life when the pass starts: enough for the check before the upload (the URL
+        lives 1800), too little for the presign once the completion has taken 100 seconds or more. Returns the times at
+        which the completion began.
+        """
+        self.world.credential_life = 1850.0
+        return self.a_completion_that_takes(seconds)
+
+    def test_a_completion_that_ends_after_the_pass_deadline_leaves_the_row_for_the_next_pass_although_the_session_is_short(self):
+        # The pass deadline alone cut the stage, so the row waits. The check of the credential, which would end it, never runs.
+        began = self.a_session_that_runs_short_during_a_completion_that_takes(PASS_DEADLINE_SECONDS + 60)
+        started_at = self.clock()
+        mark = len(self.world.calls)
+        result = self.apply()
+        # The premise: the completion began inside the pass deadline and ended after it.
+        self.assertEqual(len(began), 1)
+        self.assertLess(began[0], started_at + PASS_DEADLINE_SECONDS)
+        self.assertGreaterEqual(self.clock(), started_at + PASS_DEADLINE_SECONDS)
+        self.assertEqual((result["decision"], result["reason"]), ("building", None), result)
+        self.assertIn("pass_deadline_exceeded", result["notes"])
+        build = self.only_build()
+        self.assert_unstaged(build)
+        self.assertLess(self.clock(), build.deadline_at)
+        # Nothing was presigned, and the archive that the stage stored is still there for the next pass.
+        self.assertEqual(self.world.urls, [])
+        self.assertNotIn("generate_presigned_url", self.world.names(mark))
+        self.assertEqual(list(self.world.objects), [build.archive_key])
+        self.assertNotIn("delete_object", self.world.names(mark))
+        # The next pass has a session that is long enough again: it stages the archive again and launches.
+        del self.world.hooks["complete_multipart_upload"]
+        result = self.apply()
+        self.assertEqual(result["decision"], "building", result)
+        launched = self.only_build()
+        self.assertEqual(launched.id, build.id)
+        self.assertIsNotNone(launched.builder_id)
+        self.assertEqual(launched.archive_sha256, ARCHIVE_SHA)
+        self.assertEqual(len(self.world.arguments("run_instances")), 1)
+        self.assertEqual(self.events("image_build_failed"), [])
+
+    def test_a_completion_that_ends_after_both_deadlines_ends_the_build_blind_although_the_session_is_short(self):
+        # The build deadline decides before the pass deadline, and both decide before the credential: the row ends
+        # ``CONSOLE_BLIND`` and counts. It is not a refused start.
+        first = self.resumed_stage_with_100_seconds_left()
+        began = self.a_session_that_runs_short_during_a_completion_that_takes(PASS_DEADLINE_SECONDS + 60)
+        started_at = self.clock()
+        mark = len(self.world.calls)
+        result = self.apply()
+        # The premise: the completion began inside both deadlines and ended after both.
+        self.assertEqual(len(began), 1)
+        self.assertLess(began[0], min(first.deadline_at, started_at + PASS_DEADLINE_SECONDS))
+        self.assertGreaterEqual(self.clock(), max(first.deadline_at, started_at + PASS_DEADLINE_SECONDS))
+        self.assert_nothing_launched_for_a_build_out_of_time(result, first, mark)
+        self.assertEqual(self.world.urls, [])
+        self.assertNotIn("generate_presigned_url", self.world.names(mark))
+
+    def test_a_completion_that_ends_after_the_build_deadline_ends_the_build_blind_although_the_session_is_short(self):
+        # The control of the test above for a pass deadline that has not passed: the build deadline alone decides.
+        first = self.resumed_stage_with_100_seconds_left()
+        began = self.a_session_that_runs_short_during_a_completion_that_takes(150)
+        started_at = self.clock()
+        mark = len(self.world.calls)
+        result = self.apply()
+        self.assertEqual(len(began), 1)
+        self.assertGreaterEqual(self.clock(), first.deadline_at)
+        self.assertLess(self.clock(), started_at + PASS_DEADLINE_SECONDS)
+        self.assert_nothing_launched_for_a_build_out_of_time(result, first, mark)
+        self.assertEqual(self.world.urls, [])
+        self.assertNotIn("generate_presigned_url", self.world.names(mark))
+
+    # -- the same rule where the pass deadline cuts the stage itself -------------------------------------------------
+    # The pass can run out of time in the upload stream and in the checks that come before the stage, as well as in
+    # the launch. The build deadline decides there too: a build that is out of time ends ``CONSOLE_BLIND`` in the pass
+    # that sees it, and the pass deadline alone leaves the row for the next pass.
+
+    def a_source_that_stalls(self, seconds):
+        """Make the source take ``seconds`` of the clock before its first chunk. Returns the times it began at.
+
+        The adapter checks the pass deadline before it takes a chunk, so a stall that ends after that deadline cuts the
+        upload: the adapter aborts it, deletes the key itself and refuses with ``DeadlineRefusal``.
+        """
+        began = []
+
+        def stall():
+            began.append(self.clock())
+            self.clock.advance(seconds)
+
+        self.source.on_chunk = stall
+        return began
+
+    def assert_an_upload_cut_by_both_deadlines_ended_the_build_blind(self, result, mark):
+        """The upload was cut and the build ended ``CONSOLE_BLIND`` in the same pass. Returns the row.
+
+        The adapter deletes the key of a cut upload itself, so two deletes follow the abort: its own, and the one that
+        ends the row (``_fail``), which is the only one that records the deletion. Nothing else is asked after the cut:
+        no listing of the builders and no launch.
+        """
+        build = self.assert_failed(result, "CONSOLE_BLIND")
+        names = self.world.names(mark)
+        self.assertNotIn("complete_multipart_upload", names)
+        self.assertEqual(
+            names[names.index("abort_multipart_upload") :], ["abort_multipart_upload", "delete_object", "delete_object"]
+        )
+        self.assertNotIn("generate_presigned_url", names)
+        self.assertEqual(self.world.arguments("run_instances"), [])
+        self.assertEqual(self.world.arguments("terminate_instances"), [])
+        self.assertEqual(self.world.objects, {})
+        self.assertIsNotNone(build.archive_deleted_at)
+        self.assertEqual(self.control().consecutive_failures, 1)
+        return build
+
+    def test_a_resumed_stage_whose_upload_stream_is_cut_by_both_deadlines_ends_the_build_blind_and_deletes_the_archive(self):
+        # The source stalls before its first chunk, and the stall ends after both deadlines. The adapter refuses for the
+        # pass deadline. The build deadline decides all the same: the row ends in this pass, and no later pass has to
+        # find it out of time.
+        first = self.resumed_stage_with_100_seconds_left()
+        began = self.a_source_that_stalls(PASS_DEADLINE_SECONDS + 60)
+        started_at = self.clock()
+        mark = len(self.world.calls)
+        result = self.apply()
+        # The premise: the stall began inside both deadlines and ended after both.
+        self.assertEqual(len(began), 1)
+        self.assertLess(began[0], min(first.deadline_at, started_at + PASS_DEADLINE_SECONDS))
+        self.assertGreaterEqual(self.clock(), max(first.deadline_at, started_at + PASS_DEADLINE_SECONDS))
+        build = self.assert_an_upload_cut_by_both_deadlines_ended_the_build_blind(result, mark)
+        self.assertEqual(build.id, first.id)
+        # The first pass opened one upload, and this pass opened the one that it cut.
+        self.assertEqual(len(self.archive_keys()), 2)
+
+    def test_a_resumed_stage_whose_upload_stream_is_cut_by_only_the_pass_deadline_is_staged_again_by_the_next_pass(self):
+        # The control of the test above: the same stall, with the build deadline far off, leaves the row for the next pass.
+        first = self.unstaged_build()
+        began = self.a_source_that_stalls(PASS_DEADLINE_SECONDS + 60)
+        started_at = self.clock()
+        mark = len(self.world.calls)
+        result = self.apply()
+        self.assertEqual(len(began), 1)
+        self.assertLess(began[0], started_at + PASS_DEADLINE_SECONDS)
+        self.assertGreaterEqual(self.clock(), started_at + PASS_DEADLINE_SECONDS)
+        self.assertEqual((result["decision"], result["reason"]), ("building", None), result)
+        self.assertIn("pass_deadline_exceeded", result["notes"])
+        build = self.only_build()
+        self.assertEqual(build.id, first.id)
+        self.assert_unstaged(build)
+        self.assertLess(self.clock(), build.deadline_at)
+        # Only the adapter cleaned up after the cut. Nothing ended the row, so nothing recorded a deletion.
+        names = self.world.names(mark)
+        self.assertEqual(names[names.index("abort_multipart_upload") :], ["abort_multipart_upload", "delete_object"])
+        self.assertIsNone(build.archive_deleted_at)
+        # The next pass stages the archive again under the same key and launches.
+        self.source.on_chunk = None
+        result = self.apply()
+        self.assertEqual(result["decision"], "building", result)
+        build = self.only_build()
+        self.assertEqual(build.id, first.id)
+        self.assertIsNotNone(build.builder_id)
+        self.assertEqual(build.archive_sha256, ARCHIVE_SHA)
+        self.assertEqual(len(self.world.arguments("run_instances")), 1)
+        self.assertEqual(self.events("image_build_failed"), [])
+
+    def test_a_first_stage_whose_upload_stream_is_cut_by_both_deadlines_ends_the_build_blind_and_deletes_the_archive(self):
+        # A new row is staged from the row that was inserted a moment before, which holds no key yet: the delete that
+        # ends the build names the key that the stage recorded before it opened the upload. The clock jumps past the
+        # build deadline, as it does on a host that was suspended during the pass.
+        began = self.a_source_that_stalls(BUILD_DEADLINE + 60)
+        mark = len(self.world.calls)
+        result = self.apply()
+        self.assertEqual(len(began), 1)
+        build = self.assert_an_upload_cut_by_both_deadlines_ended_the_build_blind(result, mark)
+        deleted = [kwargs for name, kwargs in self.world.calls[mark:] if name == "delete_object"]
+        request = {"Bucket": BUCKET, "Key": f"{PREFIX}{build.id}.tar.gz", "ExpectedBucketOwner": ACCOUNT}
+        self.assertEqual(deleted, [request, request])
+        self.assertEqual(len(self.archive_keys()), 1)
+
+    def assert_ended_blind_before_a_second_stage(self, result, first, mark):
+        """A check that runs before the stage ran out of both deadlines: the row ends ``CONSOLE_BLIND`` in the same pass.
+
+        No archive is staged again. The delete that ends the row is the only one, and it names the key that the first
+        stage recorded.
+        """
+        build = self.assert_failed(result, "CONSOLE_BLIND")
+        self.assertEqual(build.id, first.id)
+        self.assertNotIn("create_multipart_upload", self.world.names(mark))
+        self.assertEqual(len(self.archive_keys()), 1)
+        self.assertEqual(self.world.arguments("run_instances"), [])
+        self.assertEqual(self.world.arguments("terminate_instances"), [])
+        self.assertEqual(self.world.objects, {})
+        deleted = [kwargs for name, kwargs in self.world.calls[mark:] if name == "delete_object"]
+        self.assertEqual(deleted, [{"Bucket": BUCKET, "Key": f"{PREFIX}{first.id}.tar.gz", "ExpectedBucketOwner": ACCOUNT}])
+        self.assertIsNotNone(build.archive_deleted_at)
+        self.assertEqual(self.control().consecutive_failures, 1)
+
+    def test_a_resumed_stage_whose_template_check_outlasts_both_deadlines_ends_the_build_blind_and_deletes_the_archive(self):
+        # The first read of the check that runs before the stage ends after both deadlines, and the next read is the
+        # one that the adapter refuses for the pass deadline. The control is
+        # ``test_a_resumed_stage_whose_template_check_runs_out_of_time_leaves_the_build_for_the_next_pass``.
+        first = self.resumed_stage_with_100_seconds_left()
+        began = self.a_call_that_takes("describe_launch_templates", PASS_DEADLINE_SECONDS + 60)
+        started_at = self.clock()
+        mark = len(self.world.calls)
+        result = self.apply()
+        self.assertEqual(len(began), 1)
+        self.assertLess(began[0], min(first.deadline_at, started_at + PASS_DEADLINE_SECONDS))
+        self.assertGreaterEqual(self.clock(), max(first.deadline_at, started_at + PASS_DEADLINE_SECONDS))
+        self.assert_ended_blind_before_a_second_stage(result, first, mark)
+
+    def test_a_resumed_stage_whose_start_checks_outlast_both_deadlines_end_the_build_blind_and_delete_the_archive(self):
+        # The last read of the template check ends after both deadlines, so the listing of the builders that the start
+        # checks make next is the one that the adapter refuses for the pass deadline.
+        first = self.resumed_stage_with_100_seconds_left()
+        began = self.a_call_that_takes("describe_security_groups", PASS_DEADLINE_SECONDS + 60)
+        started_at = self.clock()
+        mark = len(self.world.calls)
+        result = self.apply()
+        self.assertEqual(len(began), 1)
+        self.assertLess(began[0], min(first.deadline_at, started_at + PASS_DEADLINE_SECONDS))
+        self.assertGreaterEqual(self.clock(), max(first.deadline_at, started_at + PASS_DEADLINE_SECONDS))
+        self.assert_ended_blind_before_a_second_stage(result, first, mark)
+        names = self.world.names(mark)
+        self.assertNotIn("describe_instances", names[names.index("describe_security_groups") :])
+
+    def test_a_resumed_stage_whose_start_checks_outlast_only_the_pass_deadline_leave_the_build_for_the_next_pass(self):
+        # The control of the test above: the same read, with the build deadline far off, leaves the row for the next pass.
+        first = self.unstaged_build()
+        began = self.a_call_that_takes("describe_security_groups", PASS_DEADLINE_SECONDS + 60)
+        started_at = self.clock()
+        mark = len(self.world.calls)
+        result = self.apply()
+        self.assertEqual(len(began), 1)
+        self.assertLess(began[0], started_at + PASS_DEADLINE_SECONDS)
+        self.assertGreaterEqual(self.clock(), started_at + PASS_DEADLINE_SECONDS)
+        self.assertEqual((result["decision"], result["reason"]), ("building", None), result)
+        self.assertIn("pass_deadline_exceeded", result["notes"])
+        build = self.only_build()
+        self.assertEqual(build.id, first.id)
+        self.assert_unstaged(build)
+        self.assertLess(self.clock(), build.deadline_at)
+        names = self.world.names(mark)
+        self.assertNotIn("describe_instances", names[names.index("describe_security_groups") :])
+        self.assertNotIn("create_multipart_upload", names)
+        self.assertNotIn("delete_object", names)
+        # The next pass reads again, stages the archive again and launches.
+        del self.world.hooks["describe_security_groups"]
+        self.world.console_plan = [(30.0, READY)]
+        result = self.apply()
+        self.assertEqual(result["decision"], "candidate", result)
+        self.assertEqual(self.only_build().id, first.id)
+        self.assertEqual(len(self.archive_keys()), 2)
+        self.assertEqual(len(self.world.arguments("run_instances")), 1)
+        self.assertEqual(self.events("image_build_failed"), [])
+
+    def test_a_template_read_that_ends_after_the_build_deadline_starts_no_later_read_of_the_check(self):
+        # The first read of the check returns after the build deadline and before the pass deadline. The build is out
+        # of time, so the adapter does not call the next read of the check, and the row ends ``CONSOLE_BLIND``.
+        first = self.resumed_stage_with_100_seconds_left()
+        began = self.a_call_that_takes("describe_launch_templates", 150)
+        started_at = self.clock()
+        mark = len(self.world.calls)
+        result = self.apply()
+        self.assertEqual(len(began), 1)
+        self.assertLess(began[0], first.deadline_at)
+        self.assertGreaterEqual(self.clock(), first.deadline_at)
+        self.assertLess(self.clock(), started_at + PASS_DEADLINE_SECONDS)
+        self.assert_ended_blind_before_a_second_stage(result, first, mark)
+        later = self.world.calls[mark:][self.world.names(mark).index("describe_launch_templates") + 1 :]
+        self.assertNotIn("describe_security_groups", [name for name, _ in later])
+        versions = [kwargs for name, kwargs in later if name == "describe_launch_template_versions"]
+        self.assertNotIn(BUILDER, [kwargs.get("LaunchTemplateName") for kwargs in versions])
+
+    # -- the pin read before a stage done again takes time too ---------------------------------------------------------
+    # ``_run`` reads the pin before it advances the active build. When that read ends at or after the pass deadline, the
+    # checks of a stage done again decide nothing: the row waits for the next pass, whatever the inputs say.
+
+    def a_pin_image_read_that_ends(self, at):
+        """Make the read of the pin's image, the last read of the pin, end at ``at`` seconds after the pass starts.
+
+        Returns the clock readings at which the read began.
+        """
+        began, started_at = [], self.clock()
+
+        def slow(arguments):
+            if arguments.get("ImageIds") == [ami(0xA1)]:
+                began.append(self.clock())
+                self.clock.advance(started_at + at - self.clock())
+
+        self.world.hooks["describe_images"] = slow
+        return began
+
+    def test_a_pin_read_that_ends_at_the_pass_deadline_leaves_a_resumed_stage_with_changed_inputs_for_the_next_pass(self):
+        first = self.unstaged_build()
+        paths = 'basis_paths = ["example.lock"]'
+        self.configure(render_toml().replace(paths, 'basis_paths = ["example.lock", "other.lock"]'))
+        started_at = self.clock()
+        began = self.a_pin_image_read_that_ends(PASS_DEADLINE_SECONDS)
+        mark = len(self.world.calls)
+        result = self.apply()
+        # The premise: the pin read began inside the pass deadline and ended at it.
+        self.assertEqual(len(began), 1)
+        self.assertLess(began[0], started_at + PASS_DEADLINE_SECONDS)
+        self.assertEqual(self.clock(), started_at + PASS_DEADLINE_SECONDS)
+        self.assertEqual((result["decision"], result["reason"]), ("building", None), result)
+        self.assertIn("pass_deadline_exceeded", result["notes"])
+        build = self.only_build()
+        self.assertEqual(build.id, first.id)
+        self.assert_unstaged(build)
+        self.assertIsNone(build.archive_deleted_at)
+        self.assertNotIn("delete_object", self.world.names(mark))
+        # The next pass reads the pin in time and ends the row on the changed inputs.
+        del self.world.hooks["describe_images"]
+        self.assert_inputs_changed(self.apply(), first)
+
+    def test_a_pin_read_that_ends_inside_the_pass_deadline_still_ends_a_resumed_stage_with_changed_inputs(self):
+        # The control of the test above: one second earlier, the changed inputs decide.
+        first = self.unstaged_build()
+        paths = 'basis_paths = ["example.lock"]'
+        self.configure(render_toml().replace(paths, 'basis_paths = ["example.lock", "other.lock"]'))
+        started_at = self.clock()
+        began = self.a_pin_image_read_that_ends(PASS_DEADLINE_SECONDS - 1)
+        result = self.apply()
+        self.assertEqual(len(began), 1)
+        self.assertLess(self.clock(), started_at + PASS_DEADLINE_SECONDS)
+        self.assert_inputs_changed(result, first)
+
+    # -- a deadline decides before the credential in the start checks too ---------------------------------------------
+    # The checks of a launch run after the template read, which takes time, and the first of them reads the life of the
+    # session. A session that aged during that read must not end the row as a refused start once a deadline has passed:
+    # the pass deadline alone leaves the row for the next pass, and the build deadline ends it ``CONSOLE_BLIND``. Before
+    # a row exists nothing is staged, and the pass deadline ends the pass.
+
+    def a_session_that_runs_short_during_a_call_that_takes(self, call, seconds):
+        """Make the provider call ``call`` take ``seconds``, on a session that is then too short for the URL.
+
+        The session has 1850 seconds of life when the pass starts: enough for the URL (it lives 1800) until ``call`` has
+        taken 100 seconds or more. Returns the times at which ``call`` began.
+        """
+        self.world.credential_life = 1850.0
+        return self.a_call_that_takes(call, seconds)
+
+    def test_a_template_read_that_ends_after_the_pass_deadline_leaves_a_resumed_stage_for_the_next_pass_although_the_session_is_short(self):
+        # The pass deadline alone cut the stage, so the row waits. The check of the credential, which would end it, never runs.
+        first = self.unstaged_build()
+        began = self.a_session_that_runs_short_during_a_call_that_takes("describe_security_groups", PASS_DEADLINE_SECONDS + 60)
+        started_at = self.clock()
+        mark = len(self.world.calls)
+        result = self.apply()
+        # The premise: the last read of the template check began inside the pass deadline and ended after it.
+        self.assertEqual(len(began), 1)
+        self.assertLess(began[0], started_at + PASS_DEADLINE_SECONDS)
+        self.assertGreaterEqual(self.clock(), started_at + PASS_DEADLINE_SECONDS)
+        self.assertEqual((result["decision"], result["reason"]), ("building", None), result)
+        self.assertIn("pass_deadline_exceeded", result["notes"])
+        build = self.only_build()
+        self.assertEqual(build.id, first.id)
+        self.assert_unstaged(build)
+        self.assertLess(self.clock(), build.deadline_at)
+        # Nothing ended the row: no delete of its archive, no second upload and no listing of the builders after the read.
+        names = self.world.names(mark)
+        self.assertNotIn("describe_instances", names[names.index("describe_security_groups") :])
+        self.assertNotIn("create_multipart_upload", names)
+        self.assertNotIn("delete_object", names)
+        # The next pass has a session that is long enough again: it stages the archive again and launches.
+        del self.world.hooks["describe_security_groups"]
+        self.world.credential_life = float(HOUR)
+        self.world.console_plan = [(30.0, READY)]
+        result = self.apply()
+        self.assertEqual(result["decision"], "candidate", result)
+        self.assertEqual(self.only_build().id, first.id)
+        self.assertEqual(len(self.archive_keys()), 2)
+        self.assertEqual(len(self.world.arguments("run_instances")), 1)
+        self.assertEqual(self.events("image_build_failed"), [])
+
+    def test_a_template_read_that_ends_after_both_deadlines_ends_a_resumed_stage_blind_although_the_session_is_short(self):
+        # The build deadline decides before the pass deadline, and both decide before the credential: the row ends
+        # ``CONSOLE_BLIND`` and counts. It is not a refused start.
+        first = self.resumed_stage_with_100_seconds_left()
+        began = self.a_session_that_runs_short_during_a_call_that_takes("describe_security_groups", PASS_DEADLINE_SECONDS + 60)
+        started_at = self.clock()
+        mark = len(self.world.calls)
+        result = self.apply()
+        # The premise: the read began inside both deadlines and ended after both.
+        self.assertEqual(len(began), 1)
+        self.assertLess(began[0], min(first.deadline_at, started_at + PASS_DEADLINE_SECONDS))
+        self.assertGreaterEqual(self.clock(), max(first.deadline_at, started_at + PASS_DEADLINE_SECONDS))
+        self.assert_ended_blind_before_a_second_stage(result, first, mark)
+        names = self.world.names(mark)
+        self.assertNotIn("describe_instances", names[names.index("describe_security_groups") :])
+
+    def test_a_template_read_that_ends_after_the_build_deadline_ends_a_resumed_stage_blind_although_the_session_is_short(self):
+        # The control of the test above for a pass deadline that has not passed: the build deadline alone decides.
+        first = self.resumed_stage_with_100_seconds_left()
+        began = self.a_session_that_runs_short_during_a_call_that_takes("describe_security_groups", 150)
+        started_at = self.clock()
+        mark = len(self.world.calls)
+        result = self.apply()
+        self.assertEqual(len(began), 1)
+        self.assertLess(began[0], first.deadline_at)
+        self.assertGreaterEqual(self.clock(), first.deadline_at)
+        self.assertLess(self.clock(), started_at + PASS_DEADLINE_SECONDS)
+        self.assert_ended_blind_before_a_second_stage(result, first, mark)
+        names = self.world.names(mark)
+        self.assertNotIn("describe_instances", names[names.index("describe_security_groups") :])
+
+    def test_a_template_read_that_ends_inside_both_deadlines_still_ends_a_resumed_stage_on_a_short_session(self):
+        # The control of the three tests above: the same read inside both deadlines leaves the credential to decide.
+        first = self.unstaged_build()
+        began = self.a_session_that_runs_short_during_a_call_that_takes("describe_security_groups", 100)
+        started_at = self.clock()
+        result = self.apply()
+        self.assertEqual(len(began), 1)
+        self.assertLess(self.clock(), min(first.deadline_at, started_at + PASS_DEADLINE_SECONDS))
+        self.assert_refused(result, "IMAGE_CREDENTIAL_SHORT")
+        build = self.only_build()
+        self.assertEqual((build.id, build.state, build.reason_code), (first.id, "failed", "IMAGE_CREDENTIAL_SHORT"))
+        self.assertEqual(len(self.archive_keys()), 1)
+        self.assertEqual(self.world.arguments("run_instances"), [])
+
+    def test_a_template_read_that_ends_after_the_pass_deadline_ends_a_new_start_on_the_deadline_although_the_session_is_short(self):
+        # No row exists, so the credential check could only change the answer: the deadline decides before it all the same.
+        began = self.a_session_that_runs_short_during_a_call_that_takes("describe_security_groups", PASS_DEADLINE_SECONDS + 60)
+        started_at = self.clock()
+        self.refused(self.apply, "pass_deadline_exceeded")
+        # The premise: the read began inside the pass deadline and ended after it.
+        self.assertEqual(len(began), 1)
+        self.assertLess(began[0], started_at + PASS_DEADLINE_SECONDS)
+        self.assertGreaterEqual(self.clock(), started_at + PASS_DEADLINE_SECONDS)
+        # Nothing was written or started, and the listing of the builders did not follow the read.
+        self.assertEqual(self.builds(), [])
+        self.assertEqual(self.world.arguments("create_multipart_upload"), [])
+        self.assertEqual(self.world.arguments("run_instances"), [])
+        self.assertEqual(self.world.urls, [])
+        names = self.world.names()
+        self.assertNotIn("describe_instances", names[names.index("describe_security_groups") :])
+
+    def test_a_template_read_that_ends_inside_the_pass_deadline_still_refuses_a_new_start_on_a_short_session(self):
+        # The control of the test above: the same read inside the pass deadline leaves the credential to decide.
+        began = self.a_session_that_runs_short_during_a_call_that_takes("describe_security_groups", 100)
+        started_at = self.clock()
+        result = self.apply()
+        self.assertEqual(len(began), 1)
+        self.assertLess(self.clock(), started_at + PASS_DEADLINE_SECONDS)
+        self.assert_refused(result, "IMAGE_CREDENTIAL_SHORT")
+        self.assertEqual(self.builds(), [])
+
+    # -- a deadline decides before the outcome of any slow call --------------------------------------------------------
+    # One rule runs through the start, the restage and the launch: when a call that can take time returns, both
+    # deadlines are read again before the pipeline acts on what the call produced (a row, an upload, a presign, a
+    # refusal), the build deadline first. The sections above show it for the upload, for the template read and for the
+    # last listing of the launch. These show it for the builder listing of the start checks (its result and its
+    # refusal), for the lookup of the credential (in the start checks and in the presign), and for the refusals that an
+    # upload and a template read produce. A listing that shows a builder is the one outcome that stays as it was:
+    # ``IMAGE_BUILD_ALREADY_ACTIVE`` whenever it returns.
+
+    def a_start_listing_that_takes(self, seconds, mark, *, refused=False):
+        """Make the builder listing of the start checks take ``seconds`` of the clock, once.
+
+        Returns the times it began at.
+
+        Reconcile lists the builders first and the launch lists them again: the listing of the start checks is the first
+        one after the read of the build template in the pass that began at call ``mark``. With ``refused`` the provider
+        throttles it when the time has passed (``AWS_UNCERTAIN``).
+        """
+        began = []
+
+        def slow(arguments):
+            if "describe_security_groups" in self.world.names(mark) and not began:
+                began.append(self.clock())
+                self.clock.advance(seconds)
+                if refused:
+                    self.world.fail("describe_instances", ProviderError("RequestLimitExceeded"), times=1)
+
+        self.world.hooks["describe_instances"] = slow
+        return began
+
+    def a_launch_listing_that_takes(self, seconds, *, refused):
+        """Make the builder listing that the launch runs after it presigned the URL take ``seconds``, once.
+
+        With ``refused`` the provider throttles it when the time has passed (``AWS_UNCERTAIN``). Returns the times it
+        began at.
+        """
+        began = []
+
+        def slow(arguments):
+            if self.world.arguments("generate_presigned_url") and not began:
+                began.append(self.clock())
+                self.clock.advance(seconds)
+                if refused:
+                    self.world.fail("describe_instances", ProviderError("RequestLimitExceeded"), times=1)
+
+        self.world.hooks["describe_instances"] = slow
+        return began
+
+    def credential_lookups_that_take(self, stalls):
+        """From now on a pass is handed an adapter whose lookups of the credential's expiry take time.
+
+        The adapter is ``SlowLookupAws``.
+
+        ``stalls`` maps the number of a lookup in the pass to its seconds, and a test can change it for a later pass.
+        The session has 1850 seconds of life when the pass starts: enough for the URL (it lives 1800) until a lookup has
+        taken 51 seconds or more. The start checks make the first lookup of a pass and the presign makes the second.
+        Returns the adapters that the passes were handed.
+        """
+        self.world.credential_life = 1850.0
+        adapters = []
+
+        def factory():
+            adapter = SlowLookupAws(self.world, stalls)
+            self.sessions.append(adapter)
+            adapters.append(adapter)
+            return adapter
+
+        self.aws_factory = factory
+        self.restart()
+        return adapters
+
+    def test_a_start_listing_that_returns_empty_after_the_pass_deadline_inserts_no_row(self):
+        # No row exists yet, and the listing is the last call before the insert: the pass ends on its deadline instead.
+        began = self.a_start_listing_that_takes(PASS_DEADLINE_SECONDS + 60, 0)
+        started_at = self.clock()
+        self.refused(self.apply, "pass_deadline_exceeded")
+        # The premise: the listing began inside the pass deadline and ended after it.
+        self.assertEqual(len(began), 1)
+        self.assertLess(began[0], started_at + PASS_DEADLINE_SECONDS)
+        self.assertGreaterEqual(self.clock(), started_at + PASS_DEADLINE_SECONDS)
+        # Nothing was written or started: no row, no upload and no builder.
+        self.assertEqual(self.builds(), [])
+        self.assertEqual(self.world.arguments("create_multipart_upload"), [])
+        self.assertEqual(self.world.arguments("run_instances"), [])
+
+    def test_a_start_listing_that_returns_empty_inside_the_pass_deadline_still_inserts_the_row(self):
+        # The control of the test above: the same listing, quicker, starts the build.
+        began = self.a_start_listing_that_takes(PASS_DEADLINE_SECONDS - 60, 0)
+        started_at = self.clock()
+        result = self.apply()
+        self.assertEqual(len(began), 1)
+        self.assertLess(self.clock(), started_at + PASS_DEADLINE_SECONDS)
+        self.assertEqual((result["decision"], result["reason"]), ("building", None), result)
+        self.assertEqual(len(self.builds()), 1)
+        self.assertEqual(len(self.world.arguments("run_instances")), 1)
+
+    def test_a_start_listing_that_returns_empty_after_the_build_deadline_stages_nothing_and_ends_the_build_blind(self):
+        # A resumed stage: the late return of the listing is the last call before the upload. The build deadline has
+        # passed, so no upload starts (the pass deadline has not: the adapter would send it).
+        first = self.resumed_stage_with_100_seconds_left()
+        mark = len(self.world.calls)
+        began = self.a_start_listing_that_takes(150, mark)
+        started_at = self.clock()
+        result = self.apply()
+        # The premise: the listing began before the build deadline and ended after it, inside the pass deadline.
+        self.assertEqual(len(began), 1)
+        self.assertLess(began[0], first.deadline_at)
+        self.assertGreaterEqual(self.clock(), first.deadline_at)
+        self.assertLess(self.clock(), started_at + PASS_DEADLINE_SECONDS)
+        self.assert_ended_blind_before_a_second_stage(result, first, mark)
+
+    def test_a_start_listing_that_returns_empty_after_the_build_deadline_lets_no_bucket_refusal_win(self):
+        # The upload that the late return would have started is refused by S3 (the bucket is another account's now).
+        # The build was out of time before the upload began, so the refusal that the upload would have produced is not
+        # the answer: the build fails ``CONSOLE_BLIND`` and counts, and no refused start ends the row.
+        first = self.resumed_stage_with_100_seconds_left()
+        self.world.fail("create_multipart_upload", ProviderError("AccessDenied"))
+        mark = len(self.world.calls)
+        began = self.a_start_listing_that_takes(150, mark)
+        result = self.apply()
+        self.assertEqual(len(began), 1)
+        self.assertGreaterEqual(self.clock(), first.deadline_at)
+        self.assert_ended_blind_before_a_second_stage(result, first, mark)
+
+    def test_a_start_listing_that_returns_empty_after_both_deadlines_ends_a_resumed_stage_blind(self):
+        # The control for the order: both deadlines have passed, and the build deadline decides.
+        first = self.resumed_stage_with_100_seconds_left()
+        mark = len(self.world.calls)
+        began = self.a_start_listing_that_takes(PASS_DEADLINE_SECONDS + 60, mark)
+        started_at = self.clock()
+        result = self.apply()
+        self.assertEqual(len(began), 1)
+        self.assertLess(began[0], min(first.deadline_at, started_at + PASS_DEADLINE_SECONDS))
+        self.assertGreaterEqual(self.clock(), max(first.deadline_at, started_at + PASS_DEADLINE_SECONDS))
+        self.assert_ended_blind_before_a_second_stage(result, first, mark)
+
+    def test_a_start_listing_that_returns_empty_after_only_the_pass_deadline_leaves_a_resumed_stage_for_the_next_pass(self):
+        # The control of the tests above for a build deadline that is far off: the pass deadline alone leaves the row.
+        first = self.unstaged_build()
+        mark = len(self.world.calls)
+        began = self.a_start_listing_that_takes(PASS_DEADLINE_SECONDS + 60, mark)
+        started_at = self.clock()
+        result = self.apply()
+        self.assertEqual(len(began), 1)
+        self.assertLess(began[0], started_at + PASS_DEADLINE_SECONDS)
+        self.assertGreaterEqual(self.clock(), started_at + PASS_DEADLINE_SECONDS)
+        self.assertEqual((result["decision"], result["reason"]), ("building", None), result)
+        self.assertIn("pass_deadline_exceeded", result["notes"])
+        build = self.only_build()
+        self.assertEqual(build.id, first.id)
+        self.assert_unstaged(build)
+        self.assertLess(self.clock(), build.deadline_at)
+        names = self.world.names(mark)
+        self.assertNotIn("create_multipart_upload", names)
+        self.assertNotIn("delete_object", names)
+
+    def test_a_start_listing_that_is_refused_after_the_pass_deadline_ends_a_new_start_on_the_deadline(self):
+        # The refusal of a late listing is no more the answer than its result is: no row exists, so the deadline
+        # decides.
+        began = self.a_start_listing_that_takes(PASS_DEADLINE_SECONDS + 60, 0, refused=True)
+        started_at = self.clock()
+        self.refused(self.apply, "pass_deadline_exceeded")
+        # The premise: the listing began inside the pass deadline, and the provider refused it after the deadline.
+        self.assertEqual(len(began), 1)
+        self.assertLess(began[0], started_at + PASS_DEADLINE_SECONDS)
+        self.assertGreaterEqual(self.clock(), started_at + PASS_DEADLINE_SECONDS)
+        self.assertEqual(self.builds(), [])
+        self.assertEqual(self.world.arguments("create_multipart_upload"), [])
+        self.assertEqual(self.world.arguments("run_instances"), [])
+
+    def test_a_start_listing_that_is_refused_inside_the_pass_deadline_still_raises_the_refusal(self):
+        # The control of the test above: the same refusal, quicker, is the answer of the pass.
+        began = self.a_start_listing_that_takes(10, 0, refused=True)
+        self.refused(self.apply, "AWS_UNCERTAIN")
+        self.assertEqual(len(began), 1)
+        self.assertEqual(self.builds(), [])
+
+    def test_a_start_listing_that_is_refused_after_the_build_deadline_ends_a_resumed_stage_blind(self):
+        # The build deadline decides before the refusal of the provider does: the row ends ``CONSOLE_BLIND`` and counts.
+        first = self.resumed_stage_with_100_seconds_left()
+        mark = len(self.world.calls)
+        began = self.a_start_listing_that_takes(150, mark, refused=True)
+        started_at = self.clock()
+        result = self.apply()
+        # The premise: the listing began before the build deadline, and the provider refused it after it.
+        self.assertEqual(len(began), 1)
+        self.assertLess(began[0], first.deadline_at)
+        self.assertGreaterEqual(self.clock(), first.deadline_at)
+        self.assertLess(self.clock(), started_at + PASS_DEADLINE_SECONDS)
+        self.assert_ended_blind_before_a_second_stage(result, first, mark)
+
+    def test_a_start_listing_that_is_refused_after_only_the_pass_deadline_leaves_a_resumed_stage_for_the_next_pass(self):
+        # The control of the test above for a build deadline that is far off: the pass deadline alone leaves the row,
+        # and the refusal of the provider is not acted on (it would have failed the build and counted).
+        first = self.unstaged_build()
+        mark = len(self.world.calls)
+        began = self.a_start_listing_that_takes(PASS_DEADLINE_SECONDS + 60, mark, refused=True)
+        started_at = self.clock()
+        result = self.apply()
+        # The premise: the listing began inside the pass deadline, and the provider refused it after the deadline.
+        self.assertEqual(len(began), 1)
+        self.assertLess(began[0], started_at + PASS_DEADLINE_SECONDS)
+        self.assertGreaterEqual(self.clock(), started_at + PASS_DEADLINE_SECONDS)
+        self.assertEqual((result["decision"], result["reason"]), ("building", None), result)
+        self.assertIn("pass_deadline_exceeded", result["notes"])
+        build = self.only_build()
+        self.assertEqual(build.id, first.id)
+        self.assert_unstaged(build)
+        self.assertLess(self.clock(), build.deadline_at)
+        names = self.world.names(mark)
+        self.assertNotIn("create_multipart_upload", names)
+        self.assertNotIn("delete_object", names)
+
+    def test_a_launch_listing_that_is_refused_after_the_pass_deadline_leaves_the_row_for_the_next_pass(self):
+        # The pass deadline alone cut the stage: the refusal is not acted on, and the row waits with its archive.
+        first = self.unstaged_build()
+        began = self.a_launch_listing_that_takes(PASS_DEADLINE_SECONDS + 60, refused=True)
+        started_at = self.clock()
+        mark = len(self.world.calls)
+        result = self.apply()
+        # The premise: the last listing began inside the pass deadline, and the provider refused it after the deadline.
+        self.assertEqual(len(began), 1)
+        self.assertLess(began[0], started_at + PASS_DEADLINE_SECONDS)
+        self.assertGreaterEqual(self.clock(), started_at + PASS_DEADLINE_SECONDS)
+        self.assertEqual((result["decision"], result["reason"]), ("building", None), result)
+        self.assertIn("pass_deadline_exceeded", result["notes"])
+        build = self.only_build()
+        self.assertEqual(build.id, first.id)
+        self.assert_unstaged(build)
+        self.assertLess(self.clock(), build.deadline_at)
+        self.assertNotIn("delete_object", self.world.names(mark))
+        self.assertEqual(list(self.world.objects), [build.archive_key])
+        self.assertIsNone(build.archive_deleted_at)
+
+    def test_a_launch_listing_that_is_refused_after_the_build_deadline_ends_the_build_blind(self):
+        first = self.resumed_stage_with_100_seconds_left()
+        began = self.a_launch_listing_that_takes(150, refused=True)
+        started_at = self.clock()
+        mark = len(self.world.calls)
+        result = self.apply()
+        # The premise: the last listing began before the build deadline, and the provider refused it after it.
+        self.assertEqual(len(began), 1)
+        self.assertLess(began[0], first.deadline_at)
+        self.assertGreaterEqual(self.clock(), first.deadline_at)
+        self.assertLess(self.clock(), started_at + PASS_DEADLINE_SECONDS)
+        self.assert_nothing_launched_for_a_build_out_of_time(result, first, mark)
+
+    def test_a_launch_listing_that_is_refused_inside_both_deadlines_still_fails_the_build_with_its_code(self):
+        # The control of the two tests above: the same refusal, quicker, ends the build with the code of the provider.
+        first = self.unstaged_build()
+        began = self.a_launch_listing_that_takes(10, refused=True)
+        result = self.apply()
+        self.assertEqual(len(began), 1)
+        build = self.assert_failed(result, "AWS_UNCERTAIN")
+        self.assertEqual(build.id, first.id)
+        self.assertEqual(self.world.arguments("run_instances"), [])
+
+    def test_a_credential_lookup_that_ends_after_the_pass_deadline_ends_a_new_start_on_the_deadline(self):
+        # No row exists, so the refusal that the late lookup produces could only change the answer: the deadline
+        # decides.
+        adapters = self.credential_lookups_that_take({1: PASS_DEADLINE_SECONDS + 60})
+        started_at = self.clock()
+        self.refused(self.apply, "pass_deadline_exceeded")
+        # The premise: the lookup began inside the pass deadline and ended after it.
+        (began,) = adapters[-1].began
+        self.assertLess(began, started_at + PASS_DEADLINE_SECONDS)
+        self.assertGreaterEqual(self.clock(), started_at + PASS_DEADLINE_SECONDS)
+        # Nothing was written or started.
+        self.assertEqual(self.builds(), [])
+        self.assertEqual(self.world.arguments("create_multipart_upload"), [])
+        self.assertEqual(self.world.arguments("run_instances"), [])
+        self.assertEqual(self.world.urls, [])
+
+    def test_a_credential_lookup_that_ends_inside_the_pass_deadline_still_refuses_a_new_start_on_a_short_session(self):
+        # The control of the test above: the same lookup, quicker, leaves the credential to decide.
+        adapters = self.credential_lookups_that_take({1: 100})
+        started_at = self.clock()
+        result = self.apply()
+        self.assertEqual(len(adapters[-1].began), 1)
+        self.assertLess(self.clock(), started_at + PASS_DEADLINE_SECONDS)
+        self.assert_refused(result, "IMAGE_CREDENTIAL_SHORT")
+        self.assertEqual(self.builds(), [])
+
+    def test_a_credential_lookup_that_ends_after_the_pass_deadline_leaves_a_resumed_stage_for_the_next_pass(self):
+        # The pass deadline alone cut the stage, so the row waits. The refusal of the credential, which would end it, is
+        # not acted on.
+        first = self.unstaged_build()
+        stalls = {1: PASS_DEADLINE_SECONDS + 60}
+        adapters = self.credential_lookups_that_take(stalls)
+        started_at = self.clock()
+        mark = len(self.world.calls)
+        result = self.apply()
+        # The premise: the lookup began inside the pass deadline and ended after it.
+        (began,) = adapters[-1].began
+        self.assertLess(began, started_at + PASS_DEADLINE_SECONDS)
+        self.assertGreaterEqual(self.clock(), started_at + PASS_DEADLINE_SECONDS)
+        self.assertEqual((result["decision"], result["reason"]), ("building", None), result)
+        self.assertIn("pass_deadline_exceeded", result["notes"])
+        build = self.only_build()
+        self.assertEqual(build.id, first.id)
+        self.assert_unstaged(build)
+        self.assertLess(self.clock(), build.deadline_at)
+        # Nothing ended the row: no delete of its archive, no second upload and no URL.
+        names = self.world.names(mark)
+        self.assertNotIn("create_multipart_upload", names)
+        self.assertNotIn("delete_object", names)
+        self.assertIsNone(build.archive_deleted_at)
+        self.assertEqual(self.world.urls, [])
+        # The next pass has a long session and a quick lookup: it stages the archive again and launches.
+        stalls.clear()
+        self.world.credential_life = float(HOUR)
+        result = self.apply()
+        self.assertEqual(result["decision"], "building", result)
+        launched = self.only_build()
+        self.assertEqual(launched.id, first.id)
+        self.assertIsNotNone(launched.builder_id)
+        self.assertEqual(len(self.world.arguments("run_instances")), 1)
+        self.assertEqual(self.events("image_build_failed"), [])
+
+    def test_a_credential_lookup_that_ends_after_the_build_deadline_ends_a_resumed_stage_blind(self):
+        # The build deadline decides before the credential does: the row ends ``CONSOLE_BLIND`` and counts. It is not a
+        # refused start.
+        first = self.resumed_stage_with_100_seconds_left()
+        adapters = self.credential_lookups_that_take({1: 150})
+        started_at = self.clock()
+        mark = len(self.world.calls)
+        result = self.apply()
+        # The premise: the lookup began before the build deadline and ended after it, inside the pass deadline.
+        (began,) = adapters[-1].began
+        self.assertLess(began, first.deadline_at)
+        self.assertGreaterEqual(self.clock(), first.deadline_at)
+        self.assertLess(self.clock(), started_at + PASS_DEADLINE_SECONDS)
+        self.assert_ended_blind_before_a_second_stage(result, first, mark)
+
+    def test_a_credential_lookup_that_ends_after_both_deadlines_ends_a_resumed_stage_blind(self):
+        # The build deadline decides before the pass deadline, and both decide before the credential.
+        first = self.resumed_stage_with_100_seconds_left()
+        adapters = self.credential_lookups_that_take({1: PASS_DEADLINE_SECONDS + 60})
+        started_at = self.clock()
+        mark = len(self.world.calls)
+        result = self.apply()
+        (began,) = adapters[-1].began
+        self.assertLess(began, min(first.deadline_at, started_at + PASS_DEADLINE_SECONDS))
+        self.assertGreaterEqual(self.clock(), max(first.deadline_at, started_at + PASS_DEADLINE_SECONDS))
+        self.assert_ended_blind_before_a_second_stage(result, first, mark)
+
+    def test_a_credential_lookup_that_ends_inside_both_deadlines_still_ends_a_resumed_stage_on_a_short_session(self):
+        # The control of the tests above: the same lookup, quicker, leaves the credential to decide.
+        first = self.unstaged_build()
+        adapters = self.credential_lookups_that_take({1: 100})
+        started_at = self.clock()
+        result = self.apply()
+        self.assertEqual(len(adapters[-1].began), 1)
+        self.assertLess(self.clock(), min(first.deadline_at, started_at + PASS_DEADLINE_SECONDS))
+        self.assert_refused(result, "IMAGE_CREDENTIAL_SHORT")
+        build = self.only_build()
+        self.assertEqual((build.id, build.state, build.reason_code), (first.id, "failed", "IMAGE_CREDENTIAL_SHORT"))
+        self.assertEqual(self.world.arguments("run_instances"), [])
+
+    def test_a_presign_whose_credential_lookup_ends_after_the_pass_deadline_leaves_the_row_and_keeps_the_archive(self):
+        # A new start: the lookup of the start checks is quick, the upload completes, and the lookup of the presign is
+        # the slow one. The pass deadline alone cut the stage, so the row waits for the next pass.
+        adapters = self.credential_lookups_that_take({2: PASS_DEADLINE_SECONDS + 60})
+        started_at = self.clock()
+        result = self.apply()
+        # The premise: the second lookup of the pass began inside the pass deadline and ended after it.
+        self.assertEqual(adapters[-1].lookups, 2)
+        (began,) = adapters[-1].began
+        self.assertLess(began, started_at + PASS_DEADLINE_SECONDS)
+        self.assertGreaterEqual(self.clock(), started_at + PASS_DEADLINE_SECONDS)
+        self.assertEqual((result["decision"], result["reason"]), ("building", None), result)
+        self.assertIn("pass_deadline_exceeded", result["notes"])
+        build = self.only_build()
+        self.assert_unstaged(build)
+        self.assertLess(self.clock(), build.deadline_at)
+        # The archive that the stage stored is still there for the next pass, and no URL was made.
+        self.assertEqual(list(self.world.objects), [build.archive_key])
+        self.assertNotIn("delete_object", self.world.names())
+        self.assertIsNone(build.archive_deleted_at)
+        self.assertEqual(self.world.urls, [])
+
+    def test_a_presign_whose_credential_lookup_ends_after_the_build_deadline_ends_the_build_blind(self):
+        first = self.resumed_stage_with_100_seconds_left()
+        adapters = self.credential_lookups_that_take({2: 150})
+        started_at = self.clock()
+        mark = len(self.world.calls)
+        result = self.apply()
+        # The premise: the lookup of the presign began before the build deadline and ended after it.
+        self.assertEqual(adapters[-1].lookups, 2)
+        (began,) = adapters[-1].began
+        self.assertLess(began, first.deadline_at)
+        self.assertGreaterEqual(self.clock(), first.deadline_at)
+        self.assertLess(self.clock(), started_at + PASS_DEADLINE_SECONDS)
+        self.assert_nothing_launched_for_a_build_out_of_time(result, first, mark)
+        self.assertEqual(self.world.urls, [])
+
+    def test_a_presign_whose_credential_lookup_ends_after_the_build_deadline_signs_no_url_on_a_long_session(self):
+        # The session outlives the URL, so the lookup does not refuse: the deadline alone keeps the URL from being made.
+        first = self.resumed_stage_with_100_seconds_left()
+        adapters = self.credential_lookups_that_take({2: 150})
+        self.world.credential_life = float(HOUR)
+        mark = len(self.world.calls)
+        result = self.apply()
+        self.assertEqual(adapters[-1].lookups, 2)
+        self.assertGreaterEqual(self.clock(), first.deadline_at)
+        self.assert_nothing_launched_for_a_build_out_of_time(result, first, mark)
+        self.assertNotIn("generate_presigned_url", self.world.names(mark))
+        self.assertEqual(self.world.urls, [])
+
+    def test_a_presign_whose_credential_lookup_ends_inside_both_deadlines_still_refuses_the_start(self):
+        # The control of the two tests above: the same lookup, quicker, leaves the credential to decide.
+        adapters = self.credential_lookups_that_take({2: 100})
+        started_at = self.clock()
+        result = self.apply()
+        self.assertEqual(adapters[-1].lookups, 2)
+        self.assertEqual(len(adapters[-1].began), 1)
+        self.assertLess(self.clock(), started_at + PASS_DEADLINE_SECONDS)
+        self.assert_refused(result, "IMAGE_CREDENTIAL_SHORT")
+        build = self.only_build()
+        self.assertEqual((build.state, build.reason_code), ("failed", "IMAGE_CREDENTIAL_SHORT"))
+        self.assertEqual(self.world.objects, {})
+        self.assertEqual(self.world.urls, [])
+
+    def test_a_refused_upload_that_returns_after_the_build_deadline_ends_the_build_blind_not_as_a_refused_start(self):
+        # S3 refuses the upload of a resumed stage (the bucket is another account's now), and the refusal returns after
+        # the build deadline: the build was out of time when the answer came. It fails ``CONSOLE_BLIND`` and counts.
+        first = self.resumed_stage_with_100_seconds_left()
+        began = self.a_call_that_takes("create_multipart_upload", 150)
+        self.world.fail("create_multipart_upload", ProviderError("AccessDenied"))
+        started_at = self.clock()
+        result = self.apply()
+        # The premise: the upload began before the build deadline, and its refusal returned after it.
+        self.assertEqual(len(began), 1)
+        self.assertLess(began[0], first.deadline_at)
+        self.assertGreaterEqual(self.clock(), first.deadline_at)
+        self.assertLess(self.clock(), started_at + PASS_DEADLINE_SECONDS)
+        build = self.assert_failed(result, "CONSOLE_BLIND")
+        self.assertEqual(build.id, first.id)
+        self.assertEqual(self.world.arguments("run_instances"), [])
+        self.assertEqual(self.world.objects, {})
+        self.assertEqual(self.control().consecutive_failures, 1)
+
+    def test_an_unsafe_template_found_after_the_build_deadline_ends_a_resumed_stage_blind_not_as_a_refused_start(self):
+        # The last read of the template check returns after the build deadline, and the template is unsafe: the build
+        # was out of time when the answer came. It fails ``CONSOLE_BLIND`` and counts.
+        first = self.resumed_stage_with_100_seconds_left()
+        self.world.add_group(BUILD_GROUP, "example-build-group", ingress=1)
+        began = self.a_call_that_takes("describe_security_groups", 150)
+        started_at = self.clock()
+        mark = len(self.world.calls)
+        result = self.apply()
+        # The premise: the read began before the build deadline and ended after it, inside the pass deadline.
+        self.assertEqual(len(began), 1)
+        self.assertLess(began[0], first.deadline_at)
+        self.assertGreaterEqual(self.clock(), first.deadline_at)
+        self.assertLess(self.clock(), started_at + PASS_DEADLINE_SECONDS)
+        self.assert_ended_blind_before_a_second_stage(result, first, mark)
+
+    def test_an_unsafe_template_found_after_the_pass_deadline_ends_a_new_start_on_the_deadline(self):
+        # No row exists, so the refusal that the late read produces could only change the answer: the deadline decides.
+        # The control is ``test_an_unsafe_group_stops_a_pass_before_anything_is_staged``: the same group, read in time.
+        self.world.add_group(BUILD_GROUP, "example-build-group", ingress=1)
+        began = self.a_call_that_takes("describe_security_groups", PASS_DEADLINE_SECONDS + 60)
+        started_at = self.clock()
+        self.refused(self.apply, "pass_deadline_exceeded")
+        # The premise: the read began inside the pass deadline and ended after it.
+        self.assertEqual(len(began), 1)
+        self.assertLess(began[0], started_at + PASS_DEADLINE_SECONDS)
+        self.assertGreaterEqual(self.clock(), started_at + PASS_DEADLINE_SECONDS)
+        # Nothing was written or started.
+        self.assertEqual(self.builds(), [])
+        self.assertEqual(self.world.arguments("create_multipart_upload"), [])
+        self.assertEqual(self.world.arguments("run_instances"), [])
 
     def test_a_forge_that_fails_during_the_stage_fails_the_build_by_its_code_alone(self):
         self.source.fail_after_first = ObservationRefusal("FORGEJO_UNAVAILABLE", "token=" + TOKEN)
@@ -3065,6 +4404,57 @@ class FailureTests(PipelineCase):
         self.assertEqual({attempt["ClientToken"] for attempt in attempts}, {f"{build.client_token}-v"})
         self.assertEqual(self.world.next_version, 6)
         self.assertEqual(len([key for key in self.world.versions if key[0] == WORKER]), 2)
+
+    def test_a_retry_after_the_pin_moved_sends_the_request_that_its_token_was_first_used_with(self):
+        # The version is created and the pass deadline cuts its read-back. The operator then moves the pin.
+        self.world.console_plan = [(30.0, READY)]
+        self.world.set_version(WORKER, 4, copy.deepcopy(self.world.versions[(WORKER, PIN)]["LaunchTemplateData"]))
+
+        def run_out_of_time(arguments):
+            del self.world.hooks["create_launch_template_version"]
+            self.clock.advance(PASS_DEADLINE_SECONDS)
+
+        self.world.hooks["create_launch_template_version"] = run_out_of_time
+        result = self.apply()
+        self.assertEqual(result["decision"], "imaging")
+        self.assertIn("pass_deadline_exceeded", result["notes"])
+        pinned = f"launch_template_version = {PIN}\n"
+        text = self.config_path.read_text(encoding="utf-8")
+        self.assertEqual(text.count(pinned), 1)
+        self.config_path.write_text(text.replace(pinned, "launch_template_version = 4\n"), encoding="utf-8")
+        self.restart()
+        result = self.apply()
+        self.assertEqual(result["decision"], "candidate")
+        first, retry = self.world.arguments("create_launch_template_version")
+        self.assertEqual(retry, first)
+        self.assertEqual(retry["SourceVersion"], str(PIN))
+        build = self.only_build()
+        # The candidate records the pin it was made from: promotion refuses it while the file pins another one.
+        self.assertEqual(
+            (build.template_version, build.source_template, build.source_region, build.source_pin),
+            (5, WORKER, REGION, PIN),
+        )
+        self.assertEqual(self.world.next_version, 6)
+
+    def test_a_pass_that_runs_out_of_time_while_ending_the_builder_records_no_source_values(self):
+        # The image is available and the builder lives, so the pass ends it first, and that call takes the rest of the
+        # pass. The version request that follows does not start, so the row must record nothing that it is made under:
+        # a pin that moved before the next pass would leave the first real request on the old pin (``PIN_MOVED``).
+        self.world.console_plan = [(30.0, READY)]
+        self.world.hooks["terminate_instances"] = lambda arguments: self.clock.advance(PASS_DEADLINE_SECONDS)
+        started_at = self.clock()
+        result = self.apply()
+        build = self.only_build()
+        # The premise: the builder was ended once, its image was available, and the pass deadline passed by then.
+        self.assertEqual(self.world.arguments("terminate_instances"), [{"InstanceIds": [build.builder_id]}])
+        self.assertEqual(self.world.images[build.image_id]["State"], "available")
+        self.assertGreaterEqual(self.clock(), started_at + PASS_DEADLINE_SECONDS)
+        # No version request was made, and the row holds none of the values that one would have carried.
+        self.assertEqual(self.world.arguments("create_launch_template_version"), [])
+        self.assertEqual((build.source_template, build.source_region, build.source_pin), (None, None, None))
+        self.assertEqual((result["decision"], result["reason"]), ("imaging", None))
+        self.assertEqual(build.state, "imaging")
+        self.assertIn("pass_deadline_exceeded", result["notes"])
 
     def test_a_version_that_cannot_be_created_before_the_deadline_fails_the_build(self):
         self.world.console_plan = [(30.0, READY)]
@@ -3219,21 +4609,16 @@ class BasisReadDeadlineTests(PipelineCase):
         self.assertEqual((self.sessions, self.world.calls), ([], []))
         self.assertFalse(self.state_dir.exists())
 
-    def test_a_resumed_stage_does_not_start_a_basis_read_past_the_pass_deadline(self):
+    def test_a_resumed_stage_starts_no_basis_read_at_all(self):
+        # The row recorded the hash of every file: the stage that is done again reads none, whatever the clock does.
         self.several_basis_paths()
         first = self.unstaged_build()
-        source_mark, world_mark = len(self.source.calls), len(self.world.calls)
-        self.source.on_read = lambda: self.clock.advance(400)
-        result = self.apply()
-        self.assertEqual(self.reads(source_mark), ["example.lock"])
-        self.assert_left_for_the_next_pass(result, first, world_mark)
-        # Nothing is lost: the next pass reads every file again, stages the archive and launches.
-        self.source.on_read = None
-        self.world.console_plan = [(30.0, READY)]
         source_mark = len(self.source.calls)
+        self.source.on_read = lambda: self.clock.advance(400)
+        self.world.console_plan = [(30.0, READY)]
         result = self.apply()
+        self.assertEqual(self.reads(source_mark), [])
         self.assertEqual(result["decision"], "candidate", result)
-        self.assertEqual(self.reads(source_mark), list(self.PATHS))
         self.assertEqual(self.only_build().id, first.id)
         self.assertEqual(len(self.world.arguments("run_instances")), 1)
 
@@ -3403,10 +4788,14 @@ class ResumeTests(PipelineCase):
         self.assertEqual(len(self.events("image_reconciled")), 1)
 
     def test_a_crash_after_the_upload_is_staged_again_under_the_same_key_and_launched(self):
-        self.crash_after("archive_key")
+        self.crash_after("archive_sha256")
         build = self.only_build()
-        self.assertEqual((build.state, build.archive_key, build.archive_sha256, build.builder_id), ("building", None, None, None))
+        # The row named the bucket and the key before the upload, so the object is the one the row names.
         (key,) = self.world.objects
+        self.assertEqual(
+            (build.state, build.archive_bucket, build.archive_key, build.archive_sha256, build.builder_id),
+            ("building", BUCKET, key, None, None),
+        )
         self.assertEqual(self.world.arguments("run_instances"), [])
         self.world.console_plan = [(30.0, READY)]
         result = self.pipeline.run_until_done()
@@ -3451,6 +4840,1145 @@ class ResumeTests(PipelineCase):
         self.assertEqual((result["decision"], result["reason"]), ("failed", "WARM_FAILED"))
         self.assertEqual(self.control().consecutive_failures, 1)
         self.assertEqual(len(self.events("image_build_failed")), 1)
+
+
+class ArchiveDeletionTests(PipelineCase):
+    """An archive is deleted from where its row recorded it, once, as its build ends."""
+
+    OTHER_PREFIX = "other-prefix/"
+
+    def unstaged_with_an_archive(self):
+        """A build whose first pass ran out of time after the upload: its row names an archive and has no builder."""
+        self.world.hooks["generate_presigned_url"] = lambda arguments: self.clock.advance(400)
+        self.apply()
+        del self.world.hooks["generate_presigned_url"]
+        first = self.only_build()
+        self.assertEqual(list(self.world.objects), [first.archive_key])
+        return first
+
+    def crash_after_the_upload(self):
+        """A pass whose process dies after the object is stored and before it records the upload, then a new process."""
+        self.restart(state=CrashingState(self.state_dir, clock=self.clock, crash_on={"archive_sha256"}))
+        with self.assertRaises(Crash):
+            self.apply()
+        self.restart()
+        build = self.only_build()
+        self.assertEqual((build.state, build.archive_sha256, build.builder_id), ("building", None, None))
+        self.assertEqual(list(self.world.objects), [build.archive_key])
+        return build
+
+    def assert_settled_without_a_launch(self, result, build, reason):
+        """The pass ended the row without a failure, deleted its object and launched and uploaded nothing more."""
+        self.assertEqual((result["decision"], result["reason"]), ("refused", reason), result)
+        ended = self.only_build()
+        self.assertEqual((ended.id, ended.state, ended.reason_code), (build.id, "failed", reason))
+        self.assertIsNotNone(ended.archive_deleted_at)
+        control = self.control()
+        self.assertEqual((control.consecutive_failures, control.cooldown_until, control.blocked), (0, None, False))
+        self.assertEqual(self.world.objects, {})
+        self.assertEqual(self.world.arguments("delete_object"), [{"Bucket": BUCKET, "Key": build.archive_key, "ExpectedBucketOwner": ACCOUNT}])
+        self.assertEqual(len(self.world.arguments("create_multipart_upload")), 1)
+        self.assertEqual(self.world.arguments("run_instances"), [])
+        self.assertEqual(self.events("image_build_failed"), [])
+
+    def test_the_bucket_and_the_key_are_in_the_row_before_the_upload_starts(self):
+        seen = []
+        self.world.hooks["create_multipart_upload"] = lambda arguments: seen.append(
+            (arguments, self.query(lambda state: state.active_build(DEPLOYMENT)))
+        )
+        self.apply()
+        ((arguments, row),) = seen
+        self.assertEqual((row.archive_bucket, row.archive_key), (arguments["Bucket"], arguments["Key"]))
+        self.assertEqual((row.archive_bucket, row.archive_key), (BUCKET, f"{PREFIX}{row.id}.tar.gz"))
+        self.assertIsNone(row.archive_sha256)
+        self.assertEqual(self.only_build().archive_sha256, ARCHIVE_SHA)
+
+    def test_a_crash_after_the_upload_and_a_withdrawn_gate_delete_the_object_the_row_names(self):
+        self.configure(render_toml(gate=NO_GATE))
+        build = self.crash_after_the_upload()
+        # The opt-out is gone and the digest does not hold it: the row ends for the gate, not for its inputs.
+        self.configure(render_toml(gate=""))
+        result = self.apply()
+        self.assert_settled_without_a_launch(result, build, "IMAGE_GATE_REQUIRED")
+
+    def test_a_crash_after_the_upload_and_a_changed_prefix_delete_the_object_under_the_old_prefix(self):
+        self.configure(render_toml(gate=NO_GATE))
+        build = self.crash_after_the_upload()
+        self.assertTrue(build.archive_key.startswith(PREFIX))
+        self.configure(render_toml(gate="", prefix=self.OTHER_PREFIX))
+        result = self.apply()
+        self.assert_settled_without_a_launch(result, build, "IMAGE_GATE_REQUIRED")
+
+    def test_a_stage_done_again_uses_the_recorded_bucket_and_key_whatever_the_configuration_says(self):
+        first = self.unstaged_with_an_archive()
+        other_bucket = "example-other-staging"
+        self.configure(render_toml(prefix=self.OTHER_PREFIX).replace(BUCKET, other_bucket))
+        self.world.console_plan = [(30.0, READY)]
+        result = self.apply()
+        self.assertEqual(result["decision"], "candidate", result)
+        build = self.only_build()
+        self.assertEqual((build.id, build.archive_bucket, build.archive_key), (first.id, BUCKET, first.archive_key))
+        self.assertEqual(
+            [(call["Bucket"], call["Key"]) for call in self.world.arguments("create_multipart_upload")],
+            [(BUCKET, first.archive_key)] * 2,
+        )
+        self.assertEqual(
+            [(call["Params"]["Bucket"], call["Params"]["Key"]) for call in self.world.arguments("generate_presigned_url")],
+            [(BUCKET, first.archive_key)] * 2,
+        )
+        self.assertEqual(self.world.arguments("delete_object"), [{"Bucket": BUCKET, "Key": first.archive_key, "ExpectedBucketOwner": ACCOUNT}])
+        self.assertEqual(self.world.objects, {})
+        self.assertIsNotNone(build.archive_deleted_at)
+
+    STAGING_CALLS = (
+        "create_multipart_upload",
+        "upload_part",
+        "complete_multipart_upload",
+        "abort_multipart_upload",
+        "delete_object",
+        "list_objects_v2",
+    )
+    OTHER_ACCOUNT = "999988887777"
+
+    def staging_calls(self, mark=0):
+        return [(name, call) for name, call in self.world.calls[mark:] if name in self.STAGING_CALLS]
+
+    def test_every_staging_call_of_a_pass_names_the_account_as_the_bucket_owner(self):
+        # A stray object for the sweep, and a build that stages, ends and deletes its archive.
+        self.world.objects[f"{PREFIX}stray.tar.gz"] = (b"stray", NOW - 2 * HOUR)
+        self.world.console_plan = [(30.0, READY)]
+        result = self.apply()
+        self.assertEqual(result["decision"], "candidate", result)
+        calls = self.staging_calls()
+        self.assertEqual(
+            {name for name, _ in calls},
+            {"create_multipart_upload", "upload_part", "complete_multipart_upload", "delete_object", "list_objects_v2"},
+        )
+        deleted = {call["Key"] for name, call in calls if name == "delete_object"}
+        self.assertIn(f"{PREFIX}stray.tar.gz", deleted)
+        self.assertIn(self.only_build().archive_key, deleted)
+        for name, call in calls:
+            with self.subTest(call=name, key=call.get("Key")):
+                self.assertEqual(call["ExpectedBucketOwner"], ACCOUNT)
+
+    def test_a_restage_into_a_bucket_that_another_account_now_owns_sends_nothing_and_is_refused(self):
+        first = self.unstaged_with_an_archive()
+        # The recorded bucket was released by a rotation and reassigned, and the configuration names another one.
+        self.world.bucket_owners[BUCKET] = self.OTHER_ACCOUNT
+        other_bucket = "example-other-staging"
+        self.configure(render_toml(prefix=self.OTHER_PREFIX).replace(BUCKET, other_bucket))
+        mark = len(self.world.calls)
+        result = self.apply()
+        self.assertEqual((result["decision"], result["reason"]), ("refused", "IMAGE_STAGING_BUCKET_DENIED"), result)
+        # One upload was opened, with the account of the identity as the owner, and the bucket refused it: no part,
+        # no completion, no launch and no URL. No call went out without the owner.
+        self.assertEqual(
+            [
+                (call["Bucket"], call["ExpectedBucketOwner"])
+                for name, call in self.staging_calls(mark)
+                if name == "create_multipart_upload"
+            ],
+            [(BUCKET, ACCOUNT)],
+        )
+        names = self.world.names(mark)
+        for name in ("upload_part", "complete_multipart_upload", "run_instances", "generate_presigned_url"):
+            self.assertNotIn(name, names)
+        for name, call in self.staging_calls(mark):
+            self.assertEqual(call["ExpectedBucketOwner"], ACCOUNT, name)
+        # The row is consistent: ended, no failure counted, and no deletion recorded, because the delete is denied too.
+        ended = self.only_build()
+        self.assertEqual((ended.id, ended.state, ended.reason_code), (first.id, "failed", "IMAGE_STAGING_BUCKET_DENIED"))
+        self.assertEqual((ended.archive_bucket, ended.archive_key), (BUCKET, first.archive_key))
+        self.assertIsNone(ended.archive_deleted_at)
+        control = self.control()
+        self.assertEqual((control.consecutive_failures, control.cooldown_until, control.blocked), (0, None, False))
+        self.assertIn("archive:delete_failed", result["notes"])
+        self.assertEqual(self.events("image_build_failed"), [])
+        # The next pass decides from the configuration: a row for the configured bucket. The old delete is not retried.
+        self.clock.advance(DAY)
+        self.world.console_plan = [(30.0, READY)]
+        mark = len(self.world.calls)
+        result = self.apply()
+        self.assertEqual(result["decision"], "candidate", result)
+        self.assertEqual([call for _, call in self.staging_calls(mark) if call["Bucket"] == BUCKET], [])
+        rows = {row.id: row for row in self.builds()}
+        self.assertEqual(len(rows), 2)
+        (new,) = [row for row in rows.values() if row.id != first.id]
+        self.assertEqual(new.archive_bucket, other_bucket)
+        self.assertIsNone(rows[first.id].archive_deleted_at)
+
+    def test_the_row_records_the_owner_with_the_bucket_before_the_upload_and_every_call_names_it(self):
+        seen = []
+        self.world.hooks["create_multipart_upload"] = lambda arguments: seen.append(
+            (arguments, self.query(lambda state: state.active_build(DEPLOYMENT)))
+        )
+        self.apply()
+        ((arguments, row),) = seen
+        self.assertEqual((row.archive_bucket, row.archive_owner), (BUCKET, ACCOUNT))
+        self.assertEqual(arguments["ExpectedBucketOwner"], row.archive_owner)
+        self.assertEqual(self.only_build().archive_owner, ACCOUNT)
+
+    def role_moves_to_another_account(self):
+        """The stage of a row ran in the account of the world. The state file stays, and the role is in B now."""
+        self.world.account = self.OTHER_ACCOUNT
+
+    def test_a_restage_after_the_role_moved_to_another_account_sends_nothing_and_is_refused(self):
+        first = self.unstaged_with_an_archive()
+        self.assertEqual(first.archive_owner, ACCOUNT)
+        # The recorded bucket name exists in the account of the role now: the world owns it under that account.
+        self.role_moves_to_another_account()
+        other_bucket = "example-other-staging"
+        self.configure(render_toml(prefix=self.OTHER_PREFIX).replace(BUCKET, other_bucket))
+        mark = len(self.world.calls)
+        result = self.apply()
+        self.assertEqual((result["decision"], result["reason"]), ("refused", "IMAGE_STAGING_OWNER_CHANGED"), result)
+        names = self.world.names(mark)
+        for name in (
+            "create_multipart_upload",
+            "upload_part",
+            "complete_multipart_upload",
+            "delete_object",
+            "run_instances",
+            "generate_presigned_url",
+        ):
+            self.assertNotIn(name, names)
+        for name, call in self.staging_calls(mark):
+            self.assertNotEqual(call["Bucket"], BUCKET, name)
+        ended = self.only_build()
+        self.assertEqual((ended.id, ended.state, ended.reason_code), (first.id, "failed", "IMAGE_STAGING_OWNER_CHANGED"))
+        # No call was made, so the deletion was never marked done.
+        self.assertIsNone(ended.archive_deleted_at)
+        self.assertEqual(ended.archive_owner, ACCOUNT)
+        self.assertEqual(self.control().consecutive_failures, 0)
+        self.assertIn("archive:delete_failed", result["notes"])
+        self.assertIn("archive:owner_changed", result["notes"])
+        self.assertNotIn(self.OTHER_ACCOUNT, json.dumps(result))
+
+    def test_a_build_that_ends_after_the_role_moved_to_another_account_makes_no_delete_and_notes_it(self):
+        self.assertEqual(self.apply()["decision"], "building")
+        build = self.only_build()
+        self.role_moves_to_another_account()
+        self.world.console_plan = [(0.0, READY)]
+        result = self.apply()
+        self.assertEqual(result["decision"], "candidate", result)
+        self.assertIn("archive:delete_failed", result["notes"])
+        self.assertIn("archive:owner_changed", result["notes"])
+        self.assertEqual(self.world.arguments("delete_object"), [])
+        self.assertIn(build.archive_key, self.world.objects)
+        self.assertIsNone(self.only_build().archive_deleted_at)
+
+    def test_a_build_that_ends_with_no_recorded_owner_is_refused_like_another_owner(self):
+        self.assertEqual(self.apply()["decision"], "building")
+        build = self.only_build()
+        self.write(
+            lambda state: state._require().execute("UPDATE image_builds SET archive_owner = NULL WHERE id = ?", (build.id,))
+        )
+        self.world.console_plan = [(0.0, READY)]
+        result = self.apply()
+        self.assertEqual(result["decision"], "candidate", result)
+        self.assertIn("archive:delete_failed", result["notes"])
+        self.assertIn("archive:owner_changed", result["notes"])
+        self.assertEqual(self.world.arguments("delete_object"), [])
+        self.assertIn(build.archive_key, self.world.objects)
+        self.assertIsNone(self.only_build().archive_deleted_at)
+
+    def test_a_restage_of_a_row_that_records_no_owner_sends_nothing_and_is_refused(self):
+        first = self.unstaged_with_an_archive()
+        self.write(
+            lambda state: state._require().execute("UPDATE image_builds SET archive_owner = NULL WHERE id = ?", (first.id,))
+        )
+        mark = len(self.world.calls)
+        result = self.apply()
+        self.assertEqual((result["decision"], result["reason"]), ("refused", "IMAGE_STAGING_OWNER_CHANGED"), result)
+        self.assertNotIn("create_multipart_upload", self.world.names(mark))
+        self.assertIsNone(self.only_build().archive_deleted_at)
+
+    def test_a_new_row_whose_upload_is_denied_is_a_failed_build_that_counts(self):
+        self.world.fail("create_multipart_upload", ProviderError("AccessDenied"))
+        result = self.apply()
+        self.assertEqual((result["decision"], result["reason"]), ("failed", "IMAGE_STAGING_BUCKET_DENIED"), result)
+        self.assertEqual(self.control().consecutive_failures, 1)
+        self.assertEqual(self.world.arguments("run_instances"), [])
+        self.assertNotIn("upload_part", self.world.names())
+
+    def removed_bucket(self, bucket):
+        """S3 answers ``NoSuchBucket`` to the upload and to the delete at ``bucket``, as after its removal."""
+
+        def removed(arguments):
+            if arguments["Bucket"] == bucket:
+                raise ProviderError("NoSuchBucket")
+
+        for method in ("create_multipart_upload", "delete_object"):
+            self.world.hooks[method] = removed
+
+    def test_a_restage_into_a_bucket_that_was_removed_is_refused_and_counts_no_failure(self):
+        first = self.unstaged_with_an_archive()
+        # A rotation removed the recorded bucket, and the configuration names another one.
+        self.removed_bucket(BUCKET)
+        other_bucket = "example-other-staging"
+        self.configure(render_toml(prefix=self.OTHER_PREFIX).replace(BUCKET, other_bucket))
+        mark = len(self.world.calls)
+        result = self.apply()
+        self.assertEqual((result["decision"], result["reason"]), ("refused", "IMAGE_STAGING_BUCKET_MISSING"), result)
+        # One upload was opened and refused: no part, no completion, no launch and no URL.
+        names = self.world.names(mark)
+        self.assertEqual(names.count("create_multipart_upload"), 1)
+        for name in ("upload_part", "complete_multipart_upload", "run_instances", "generate_presigned_url"):
+            self.assertNotIn(name, names)
+        # No failure: the cooldown, the count and the block stay as they were, and no failed build is reported.
+        control = self.control()
+        self.assertEqual((control.consecutive_failures, control.cooldown_until, control.blocked), (0, None, False))
+        self.assertEqual(self.events("image_build_failed"), [])
+        # The row ended, and it keeps its archive: the delete at the removed bucket is refused too, so the row is never
+        # marked done.
+        ended = self.only_build()
+        self.assertEqual((ended.id, ended.state, ended.reason_code), (first.id, "failed", "IMAGE_STAGING_BUCKET_MISSING"))
+        self.assertEqual((ended.archive_bucket, ended.archive_key, ended.archive_owner), (BUCKET, first.archive_key, ACCOUNT))
+        self.assertIsNone(ended.archive_deleted_at)
+        self.assertEqual(
+            self.world.arguments("delete_object"),
+            [{"Bucket": BUCKET, "Key": first.archive_key, "ExpectedBucketOwner": ACCOUNT}],
+        )
+        self.assertIn("archive:delete_failed", result["notes"])
+        # The next pass decides from the configuration: a row for the configured bucket. The old delete is not retried.
+        self.clock.advance(DAY)
+        self.world.console_plan = [(30.0, READY)]
+        mark = len(self.world.calls)
+        result = self.apply()
+        self.assertEqual(result["decision"], "candidate", result)
+        self.assertEqual([call for _, call in self.staging_calls(mark) if call["Bucket"] == BUCKET], [])
+        rows = {row.id: row for row in self.builds()}
+        self.assertEqual(len(rows), 2)
+        (new,) = [row for row in rows.values() if row.id != first.id]
+        self.assertEqual(new.archive_bucket, other_bucket)
+        self.assertIsNone(rows[first.id].archive_deleted_at)
+
+    def test_a_new_row_whose_bucket_does_not_exist_is_a_failed_build_that_counts(self):
+        self.world.fail("create_multipart_upload", ProviderError("NoSuchBucket"))
+        result = self.apply()
+        self.assertEqual((result["decision"], result["reason"]), ("failed", "IMAGE_STAGING_BUCKET_MISSING"), result)
+        self.assertEqual(self.control().consecutive_failures, 1)
+        self.assertEqual(self.world.arguments("run_instances"), [])
+        self.assertNotIn("upload_part", self.world.names())
+
+    def test_a_build_that_ends_in_a_bucket_of_another_account_deletes_nothing_and_notes_it(self):
+        self.assertEqual(self.apply()["decision"], "building")
+        build = self.only_build()
+        self.world.bucket_owners[BUCKET] = self.OTHER_ACCOUNT
+        self.world.console_plan = [(0.0, READY)]
+        result = self.apply()
+        self.assertEqual(result["decision"], "candidate", result)
+        self.assertIn("archive:delete_failed", result["notes"])
+        (attempt,) = self.world.arguments("delete_object")
+        self.assertEqual((attempt["Bucket"], attempt["ExpectedBucketOwner"]), (BUCKET, ACCOUNT))
+        self.assertIn(build.archive_key, self.world.objects)
+        self.assertIsNone(self.only_build().archive_deleted_at)
+        self.assertNotIn(BUCKET, json.dumps(self.events()))
+
+    def test_a_sweep_of_a_bucket_that_another_account_owns_deletes_nothing_and_refuses_the_pass(self):
+        self.world.bucket_owners[BUCKET] = self.OTHER_ACCOUNT
+        self.world.objects[f"{PREFIX}stray.tar.gz"] = (b"stray", NOW - 2 * HOUR)
+        self.refused(self.apply, "IMAGE_STAGING_BUCKET_DENIED")
+        self.assertEqual(self.world.arguments("delete_object"), [])
+        self.assertEqual([name for name, _ in self.staging_calls()], ["list_objects_v2"])
+        self.assertEqual(self.world.arguments("create_multipart_upload"), [])
+
+    def test_a_refused_deletion_is_reported_and_no_later_pass_deletes_the_archive(self):
+        first = self.unstaged_with_an_archive()
+        self.world.fail("delete_object", ProviderError("RequestLimitExceeded"), times=1)
+        self.clock.advance(BUILD_DEADLINE)
+        result = self.apply()
+        self.assertEqual((result["decision"], result["reason"]), ("failed", "CONSOLE_BLIND"), result)
+        self.assertIn("archive:delete_failed", result["notes"])
+        self.assertEqual(len(self.world.arguments("delete_object")), 1)
+        # S3 would allow the delete now, nothing is in flight, and the sweep runs: it deletes a stray as old as the archive.
+        self.pin_current()
+        self.clock.advance(DAY)
+        stray = f"{PREFIX}stray.tar.gz"
+        self.world.objects[stray] = self.world.objects[first.archive_key]
+        mark = len(self.world.calls)
+        later = self.apply()
+        self.assertEqual([call["Key"] for name, call in self.world.calls[mark:] if name == "delete_object"], [stray])
+        self.assertNotIn("archive:delete_failed", later["notes"])
+        self.assertEqual(list(self.world.objects), [first.archive_key])
+        row = self.only_build()
+        self.assertEqual((row.archive_bucket, row.archive_key, row.archive_deleted_at), (BUCKET, first.archive_key, None))
+        # It is no reason for a pass without a gate either.
+        self.configure(render_toml(gate=""))
+        mark = len(self.world.calls)
+        self.refused(self.apply, "IMAGE_GATE_REQUIRED")
+        self.assertEqual(self.world.calls[mark:], [])
+
+    def test_a_row_that_named_a_key_before_an_upload_that_never_happened_is_recorded_as_deleted(self):
+        # The pass stopped between the record of the key and the upload. S3 answers a delete of a missing key as done.
+        def die(arguments):
+            raise Crash("before the upload")
+
+        self.world.hooks["create_multipart_upload"] = die
+        with self.assertRaises(Crash):
+            self.apply()
+        del self.world.hooks["create_multipart_upload"]
+        self.restart()
+        named = self.only_build()
+        self.assertEqual((named.archive_bucket, named.archive_key), (BUCKET, f"{PREFIX}{named.id}.tar.gz"))
+        self.assertIsNone(named.archive_sha256)
+        self.assertEqual(self.world.objects, {})
+        self.clock.advance(BUILD_DEADLINE)
+        result = self.apply()
+        self.assertEqual((result["decision"], result["reason"]), ("failed", "CONSOLE_BLIND"), result)
+        self.assertIsNotNone(self.only_build().archive_deleted_at)
+
+
+class StraySweepTests(PipelineCase):
+    """The sweep of stray archives is bounded, and the lookup of the account never holds a build back."""
+
+    def test_a_slow_account_lookup_does_not_hold_a_ready_build_past_its_deadline(self):
+        self.assertEqual(self.apply()["decision"], "building")
+        build = self.only_build()
+        sts = self.uncached_account(20)
+        self.clock.now = build.deadline_at - 15
+        self.world.console_plan = [(0.0, READY)]
+        mark = len(self.world.calls)
+        result = self.apply()
+        self.assertEqual(len(self.world.arguments("create_image")), 1, result)
+        names = self.world.names(mark)
+        self.assertNotIn("list_objects_v2", names[: names.index("create_image")])
+        self.assertNotIn("get_caller_identity", names[: names.index("create_image")])
+        self.assertEqual(sts.seconds, 20)
+
+    def test_a_refused_account_lookup_does_not_stop_a_build_whose_deadline_passes_in_the_builder_listing(self):
+        self.assertEqual(self.apply()["decision"], "building")
+        build = self.only_build()
+        sts = self.uncached_account(0)
+        sts.error = ProviderError("ServiceUnavailable")
+        self.clock.now = build.deadline_at - 5
+        self.world.hooks["describe_instances"] = lambda _: self.clock.advance(6)
+        result = self.apply()
+        self.assertEqual(result["decision"], "failed", result)
+        self.assertEqual(self.world.instances[build.builder_id]["State"]["Name"], "terminated")
+
+    def test_a_refused_account_lookup_leaves_a_stage_that_is_done_again_for_a_later_pass(self):
+        # The first pass ran out of time before the launch. The next one asks for the account with no listing before it,
+        # and the answer is a refusal, at once or after the pass deadline.
+        for seconds in (0, 2 * PASS_DEADLINE_SECONDS):
+            with self.subTest(seconds=seconds):
+                self.setUp()
+                self.world.hooks["generate_presigned_url"] = lambda _: self.clock.advance(400)
+                self.apply()
+                del self.world.hooks["generate_presigned_url"]
+                first = self.only_build()
+                sts = self.uncached_account(seconds)
+                sts.error = ProviderError("ServiceUnavailable")
+                if seconds:
+                    self.assertEqual(self.apply()["decision"], "building")
+                else:
+                    self.refused(self.apply, "AWS_UNCERTAIN")
+                row = self.only_build()
+                self.assertEqual((row.id, row.state, row.builder_id), (first.id, "building", None))
+                self.assertEqual(self.control().consecutive_failures, 0)
+                self.assertIn("get_caller_identity", self.world.names())
+                # A later pass stages the row again and launches.
+                sts.seconds = 0
+                self.assertEqual(self.apply()["decision"], "building")
+                self.assertIsNotNone(self.only_build().builder_id)
+
+    def uncached_account(self, seconds):
+        """From now on a pass is handed no account: its first ``account_id`` asks STS, and the answer takes ``seconds``.
+
+        Returns the STS client of the world, whose ``seconds`` a test can change for a later pass.
+        """
+        sts = WorldSts(self.world, seconds)
+
+        def factory():
+            session = UncachedAccountAws(self.world, sts)
+            self.sessions.append(session)
+            return session
+
+        self.aws_factory = factory
+        self.restart()
+        return sts
+
+    def a_stray_object_and_a_first_read_that_leaves_5_seconds(self, lookup_seconds):
+        """A stray archive older than an hour, and a pass whose first read of reconcile leaves 5 seconds of it.
+
+        The adapter is handed no account, so the stray listing that follows is the first use of it: it asks STS, and
+        the answer takes ``lookup_seconds``. Returns the stray key, the pass deadline and the clock readings at which
+        STS was asked (a hook sees the reading before the answer takes its time).
+        """
+        stray = f"{PREFIX}stray.tar.gz"
+        self.world.objects[stray] = (b"stray", NOW - 2 * HOUR)
+        self.uncached_account(lookup_seconds)
+        deadline = self.clock() + PASS_DEADLINE_SECONDS
+        spent, asked = [], []
+
+        def read_for_most_of_the_pass(arguments):
+            if not spent:
+                spent.append(True)
+                self.clock.advance(PASS_DEADLINE_SECONDS - 5)
+
+        self.world.hooks["describe_instances"] = read_for_most_of_the_pass
+        self.world.hooks["get_caller_identity"] = lambda arguments: asked.append(self.clock())
+        return stray, deadline, asked
+
+    def test_a_stray_listing_whose_account_lookup_ends_after_the_pass_deadline_is_not_sent_and_sweeps_nothing(self):
+        stray, deadline, asked = self.a_stray_object_and_a_first_read_that_leaves_5_seconds(READ_TIMEOUT_SECONDS)
+        refusal = self.refused(self.apply, "pass_deadline_exceeded")
+        # The refusal is the listing's, not that of a later read of the pass.
+        self.assertEqual(refusal.detail, "ListObjectsV2 page")
+        # The premise: the lookup started inside the pass and ended at or after its deadline.
+        (asked_at,) = asked
+        self.assertLess(asked_at, deadline)
+        self.assertGreaterEqual(self.clock(), deadline)
+        # So the listing was never sent, and no delete followed it: the stray object is still there.
+        self.assertEqual(len(self.world.arguments("get_caller_identity")), 1)
+        self.assertEqual(self.world.arguments("list_objects_v2"), [])
+        self.assertEqual(self.world.arguments("delete_object"), [])
+        self.assertEqual(self.world.objects[stray][0], b"stray")
+        # Nothing after the listing ran: no image read, no build.
+        self.assertNotIn("describe_images", self.world.names())
+        self.assertEqual(self.builds(), [])
+
+    def test_a_stray_listing_whose_account_lookup_ends_before_the_pass_deadline_is_sent_but_sweeps_nothing(self):
+        # The same pass with a lookup of 4 of the 5 seconds, so the refusal above is the deadline's.
+        stray, deadline, asked = self.a_stray_object_and_a_first_read_that_leaves_5_seconds(4)
+        result = self.apply()
+        (asked_at,) = asked
+        self.assertLess(asked_at + 4, deadline)
+        self.assertEqual(len(self.world.arguments("list_objects_v2")), 1)
+        # The listing was sent, but the pass is past the sweep bound (``STRAY_SWEEP_SECONDS``): no delete starts.
+        self.assertEqual(self.world.arguments("delete_object"), [])
+        self.assertEqual(self.world.objects[stray][0], b"stray")
+        self.assertEqual(result["reconcile"]["archives_deleted"], 0)
+        self.assertIn("archive:sweep_deferred", result["notes"])
+
+    # -- the sweep of stray archives has a bound of its own ------------------------------------------------------------
+    # The sweep runs in reconcile, before the work of the pass, and its listing is bounded by the pass deadline only.
+    # It starts no delete once the pass is ``STRAY_SWEEP_SECONDS`` old, so a late listing or a backlog of slow deletes
+    # starts none after that, and the stray deletes end within about that bound and one delete (30 + 40 seconds). The
+    # work runs on the time that is left.
+
+    def strays(self, count):
+        """``count`` stray archives: older than an hour, and named by no row."""
+        for number in range(count):
+            self.world.objects[f"{PREFIX}stray-{number:02d}.tar.gz"] = (b"stray", NOW - 2 * HOUR)
+
+    def remaining_strays(self):
+        return [name for name in self.world.objects if "/stray-" in name]
+
+    def a_listing_that_takes(self, seconds):
+        """Make the stray listing take ``seconds`` of the clock. Returns the times it began at."""
+        began = []
+
+        def slow(arguments):
+            began.append(self.clock())
+            self.clock.advance(seconds)
+
+        self.world.hooks["list_objects_v2"] = slow
+        return began
+
+    def stray_deletes_that_take(self, seconds):
+        """Make each delete of a stray object take ``seconds`` of the clock. Returns the times they began at."""
+        began = []
+
+        def slow(arguments):
+            if "/stray-" in arguments["Key"]:
+                began.append(self.clock())
+                self.clock.advance(seconds)
+
+        self.world.hooks["delete_object"] = slow
+        return began
+
+    def test_a_listing_that_returns_at_the_sweep_bound_starts_no_stray_delete(self):
+        self.strays(3)
+        listed = self.a_listing_that_takes(STRAY_SWEEP_SECONDS)
+        started_at = self.clock()
+        result = self.apply()
+        # The premise: the listing began inside the bound and returned at it, inside the pass deadline.
+        (began,) = listed
+        self.assertLess(began, started_at + STRAY_SWEEP_SECONDS)
+        self.assertLess(began + STRAY_SWEEP_SECONDS, started_at + PASS_DEADLINE_SECONDS)
+        # So no delete started, and the strays are all still there.
+        self.assertEqual(self.world.arguments("delete_object"), [])
+        self.assertEqual(len(self.remaining_strays()), 3)
+        self.assertEqual(result["reconcile"]["archives_deleted"], 0)
+        self.assertIn("archive:sweep_deferred", result["notes"])
+        # The pass went on with its own work, and a later pass, with no active build and a quick listing, sweeps them.
+        self.assertEqual(result["decision"], "building", result)
+        self.assertEqual(len(self.world.arguments("run_instances")), 1)
+        del self.world.hooks["list_objects_v2"]
+        self.clock.now = self.only_build().deadline_at
+        self.apply()
+        later = self.apply()
+        self.assertEqual(later["reconcile"]["archives_deleted"], 3, later)
+        self.assertEqual(self.remaining_strays(), [])
+        self.assertNotIn("archive:sweep_deferred", later["notes"])
+
+    def test_a_listing_that_returns_just_inside_the_sweep_bound_sweeps_every_stray(self):
+        # The same pass with a listing one second shorter, so the test above can tell a bound from a sweep that never ran.
+        self.strays(3)
+        listed = self.a_listing_that_takes(STRAY_SWEEP_SECONDS - 1)
+        started_at = self.clock()
+        result = self.apply()
+        (began,) = listed
+        self.assertLess(began + STRAY_SWEEP_SECONDS - 1, started_at + STRAY_SWEEP_SECONDS)
+        self.assertEqual(len(self.world.arguments("delete_object")), 3)
+        self.assertEqual(self.remaining_strays(), [])
+        self.assertEqual(result["reconcile"]["archives_deleted"], 3)
+        self.assertNotIn("archive:sweep_deferred", result["notes"])
+
+    def test_slow_stray_deletes_start_no_new_delete_at_or_after_the_sweep_bound(self):
+        self.strays(5)
+        # The first delete ends inside the bound, so a second one starts. It ends after the bound, so no third starts.
+        seconds = STRAY_SWEEP_SECONDS * 2 // 3
+        began = self.stray_deletes_that_take(seconds)
+        started_at = self.clock()
+        result = self.apply()
+        self.assertTrue(all(start < started_at + STRAY_SWEEP_SECONDS for start in began), began)
+        self.assertEqual(len(began), 2, began)
+        self.assertGreaterEqual(began[-1] + seconds, started_at + STRAY_SWEEP_SECONDS)
+        self.assertEqual(result["reconcile"]["archives_deleted"], 2)
+        self.assertEqual(len(self.remaining_strays()), 3)
+        self.assertIn("archive:sweep_deferred", result["notes"])
+        # The pass still had its time: it started and launched the build.
+        self.assertEqual(result["decision"], "building", result)
+        self.assertEqual(len(self.world.arguments("run_instances")), 1)
+
+    def test_a_stray_backlog_leaves_a_pass_that_ends_a_build_its_time(self):
+        # Twenty strays whose deletes each take as long as one can, in a pass that starts a build and follows it to its
+        # end, which takes about 120 seconds in this world.
+        self.strays(20)
+        began = self.stray_deletes_that_take(READ_TIMEOUT_SECONDS + 10)
+        self.world.console_plan = [(30.0, READY)]
+        result = self.apply()
+        # The sweep stopped after its first delete, and the work ran to the end of the build.
+        self.assertEqual(len(began), 1, began)
+        self.assertEqual(len(self.remaining_strays()), 19)
+        self.assertIn("archive:sweep_deferred", result["notes"])
+        self.assertEqual(result["decision"], "candidate", result)
+
+    def test_every_stray_delete_is_given_the_sweep_bound_as_its_deadline(self):
+        self.strays(2)
+        deadlines = []
+        delete = ImageAws.delete_object
+
+        def spy(adapter, bucket, stray, **keywords):
+            deadlines.append(keywords.get("deadline"))
+            return delete(adapter, bucket, stray, **keywords)
+
+        started_at = self.clock()
+        with mock.patch.object(ImageAws, "delete_object", spy):
+            self.apply()
+        self.assertEqual(deadlines, [started_at + STRAY_SWEEP_SECONDS] * 2)
+
+    def test_a_stray_delete_that_the_adapter_refuses_for_the_deadline_ends_the_sweep_without_a_failure(self):
+        self.strays(3)
+        refused = []
+
+        def refuse(adapter, bucket, stray, **keywords):
+            refused.append(stray)
+            raise DeadlineRefusal("archive delete")
+
+        with mock.patch.object(ImageAws, "delete_object", refuse):
+            result = self.apply()
+        # The first delete was refused for the deadline: the sweep stopped, noted it and counted no failure.
+        self.assertEqual(len(refused), 1)
+        self.assertEqual(result["reconcile"]["failures"], [])
+        self.assertEqual(result["reconcile"]["archives_deleted"], 0)
+        self.assertIn("archive:sweep_deferred", result["notes"])
+        # The pass went on with its own work.
+        self.assertEqual(result["decision"], "building", result)
+        self.assertEqual(len(self.world.arguments("run_instances")), 1)
+
+    # -- the bound is elapsed time too: a wall clock that is stepped back cannot stretch it -----------------------------
+    # The pass deadline and the deadline that the adapter checks before each request are times on the wall clock. A wall
+    # clock that is stepped back (a time correction, a host that resumed) would keep a sweep going past its bound, so the
+    # pipeline also reads elapsed time on a monotonic clock before each stray delete. The sweep stops at whichever clock
+    # reaches the bound first. The tests above run on the real monotonic clock, which a pass that only advances the fake
+    # wall clock moves by milliseconds, so there the wall clock alone decides.
+
+    def a_pipeline_with_a_monotonic_clock(self, monotonic):
+        """Build the pipeline of this test again, on the same files and with the injected monotonic clock."""
+        self.pipeline = ImagePipeline(
+            self.config,
+            self.config_path,
+            aws_factory=self.aws_factory,
+            source_factory=self.source_factory,
+            state=self.state,
+            clock=self.clock,
+            monotonic=monotonic,
+            sleep=self.sleep,
+            script=SCRIPT,
+        )
+
+    def a_call_that_takes_while_the_wall_clock_steps_back(self, call, seconds, monotonic, *, only=None):
+        """Make the provider call ``call`` take ``seconds`` of elapsed time, and step the wall clock back by as much.
+
+        The wall clock then shows none of the time that the call took. ``only`` picks the calls by their arguments.
+        Returns the readings of the wall clock and of the monotonic clock at which each call began.
+        """
+        began = []
+
+        def slow(arguments):
+            if only is None or only(arguments):
+                began.append((self.clock(), monotonic()))
+                monotonic.advance(seconds)
+                self.clock.advance(-seconds)
+
+        self.world.hooks[call] = slow
+        return began
+
+    def test_a_wall_clock_that_steps_back_does_not_stretch_the_bound_of_the_stray_sweep(self):
+        self.strays(5)
+        monotonic = Clock(1000.0)
+        self.a_pipeline_with_a_monotonic_clock(monotonic)
+        # Each delete takes 12 seconds, and the wall clock steps back by 12 seconds with it: it never shows the bound.
+        seconds = STRAY_SWEEP_SECONDS * 2 // 5
+        began = self.a_call_that_takes_while_the_wall_clock_steps_back(
+            "delete_object", seconds, monotonic, only=lambda arguments: "/stray-" in arguments["Key"]
+        )
+        started_at, started_on = self.clock(), monotonic()
+        result = self.apply()
+        # The premise: the wall clock was before the bound whenever a delete began, so only elapsed time could stop the sweep.
+        self.assertTrue(all(wall < started_at + STRAY_SWEEP_SECONDS for wall, _ in began), began)
+        # Three deletes began inside the bound, at 0, 12 and 24 seconds of elapsed time, and a fourth would have at 36.
+        self.assertEqual([elapsed - started_on for _, elapsed in began], [0, seconds, 2 * seconds])
+        self.assertEqual(result["reconcile"]["archives_deleted"], 3)
+        self.assertEqual(len(self.remaining_strays()), 2)
+        self.assertEqual(result["reconcile"]["failures"], [])
+        self.assertIn("archive:sweep_deferred", result["notes"])
+        # The pass went on with its own work, and a later pass with no active build sweeps what the bound left.
+        self.assertEqual(result["decision"], "building", result)
+        self.assertEqual(len(self.world.arguments("run_instances")), 1)
+        del self.world.hooks["delete_object"]
+        self.clock.now = self.only_build().deadline_at
+        self.apply()
+        later = self.apply()
+        self.assertEqual(later["reconcile"]["archives_deleted"], 2, later)
+        self.assertEqual(self.remaining_strays(), [])
+        self.assertNotIn("archive:sweep_deferred", later["notes"])
+
+    def test_a_listing_that_returns_at_the_bound_by_elapsed_time_starts_no_stray_delete_on_a_wall_clock_that_stepped_back(self):
+        self.strays(3)
+        monotonic = Clock(1000.0)
+        self.a_pipeline_with_a_monotonic_clock(monotonic)
+        listed = self.a_call_that_takes_while_the_wall_clock_steps_back("list_objects_v2", STRAY_SWEEP_SECONDS, monotonic)
+        result = self.apply()
+        # The premise: the listing took the bound in elapsed time, which it alone spent, and the wall clock went back by as much.
+        self.assertEqual(len(listed), 1)
+        self.assertEqual(monotonic(), 1000.0 + STRAY_SWEEP_SECONDS)
+        self.assertEqual(self.world.arguments("delete_object"), [])
+        self.assertEqual(len(self.remaining_strays()), 3)
+        self.assertEqual(result["reconcile"]["archives_deleted"], 0)
+        self.assertIn("archive:sweep_deferred", result["notes"])
+        self.assertEqual(result["decision"], "building", result)
+
+    def test_a_listing_that_returns_just_inside_the_bound_by_elapsed_time_sweeps_every_stray_on_a_wall_clock_that_stepped_back(self):
+        # The same pass with a listing one second shorter, so the test above can tell a bound from a sweep that never ran.
+        self.strays(3)
+        monotonic = Clock(1000.0)
+        self.a_pipeline_with_a_monotonic_clock(monotonic)
+        listed = self.a_call_that_takes_while_the_wall_clock_steps_back(
+            "list_objects_v2", STRAY_SWEEP_SECONDS - 1, monotonic
+        )
+        result = self.apply()
+        self.assertEqual(len(listed), 1)
+        self.assertEqual(monotonic(), 1000.0 + STRAY_SWEEP_SECONDS - 1)
+        self.assertEqual(len(self.world.arguments("delete_object")), 3)
+        self.assertEqual(self.remaining_strays(), [])
+        self.assertEqual(result["reconcile"]["archives_deleted"], 3)
+        self.assertNotIn("archive:sweep_deferred", result["notes"])
+
+    def test_the_wall_clock_still_stops_the_sweep_when_elapsed_time_has_not_reached_the_bound(self):
+        # The control of the tests above for the other clock: a wall clock that jumps ahead ends the sweep as before,
+        # whatever the monotonic clock says. The adapter refuses the delete for the deadline that it was given.
+        self.strays(3)
+        monotonic = Clock(1000.0)
+        self.a_pipeline_with_a_monotonic_clock(monotonic)
+        self.a_listing_that_takes(STRAY_SWEEP_SECONDS)
+        result = self.apply()
+        self.assertEqual(monotonic(), 1000.0)
+        self.assertEqual(self.world.arguments("delete_object"), [])
+        self.assertEqual(len(self.remaining_strays()), 3)
+        self.assertIn("archive:sweep_deferred", result["notes"])
+
+    # -- both cutoffs are read again right before the request ----------------------------------------------------------
+    # The pipeline reads elapsed time before it calls the adapter, and the adapter reads the clocks once more right
+    # before it sends the request: time can pass in between (the lookup of the account, the build of the S3 client). The
+    # adapter therefore evaluates both cutoffs there, the wall clock against the deadline that it is given and elapsed
+    # time on the pipeline's monotonic clock against the bound. The tests above cover the pipeline's own check.
+
+    @contextmanager
+    def a_delete_that_finds_time_gone_when_it_is_called(self, monotonic, seconds, *, only_the_first=True):
+        """Make ``seconds`` of elapsed time pass between the pipeline's check and the adapter's, for a stray delete.
+
+        The adapter is called after the pipeline's check has passed, so the time passes on entry to the call. The wall
+        clock steps back by as much, so it shows none of it. Yields the readings ``((wall, elapsed), (wall, elapsed))``
+        before and after each such step.
+        """
+        real = ImageAws.delete_object
+        readings = []
+
+        def late(adapter, bucket, key, **keywords):
+            if "/stray-" in key and not (only_the_first and readings):
+                before = (self.clock(), monotonic())
+                monotonic.advance(seconds)
+                self.clock.advance(-seconds)
+                readings.append((before, (self.clock(), monotonic())))
+            return real(adapter, bucket, key, **keywords)
+
+        with mock.patch.object(ImageAws, "delete_object", late):
+            yield readings
+
+    def test_a_stray_delete_is_not_sent_when_elapsed_time_reaches_the_bound_after_the_pipeline_check_on_a_wall_clock_that_stepped_back(self):
+        self.strays(3)
+        monotonic = Clock(1000.0)
+        self.a_pipeline_with_a_monotonic_clock(monotonic)
+        started_at, started_on = self.clock(), monotonic()
+        with self.a_delete_that_finds_time_gone_when_it_is_called(monotonic, STRAY_SWEEP_SECONDS) as readings:
+            result = self.apply()
+        # The premise: the adapter was called once, after the pipeline's check had passed (elapsed time was inside the
+        # bound), and it found the wall clock behind its deadline and elapsed time at the bound.
+        ((before, after),) = readings
+        self.assertLess(before[1] - started_on, STRAY_SWEEP_SECONDS)
+        self.assertLess(after[0], started_at + STRAY_SWEEP_SECONDS)
+        self.assertGreaterEqual(after[1] - started_on, STRAY_SWEEP_SECONDS)
+        # So the adapter sent no delete, and the sweep ended without a failure.
+        self.assertEqual(self.world.arguments("delete_object"), [])
+        self.assertEqual(len(self.remaining_strays()), 3)
+        self.assertEqual(result["reconcile"]["archives_deleted"], 0)
+        self.assertEqual(result["reconcile"]["failures"], [])
+        self.assertIn("archive:sweep_deferred", result["notes"])
+        # The pass went on with its own work.
+        self.assertEqual(result["decision"], "building", result)
+        self.assertEqual(len(self.world.arguments("run_instances")), 1)
+
+    def test_a_stray_delete_is_sent_when_elapsed_time_is_just_inside_the_bound_after_the_pipeline_check(self):
+        # The control of the test above: one second less of elapsed time, so the test above can tell a check at the
+        # adapter from an adapter that never sends. The sweep then runs to its end.
+        self.strays(3)
+        monotonic = Clock(1000.0)
+        self.a_pipeline_with_a_monotonic_clock(monotonic)
+        started_at, started_on = self.clock(), monotonic()
+        with self.a_delete_that_finds_time_gone_when_it_is_called(monotonic, STRAY_SWEEP_SECONDS - 1) as readings:
+            result = self.apply()
+        ((before, after),) = readings
+        self.assertLess(after[0], started_at + STRAY_SWEEP_SECONDS)
+        self.assertLess(after[1] - started_on, STRAY_SWEEP_SECONDS)
+        self.assertEqual(len(self.world.arguments("delete_object")), 3)
+        self.assertEqual(self.remaining_strays(), [])
+        self.assertEqual(result["reconcile"]["archives_deleted"], 3)
+        self.assertNotIn("archive:sweep_deferred", result["notes"])
+
+    def test_a_stray_delete_is_not_sent_after_the_pipeline_check_when_the_wall_clock_alone_reaches_the_deadline(self):
+        # The other clock: elapsed time shows none of the time (the monotonic clock is not moved), the wall clock jumps
+        # to the deadline, and the adapter refuses for it as before.
+        self.strays(3)
+        monotonic = Clock(1000.0)
+        self.a_pipeline_with_a_monotonic_clock(monotonic)
+        started_at, started_on = self.clock(), monotonic()
+        real = ImageAws.delete_object
+        jumped = []
+
+        def late(adapter, bucket, key, **keywords):
+            if not jumped:
+                jumped.append((self.clock(), monotonic()))
+                self.clock.advance(STRAY_SWEEP_SECONDS)
+            return real(adapter, bucket, key, **keywords)
+
+        with mock.patch.object(ImageAws, "delete_object", late):
+            result = self.apply()
+        # The premise: the wall clock reached its deadline between the checks, and elapsed time had not moved.
+        ((wall, elapsed),) = jumped
+        self.assertLess(wall, started_at + STRAY_SWEEP_SECONDS)
+        self.assertGreaterEqual(self.clock(), started_at + STRAY_SWEEP_SECONDS)
+        self.assertEqual(monotonic() - started_on, 0)
+        self.assertEqual(self.world.arguments("delete_object"), [])
+        self.assertEqual(len(self.remaining_strays()), 3)
+        self.assertIn("archive:sweep_deferred", result["notes"])
+
+    def test_the_stray_sweep_leaves_an_archive_with_no_recorded_deletion_and_still_deletes_a_true_stray(self):
+        # The objects are older than an hour, which is what the sweep takes for a stray.
+        old = NOW - 2 * HOUR
+        keys = []
+        for number, state in enumerate(("failed", "candidate", "promoted")):
+            keys.append(f"{PREFIX}kept-{number}.tar.gz")
+            self.add_build(f"kept-{number}", state, archive_bucket=BUCKET, archive_key=keys[-1])
+            self.world.objects[keys[-1]] = (b"archive", old)
+        # A key at which a deletion is recorded is a stray: a late completion published it (issue #224). So is a key
+        # that a row names in another bucket.
+        strays = [f"{PREFIX}{name}.tar.gz" for name in ("deleted", "elsewhere", "no-row-names-this")]
+        self.add_build("deleted", archive_bucket=BUCKET, archive_key=strays[0], archive_deleted_at=NOW - DAY)
+        self.add_build("elsewhere", archive_bucket="example-other-staging", archive_key=strays[1])
+        for stray in strays:
+            self.world.objects[stray] = (b"archive", old)
+        self.pin_current()
+        self.apply()
+        self.assertEqual([call["Key"] for call in self.world.arguments("delete_object")], strays)
+        self.assertEqual(sorted(self.world.objects), keys)
+
+
+class RestageReadsNoBasisFileTests(PipelineCase):
+    """A stage done again checks the inputs against the hashes that its row recorded, and reads no file of the forge."""
+
+    PATHS = ("example.lock", "second.lock")
+
+    def two_basis_paths(self):
+        single = 'basis_paths = ["example.lock"]'
+        self.assertIn(single, render_toml())
+        names = ", ".join(f'"{path}"' for path in self.PATHS)
+        self.configure(render_toml().replace(single, f"basis_paths = [{names}]"))
+        self.source.files = {path: LOCK_FILE + path.encode() for path in self.PATHS}
+
+    def unstaged_build(self):
+        """A build whose first pass ran out of time during the stage: it has no builder and no staged archive."""
+        self.source.on_chunk = lambda: self.clock.advance(400)
+        self.apply()
+        self.source.on_chunk = None
+        return self.only_build()
+
+    def reads(self, mark=0):
+        return [path for kind, path in self.source.calls[mark:] if kind == "raw_file"]
+
+    def test_the_row_records_the_hash_of_every_basis_file_it_was_inserted_under(self):
+        self.two_basis_paths()
+        build = self.unstaged_build()
+        self.assertEqual(
+            json.loads(build.basis_file_hashes),
+            {path: hashlib.sha256(self.source.files[path]).hexdigest() for path in self.PATHS},
+        )
+        self.assertEqual(list(json.loads(build.basis_file_hashes)), sorted(self.PATHS))
+
+    def test_a_stage_done_again_reads_no_basis_file_and_launches(self):
+        self.two_basis_paths()
+        first = self.unstaged_build()
+        # Any read of the forge would be refused, and the branch head moved on.
+        self.source.errors["raw_file"] = ObservationRefusal("FORGEJO_UNAVAILABLE")
+        self.source.sha = "cd" * 20
+        mark = len(self.source.calls)
+        self.world.console_plan = [(30.0, READY)]
+        result = self.apply()
+        self.assertEqual(result["decision"], "candidate", result)
+        self.assertEqual(self.only_build().id, first.id)
+        self.assertEqual(self.source.calls[mark:], [("archive", SOURCE_SHA)])
+        self.assertEqual(len(self.world.arguments("run_instances")), 1)
+        self.assertEqual(self.events("image_build_failed"), [])
+
+    def test_basis_reads_that_would_use_up_the_pass_no_longer_starve_the_stage(self):
+        self.two_basis_paths()
+        first = self.unstaged_build()
+        self.source.on_read = lambda: self.clock.advance(400)
+        mark = len(self.source.calls)
+        self.world.console_plan = [(30.0, READY)]
+        result = self.apply()
+        self.assertEqual(result["decision"], "candidate", result)
+        self.assertEqual(self.only_build().id, first.id)
+        self.assertEqual(self.reads(mark), [])
+        self.assertNotIn("pass_deadline_exceeded", result["notes"])
+        self.assertEqual(len(self.archive_keys()), 2)
+        self.assertEqual(len(self.world.arguments("run_instances")), 1)
+
+    def archive_keys(self):
+        return [call["Key"] for call in self.world.arguments("create_multipart_upload")]
+
+    def assert_ended_for_its_inputs(self, first):
+        mark = len(self.source.calls)
+        result = self.apply()
+        self.assertEqual((result["decision"], result["reason"]), ("refused", "IMAGE_INPUTS_CHANGED"), result)
+        build = self.only_build()
+        self.assertEqual((build.id, build.state, build.reason_code), (first.id, "failed", "IMAGE_INPUTS_CHANGED"))
+        self.assertEqual(self.source.calls[mark:], [])
+        self.assertEqual(len(self.archive_keys()), 1)
+        self.assertEqual(self.world.arguments("run_instances"), [])
+        self.assertEqual(self.world.objects, {})
+        self.assertEqual(self.control().consecutive_failures, 0)
+
+    def test_a_basis_path_that_the_configuration_gained_is_changed_inputs_and_reads_no_file(self):
+        first = self.unstaged_build()
+        self.two_basis_paths()
+        self.assert_ended_for_its_inputs(first)
+
+    def test_a_basis_path_that_the_configuration_lost_is_changed_inputs_and_reads_no_file(self):
+        self.two_basis_paths()
+        first = self.unstaged_build()
+        self.configure(render_toml())
+        self.assert_ended_for_its_inputs(first)
+
+    def test_a_changed_gate_command_is_changed_inputs_and_reads_no_file(self):
+        first = self.unstaged_build()
+        self.configure(render_toml(gate=NO_GATE))
+        self.assert_ended_for_its_inputs(first)
+
+    def test_a_changed_script_is_changed_inputs_and_reads_no_file(self):
+        first = self.unstaged_build()
+        self.restart(script=SCRIPT + b"# edited\n")
+        self.assert_ended_for_its_inputs(first)
+
+    def test_a_row_with_no_recorded_hashes_is_damaged_state_and_is_not_read_from_the_forge(self):
+        self.add_build("damaged", "building", age=300)
+        mark = len(self.source.calls)
+        self.refused(self.apply, "IMAGE_STATE_UNREADABLE", detail_has=("damaged",))
+        self.assertEqual(self.source.calls[mark:], [])
+        self.assertEqual(self.world.arguments("create_multipart_upload"), [])
+        self.assertEqual(self.only_build().state, "building")
+
+    def test_malformed_recorded_hashes_are_damaged_state_and_the_row_stays(self):
+        first = self.unstaged_build()
+        connection = sqlite3.connect(self.state_dir / "image-state.sqlite")
+        try:
+            connection.execute("UPDATE image_builds SET basis_file_hashes = ? WHERE id = ?", ("[not json", first.id))
+            connection.commit()
+        finally:
+            connection.close()
+        mark = len(self.source.calls)
+        self.refused(self.apply, "IMAGE_STATE_UNREADABLE", detail_lacks=("not json",))
+        self.assertEqual(self.source.calls[mark:], [])
+        self.assertEqual(len(self.archive_keys()), 1)
+        self.assertEqual(self.world.arguments("run_instances"), [])
+        build = self.only_build()
+        self.assertEqual((build.id, build.state), (first.id, "building"))
+
+    def test_recorded_hashes_that_are_not_utf8_text_are_damaged_state_and_the_row_stays(self):
+        # The column is text, and a file that something else damaged can hold bytes in it that are no UTF-8. SQLite
+        # refuses to hand such text to Python, so the pass must refuse the row, and not fail on the read that fetches it.
+        first = self.unstaged_build()
+        marker = "marker-before-the-bad-byte"
+        connection = sqlite3.connect(self.state_dir / "image-state.sqlite")
+        try:
+            connection.execute(
+                "UPDATE image_builds SET basis_file_hashes = CAST(? AS TEXT) WHERE id = ?",
+                (marker.encode() + b"\xff", first.id),
+            )
+            connection.commit()
+            # The premise: the value is stored as text, and Python cannot read it.
+            with self.assertRaises(sqlite3.OperationalError):
+                connection.execute("SELECT basis_file_hashes FROM image_builds").fetchall()
+        finally:
+            connection.close()
+        mark = len(self.source.calls)
+        self.refused(self.apply, "IMAGE_STATE_UNREADABLE", detail_has=(first.id,), detail_lacks=(marker,))
+        self.assertEqual(self.source.calls[mark:], [])
+        self.assertEqual(len(self.archive_keys()), 1)
+        self.assertEqual(self.world.arguments("run_instances"), [])
+        build = self.only_build()
+        self.assertEqual((build.id, build.state), (first.id, "building"))
+
+    # -- a recorded map that the row could never have been written with ----------------------------------------
+    # The text is valid JSON, and every value in it is a hash. What is wrong is the set of members, and the pass must
+    # not take that for a change of the inputs, which ends the row and deletes its archive, or read past it.
+
+    def record_hashes(self, build, stored):
+        connection = sqlite3.connect(self.state_dir / "image-state.sqlite")
+        try:
+            connection.execute("UPDATE image_builds SET basis_file_hashes = ? WHERE id = ?", (stored, build.id))
+            connection.commit()
+        finally:
+            connection.close()
+
+    def assert_damaged_state_and_the_row_is_left_as_it_was(self, first, marker):
+        """The pass refuses the row by its id and never by its value, and it ends, deletes and launches nothing."""
+        mark = len(self.source.calls)
+        world_mark = len(self.world.calls)
+        self.refused(self.apply, "IMAGE_STATE_UNREADABLE", detail_has=(first.id,), detail_lacks=(marker,))
+        self.assertEqual(self.source.calls[mark:], [])
+        self.assertFalse(
+            {"delete_object", "create_multipart_upload", "run_instances"} & set(self.world.names(world_mark)),
+            self.world.names(world_mark),
+        )
+        self.assertEqual(len(self.archive_keys()), 1)
+        self.assertEqual(self.world.arguments("run_instances"), [])
+        build = self.only_build()
+        self.assertEqual((build.id, build.state, build.reason_code), (first.id, "building", ""))
+        self.assertIsNone(build.archive_deleted_at)
+        self.assertEqual(self.control().consecutive_failures, 0)
+
+    def test_a_recorded_path_that_the_configuration_could_never_hold_is_damaged_state_and_the_row_stays(self):
+        # A newline in a path, or a parent directory, is something that no basis path of the configuration is. It is
+        # not a change of the inputs, which ends the row as ``IMAGE_INPUTS_CHANGED`` and deletes its archive.
+        first = self.unstaged_build()
+        recorded = json.loads(first.basis_file_hashes)
+        (digest,) = recorded.values()
+        marker = "marker-path"
+        for label, damaged in (
+            ("a newline in the one path", {f"example.lock\n{marker}": digest}),
+            ("a path with a newline beside the right one", {**recorded, f"{marker}\nsecond.lock": digest}),
+            ("a parent directory beside the right path", {**recorded, f"../{marker}.lock": digest}),
+        ):
+            with self.subTest(label):
+                self.record_hashes(first, json.dumps(damaged))
+                self.assert_damaged_state_and_the_row_is_left_as_it_was(first, marker)
+
+    def test_a_recorded_path_that_is_no_text_in_utf8_is_damaged_state_and_the_row_stays(self):
+        # The configuration is read from a UTF-8 file, and TOML cannot spell a lone surrogate, so the configuration
+        # never held one. The rules of a basis path do not name it, so without a check of its own the path would pass
+        # as a path that the configuration lost: a change of the inputs, which ends the row and deletes its archive.
+        first = self.unstaged_build()
+        recorded = json.loads(first.basis_file_hashes)
+        (digest,) = recorded.values()
+        marker = "marker-path"
+        high, low = chr(0xD83D), chr(0xDE00)
+        for label, damaged in (
+            ("a lone high surrogate in the one path", {f"example.lock{high}{marker}": digest}),
+            ("a lone low surrogate beside the right path", {**recorded, f"{low}{marker}.lock": digest}),
+            ("a low and a high surrogate that are no pair", {**recorded, f"{marker}-{low}{high}.lock": digest}),
+        ):
+            with self.subTest(label):
+                text = json.dumps(damaged)
+                # The premise: the text is ASCII, so that SQLite takes it, and the decoder gives the surrogate back.
+                self.assertTrue(text.isascii())
+                self.assertEqual(json.loads(text), damaged)
+                self.record_hashes(first, text)
+                self.assert_damaged_state_and_the_row_is_left_as_it_was(first, marker)
+
+    def test_a_recorded_path_beyond_the_basic_plane_still_launches(self):
+        # The control of the test above: a path of a character that one UTF-8 sequence spells and JSON spells as a
+        # pair of escapes is text, and the stage that is done again goes on under it.
+        single = 'basis_paths = ["example.lock"]'
+        self.assertIn(single, render_toml())
+        path = "emoji-\U0001f600.lock"
+        self.configure(render_toml().replace(single, f'basis_paths = ["{path}"]'))
+        self.source.files = {path: LOCK_FILE}
+        first = self.unstaged_build()
+        self.assertEqual(list(json.loads(first.basis_file_hashes)), [path])
+        self.assertIn("\\ud83d\\ude00", first.basis_file_hashes)
+        mark = len(self.source.calls)
+        self.world.console_plan = [(30.0, READY)]
+        result = self.apply()
+        self.assertEqual(result["decision"], "candidate", result)
+        self.assertEqual(self.only_build().id, first.id)
+        self.assertEqual(self.source.calls[mark:], [("archive", SOURCE_SHA)])
+        self.assertEqual(len(self.world.arguments("run_instances")), 1)
+        self.assertEqual(self.events("image_build_failed"), [])
+
+    def test_a_recorded_map_that_names_a_path_twice_is_damaged_state_and_nothing_is_launched(self):
+        # ``json.loads`` keeps the last of two members with one name: with the right hash last, the wrong one before
+        # it would pass unseen, the digest would match, and the pass would launch from a row that it cannot read.
+        first = self.unstaged_build()
+        (digest,) = json.loads(first.basis_file_hashes).values()
+        marker = "marker-value"
+        for label, stored in (
+            ("a first value that is no hash", f'{{"example.lock": "{marker}", "example.lock": "{digest}"}}'),
+            ("a first hash that is another hash", '{"example.lock": "' + "e" * 64 + f'", "example.lock": "{digest}"}}'),
+        ):
+            with self.subTest(label):
+                self.record_hashes(first, stored)
+                self.assert_damaged_state_and_the_row_is_left_as_it_was(first, marker)
+
+    def test_a_recorded_map_that_is_sound_and_written_another_way_still_launches(self):
+        # The control of the two tests above: the same row and pass launch when the map is sound. The text has another
+        # order and other spacing, which the decoder reads as the same map.
+        self.two_basis_paths()
+        first = self.unstaged_build()
+        recorded = json.loads(first.basis_file_hashes)
+        self.assertEqual(sorted(recorded), sorted(self.PATHS))
+        self.record_hashes(first, json.dumps(dict(reversed(list(recorded.items()))), indent=2))
+        mark = len(self.source.calls)
+        self.world.console_plan = [(30.0, READY)]
+        result = self.apply()
+        self.assertEqual(result["decision"], "candidate", result)
+        self.assertEqual(self.only_build().id, first.id)
+        self.assertEqual(self.source.calls[mark:], [("archive", SOURCE_SHA)])
+        self.assertEqual(len(self.world.arguments("run_instances")), 1)
+        self.assertEqual(self.events("image_build_failed"), [])
 
 
 class GateEvidenceTests(PipelineCase):
@@ -3653,7 +6181,7 @@ class ReconcileTests(PipelineCase):
         self.assertEqual(self.world.arguments("terminate_instances"), [])
         self.assertEqual(result["build"]["builder_id"], build.builder_id)
 
-    def test_stray_archives_go_when_older_than_an_hour_and_the_active_one_stays(self):
+    def test_stray_archives_go_when_older_than_an_hour_and_the_active_one_is_no_stray(self):
         old, active = f"{PREFIX}old.tar.gz", f"{PREFIX}active.tar.gz"
         objects = {
             old: NOW - 2 * HOUR,
@@ -3665,13 +6193,36 @@ class ReconcileTests(PipelineCase):
         for key, modified in objects.items():
             self.world.objects[key] = (b"x", modified)
         builder = self.world.add_instance(foreign_builder_tags("active"))
-        self.add_build("active", "building", age=600, archive_key=active, archive_sha256=ARCHIVE_SHA, builder_id=builder)
+        self.add_build(
+            "active",
+            "building",
+            age=600,
+            archive_bucket=BUCKET,
+            archive_key=active,
+            archive_sha256=ARCHIVE_SHA,
+            builder_id=builder,
+        )
+        # Before the deadline of the build, the pass lists no archive and deletes none.
         result = self.apply()
         self.assertEqual(result["decision"], "building")
-        self.assertEqual(set(self.world.objects), set(objects) - {old})
-        self.assertEqual(self.world.arguments("delete_object"), [{"Bucket": BUCKET, "Key": old}])
+        self.assertEqual(set(self.world.objects), set(objects))
+        self.assertEqual(self.world.names().count("list_objects_v2"), 0)
+        # The pass that ends the build deletes its archive and sweeps none; the next pass, with no active build, sweeps.
+        self.clock.now = deadline = NOW - 600 + BUILD_DEADLINE
+        self.world.objects[f"{PREFIX}recent.tar.gz"] = (b"x", deadline - 1800)
+        self.world.objects[f"{PREFIX}edge.tar.gz"] = (b"x", deadline - 3600)
+        result = self.apply()
+        self.assertEqual(result["decision"], "failed")
+        self.assertEqual(result["reconcile"]["archives_deleted"], 0)
+        self.assertEqual(set(self.world.objects), set(objects) - {active})
+        result = self.apply()
         self.assertEqual(result["reconcile"]["archives_deleted"], 1)
-        (event,) = self.events("image_reconciled")
+        self.assertEqual(set(self.world.objects), set(objects) - {old, active})
+        self.assertEqual(
+            self.world.arguments("delete_object"),
+            [{"Bucket": BUCKET, "Key": key, "ExpectedBucketOwner": ACCOUNT} for key in (active, old)],
+        )
+        event = self.events("image_reconciled")[-1]
         self.assertEqual(event["archives_deleted"], 1)
         self.assertEqual(self.metric("ci_burst_image_leaked_resources_total", kind="archive"), 1.0)
 
@@ -4051,6 +6602,58 @@ class RetentionTests(PipelineCase):
         result = self.apply()
         self.assertEqual(result["retention"]["deregistered"], 1)
         self.assertEqual(set(self.world.images), {ami(0xA1), ami(0xC1), ami(0xD1)})
+
+    def a_late_snapshot_inventory(self, call):
+        """The ``call``-th snapshot read starts before the pass deadline and returns after it."""
+        calls = []
+
+        def late(arguments):
+            calls.append(arguments)
+            if len(calls) == call:
+                self.clock.advance(PASS_DEADLINE_SECONDS)
+
+        self.world.hooks["describe_snapshots"] = late
+
+    def test_a_snapshot_inventory_that_returns_after_the_deadline_deletes_nothing(self):
+        # The control above deregisters one image. Here the last read of the retention inputs (the second snapshot
+        # read of the pass, after the one of the failed-image path in reconcile) starts before the pass deadline and
+        # returns after it, so no plan is made from it and nothing is deleted.
+        self.three_usable_images(0xB1)
+        self.a_late_snapshot_inventory(2)
+        result = self.apply()
+        self.assertEqual(result["retention"], {"refused": "pass_deadline_exceeded"})
+        self.assertEqual(len(self.world.arguments("describe_snapshots")), 2)
+        self.assertEqual(set(self.world.images), {ami(0xA1), ami(0xB1), ami(0xC1), ami(0xD1)})
+        self.assertEqual(self.world.arguments("deregister_image"), [])
+        self.assertEqual(self.world.arguments("delete_snapshot"), [])
+
+    def test_a_retention_plan_that_ends_after_the_deadline_starts_no_deletion(self):
+        # The inventory returns in time; working out the retention plan (the second plan of the pass, after the
+        # failed-image path of reconcile) takes the pass past its deadline. The first deletion call does not start.
+        self.three_usable_images(0xB1)
+        plan_deletions = image_pipeline.image_deletion.plan_deletions
+        plans = []
+
+        def slow(*arguments, **keywords):
+            plan = plan_deletions(*arguments, **keywords)
+            plans.append(plan)
+            if len(plans) == 2:
+                self.clock.advance(PASS_DEADLINE_SECONDS)
+            return plan
+
+        with mock.patch.object(image_pipeline.image_deletion, "plan_deletions", slow):
+            result = self.apply()
+        self.assertEqual(len(plans), 2)
+        self.assertEqual(result["retention"], {"refused": "pass_deadline_exceeded"})
+        self.assertEqual(set(self.world.images), {ami(0xA1), ami(0xB1), ami(0xC1), ami(0xD1)})
+        self.assertEqual(self.world.arguments("deregister_image"), [])
+        self.assertEqual(self.world.arguments("delete_snapshot"), [])
+
+    def test_a_dry_run_whose_snapshot_inventory_returns_after_the_deadline_lists_nothing(self):
+        self.three_usable_images(0xB1)
+        self.a_late_snapshot_inventory(1)
+        self.assertEqual(self.plan()["deletion"], {"refused": "pass_deadline_exceeded"})
+        self.assertEqual(len(self.world.arguments("describe_snapshots")), 1)
 
     def test_the_image_that_a_rollback_just_restored_survives_a_pass_that_reads_a_stale_file(self):
         # The file this pass reads pins version 3. The rollback replaced it with the older version 2.

@@ -43,12 +43,12 @@ refuse them are ``export``'s own (``_refuse_repeated_member`` says why), so
 ``export`` drops the same file when it loads its record. A value of the right
 type that ``export`` drops from ``state``, ``operation`` or ``steps`` is no
 evidence, which is also what ``export`` makes of it when it loads its own record,
-so it never creates a hold. A value that bears on registration and that
-``export`` cannot keep drops its record there, and so does a registration key
-that the record of an ended worker lacks (``_registration_evidence_is_damaged``).
-The run reads the worker's console again while the provider lists the instance, and
-leaves no record when it does not: ``export`` never writes back, under a fresh
-heartbeat, a repaired record that shows no registration.
+so it never creates a hold. When a value that bears on registration is absent or
+cannot be kept, ``export`` keeps the record, and clears its exit marker unless
+registration evidence survives (``_registration_evidence_is_damaged``), so the
+record is registered or no evidence, and not futile. When the damaged value was the
+only evidence, three other futile workers can still hold: lost evidence cannot be
+recovered.
 A record dated after the controller clock drops the whole file as well.
 ``export`` keeps such a record, so the gate is open until the clock reaches that
 date or a console read dates the record again.
@@ -66,7 +66,6 @@ from .export import (
     CONSOLE_FINAL_STATES,
     INSTANCE_PATTERN,
     OPERATION_PATTERN,
-    POST_REGISTRATION_STEPS,
     STATE_VERSION,
     _job_process_value,
     _match,
@@ -74,6 +73,7 @@ from .export import (
     _open_for_reading,
     _refuse_constant,
     _refuse_repeated_member,
+    _shows_registration,
     _spot_interruption_value,
 )
 
@@ -307,14 +307,7 @@ def classify(record):
     operation = record["operation"]
     if not isinstance(operation, str) or OPERATION_PATTERN.fullmatch(operation) is None:
         return None
-    steps = set(record["steps"])
-    if (
-        record["registered"]
-        or "register" in steps
-        or steps & POST_REGISTRATION_STEPS
-        or record["job_process"] is not None
-        or record["spot_interruption"] is not None
-    ):
+    if _shows_registration(record):
         return REGISTERED
     if record["exit_code"] is not None:
         return FUTILE

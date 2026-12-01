@@ -261,9 +261,9 @@ spend or access.
 | `export` loads a record that holds `NaN`, `Infinity` or `-Infinity`, or that names a JSON member twice | The loader decodes with the two refusals that the reader uses. They are `export`'s own and the reader imports them, so the two cannot disagree on these two refusals. The loader takes the branch for a file that does not decode: it drops the file whole, notes `state_rebuilt` and starts from an empty record. The emitted history and the cumulative counters start again, as when the record is deleted, and the run reads again the consoles that it selects within its per-run read budget (`MAX_CONSOLE_READS`, 16, live workers first). It cannot keep the last value of a repeat: that would keep a futile record in place of a registered one, skip its finished console and rewrite the file with a fresh heartbeat, so the next pass would hold on evidence that nobody read. |
 | The file is not UTF-8 JSON, has another version, or holds a record with a bad field (a `seen` after the controller clock is one) | `malformed`. The whole file is dropped, because a skipped record could leave older futile records among the newest three. |
 | An `instances` key that `export` rejects, or a `job_process` or `spot_interruption` value that `export` cannot write | `malformed`. The reader asks the rule that `export` applies when it loads its own record, so a record under a key that is not an instance identifier, or an empty list read as registration evidence, cannot steer the gate. |
-| `export` loads a record with a registration value that it cannot keep (a `job_process` or `spot_interruption` of a shape that it does not write, a `steps` list with an element that is not text, or a `registered` flag that is not true or false), or the record of an ended worker that lacks `registered`, `steps`, `job_process` or `spot_interruption` | A record whose `registered` flag is true is kept, because that flag alone makes it a registered worker. Any other record: the loader drops that record only and notes `state_rebuilt`. It does not keep the record with the value replaced by its default, or with a default for the key. An ended worker is not read again, so the default shows no registration, and the next run would write the record back under a fresh heartbeat as a futile launch that nobody observed. While the provider still lists the instance, the run reads its console again within its per-run read budget, so the record shows what the console shows now. An instance that the provider no longer lists leaves no record and is no evidence. The cost is the cost of any dropped record: the cumulative counters count the worker again, and the run emits its markers again under their stable identities. A value that the loader keeps with the evidence it carries, such as a Spot notice that it normalises or a `steps` list from which it removes an unknown name, does not drop the record. The record of a worker that has not ended may lack a key. While the provider lists the instance, the run reads its console again within its per-run read budget, and the console fills the key. Until then the hold counts no such worker. A record file that an older version wrote lacks the keys that the version did not write yet, so the first run that loads it drops the records of the workers that have ended and whose `registered` flag is not true. |
+| `export` loads a record that lacks `registered`, `steps`, `job_process` or `spot_interruption`, or that holds a value of one of them that it cannot keep (a `job_process` or `spot_interruption` of a shape that it does not write, a `steps` list with an element that is not text, or a `registered` flag that is not true or false) | The loader keeps the record, as before this change: the valid values, the emitted markers and the counted flags stay, so no counter counts the launch, or what a flag already counts, again, and no emitted marker is emitted again. It reads a `registered` flag that is not true or false as before: a value that Python counts as true is true. When the kept record shows no registration evidence, the loader also clears its exit marker, if it has one, and notes `state_rebuilt`. An ended worker is not read again, so with the marker the next run would write the record back under a fresh heartbeat as a futile launch that nobody observed. A record without an exit marker is not futile. When registration evidence survives, the record stays registered and keeps its exit marker. The reader and the loader use one rule for that evidence (`_shows_registration`). While the provider lists a worker that had not ended, the run reads its console again within its per-run read budget, which can fill the keys and supply the exit marker. A value that the loader keeps with the evidence it carries, such as a Spot notice that it normalises or a `steps` list from which it removes an unknown name, is no damage. The limit: when the damaged value was the only registration marker, the record is no evidence, and three other futile workers can still hold, because lost evidence cannot be recovered. |
 | A record's operation is not among the ledger's operations of this deployment, or the ledger names another instance for it | The record is no evidence and takes no place among the newest three. An operation that no row holds and an operation whose row names another deployment, Region or account are treated alike. An empty ledger, or none for `plan`, leaves no evidence, so the gate stays open. |
-| A record's provider state is null, or text outside the known six | That record has not ended. The file stays usable. `export` writes `unknown` for a state it cannot label, turns it into null when it next loads the record, and keeps that null until the record is pruned. It replaces a bad `operation` or `exit_code` by null in the same way and keeps the record, because the reader reads null there as no evidence for that record. A registration value is the exception: see the row for a value that `export` cannot keep. |
+| A record's provider state is null, or text outside the known six | That record has not ended. The file stays usable. `export` writes `unknown` for a state it cannot label, turns it into null when it next loads the record, and keeps that null until the record is pruned. It replaces a bad `operation` or `exit_code` by null in the same way and keeps the record, because the reader reads null there as no evidence for that record. A damaged registration value has its own row. |
 | The file's owner-only mode denies a reader that runs as another user | `unreadable`. `export` creates the file through a temporary file, which is owner-only. |
 | `export` refused its last run, or its unit stopped | The file ages and reads as `stale` after 600 seconds. |
 | `export` cannot write its textfile | The run published its events and saved the record before the textfile, and it leaves the record as it saved it, under the modification time of the record that it read, or under the epoch when it read none. The record is not refreshed and reads as `stale` after 600 seconds, and until then the brake can read the content of a run that did not finish. That evidence was read, as in the case of a unit that cannot publish. When the run read its record, the next run starts from the totals of the record, so no counter falls, and the markers that the record holds are not emitted again. |
@@ -301,17 +301,25 @@ which `plan` does not, and `plan` still counts the rows of another account.
   finished records only. The cost is a false hold; see the evidence gaps.
 - Skip an invalid record and use the rest. Declined: dropping a recent record can
   leave older futile records as the newest three.
-- Keep a record whose registration value `export` cannot keep, with the value
-  replaced by its default, or keep the record of an ended worker that lacks a
-  registration key, with a default for the key. Declined: an ended worker is
-  not read again, so the default shows no registration and the next run writes
-  the record back under a fresh heartbeat as a futile launch that nobody
-  observed. `export` drops the record instead (see "Failure behaviour").
-- Keep that record and set its provider state to null, so that it reads as not
-  ended. Declined: it adds a second repair beside the drop that `load_state`
-  already has, for the same effect on the gate. A dropped record of a listed
-  instance is read again, and a dropped record of an unlisted instance leaves no
-  evidence.
+- Keep a damaged record with its exit marker and a default for the damaged value.
+  Declined: an ended worker is not read again, so the default shows no
+  registration and the next run writes the record back under a fresh heartbeat as
+  a futile launch that nobody observed. `export` clears the exit marker (see
+  "Failure behaviour").
+- Drop a damaged record, as an earlier revision of this change did. Declined: the
+  record can still show registration through another marker, and three older
+  futile workers then hold without it. While the provider lists the instance, the
+  counters count the worker again and its markers are emitted again.
+- Clear the exit marker of every damaged record. Declined: a record that still
+  shows registration cannot be futile, and the clear changes what a run counts
+  and emits for a live worker. A run whose console read is empty does not count
+  the worker as ended, and a console with another exit status publishes a second
+  exit event. The clear that stays, of a record that shows no registration, has the
+  same two effects for a live worker. The shipped first-boot script prints one exit
+  marker per boot.
+- Keep a damaged record and set its provider state to null, so that it reads as
+  not ended. Declined: the run would read an ended worker again, and the exit
+  marker of its console could count without the lost evidence.
 - Count a worker by its operation tag alone. Declined: the tag proves a shape and
   not a launch that the ledger holds (see "Why a worker needs a ledger
   operation").
@@ -377,11 +385,11 @@ image runs, the blunt lever above is the only way to open the gate early.
   Spend is unaffected.
 - A registered worker that still runs does not clear a hold. The bound is the same
   window.
-- A record that `export` dropped, for registration evidence that it cannot keep,
-  is rebuilt from its console alone while the provider lists the instance. A
-  registration line that has scrolled out of the console reads as futile, as in
-  the flood case above. A worker that still runs also loses what earlier reads of
-  its console found.
+- A damaged record whose only registration marker is lost is no evidence and takes
+  no place among the newest three. Three other futile workers can hold, because
+  lost evidence cannot be recovered. When its worker had not ended, the run reads
+  the console again, and a registration line that has scrolled out of it reads as
+  futile, as in the flood case above.
 - A record whose `state` or `operation` the loader replaced by null is not
   classified, so it takes no place among the newest three, whatever its worker
   did. When it is the one worker that registered, three older futile workers

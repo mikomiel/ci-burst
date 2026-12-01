@@ -408,8 +408,9 @@ Every input is validated before it is republished, because the command rewrites
 files it also reads. An ownership tag that is not one this deployment generated
 is omitted; a record, an instance key or a historical event line that no longer matches the
 schema — or that belongs to another deployment — is dropped (`state_rebuilt` or
-`events_pruned` in the result); a record with no usable retention timestamp is
-dropped rather than kept forever;
+`events_pruned` in the result), but a damaged registration value does not drop its
+record (below); a record with no usable retention timestamp is dropped rather than
+kept forever;
 a ledger state outside the ledger's own vocabulary is counted as `invalid`
 (`ledger_state_unknown`). None of those is a failure: derived evidence that
 cannot be validated is discarded, not published.
@@ -425,47 +426,37 @@ a file that the hold would call `malformed` for either reason. A loader that kep
 the last value of a repeat could keep a futile record in place of a registered
 one, skip its finished console and rewrite the file with a fresh heartbeat.
 
-The same rule covers a stored value that bears on registration, except in a
-record whose `registered` flag is true: that flag alone makes it a registered
-worker, so `export` keeps the record. The hold decides
-`registered` or `futile` from the `registered` flag, the `steps` list,
-`job_process` and `spot_interruption`. When one of them is present and `export`
-cannot keep it, `export` drops the whole record of that instance and notes
-`state_rebuilt`. Examples are a `job_process` whose outcome and status disagree,
-a `spot_interruption` of a shape that `export` does not write, a `steps` list
-with an element that is not text, and a `registered` flag that is not true or
-false. `export` does not keep the record with the value replaced by its default.
-A worker that has ended is not read again, so the kept record would show no
-registration, and the next run would write it back under a fresh heartbeat as a
-futile launch that nobody observed.
+A record whose registration evidence is damaged stays in the file. The hold
+decides `registered` or `futile` from the `registered` flag, the `steps` list,
+`job_process` and `spot_interruption`. Damage is a key that is absent, or a value
+that `export` cannot keep: a `job_process` whose outcome and status disagree, a
+`spot_interruption` of a shape that `export` does not write, a `steps` list with
+an element that is not text, or a `registered` flag that is not true or false.
+The hold refuses such a file (§ Futile launch hold). `export` keeps the record
+with its valid values, its emitted markers and its counted flags, so no counter
+counts the launch, or what a flag already counts, again, and no marker that was
+emitted is emitted again. It reads a `registered` flag that is not true or false
+as true when Python counts the value as true, as before. A record file that an
+older version wrote lacks the keys that the version did not write yet, and the
+same rule covers it.
 
-A key that is absent is the same damage. The hold refuses a record file in
-which a record lacks one of those four keys. A record file that an older
-version wrote lacks the keys that the version did not write yet. When the
-record of a worker that has ended, and whose `registered` flag is not true, lacks
-one of them, `export` drops that record and notes `state_rebuilt`, for the reason
-above. The first run that loads such a file drops those records, and reads
-again, within its read budget, the consoles of those that the provider still
-lists. The record of a
-worker that has not ended may lack a key. While the provider lists the
-instance, the run reads its console again within its budget, and the console
-fills the key. Until then the hold counts no such worker.
+When the kept record shows no registration evidence, `export` also clears its
+exit marker, if it has one, and notes `state_rebuilt`. A worker that has ended is not read again,
+so with the marker the record would be a futile launch that nobody observed.
+Without it, the hold reads the record as no evidence. When registration evidence
+survives, the worker stays registered and the record keeps its exit marker.
 
-A dropped record has two outcomes. While the provider still lists the instance,
-the run reads its console again within the read budget, and the record shows what
-the console shows now. When the provider no longer lists the instance, the run
-writes no record for it, so it is no evidence. The cost is the cost of any
-dropped record: the cumulative counters count that worker again, and the run
-emits its markers again under their stable identities. A worker that still runs
-also loses what earlier reads of its console found, because the record shows
-only the console of the new read.
+While the provider lists a worker that had not ended, the run reads its console
+again within its read budget. That read can fill the keys and supply the exit
+marker again. The limit is a record whose damaged value was its only registration
+marker: it is no evidence, and three other futile workers can still hold, because
+lost evidence cannot be recovered.
 
-`export` keeps a record when it can keep the evidence in it. A Spot notice whose
-registration identifier it normalises, and a `steps` list from which it removes a
-name outside the vocabulary, keep the evidence that they carry. A bad `state`,
-`operation` or `exit_code` becomes null, and the record stays. The hold reads that
-value as no evidence for the record, so the repaired record cannot count as a
-futile launch.
+Some repairs are not damage. A Spot notice whose registration identifier `export`
+normalises, and a `steps` list from which it removes a name outside the
+vocabulary, keep the evidence that they carry. A bad `state`, `operation` or
+`exit_code` becomes null, and the record stays. The hold reads that value as no
+evidence for the record, so the repaired record cannot count as a futile launch.
 
 `export` keeps a record that is dated after the clock, with its registration and
 its emitted markers, and drops its exit marker: the date is wrong, and a futile
@@ -1837,7 +1828,7 @@ state is `fresh`. The states, in the order they are tested:
 | `missing` | no file at the path |
 | `unreadable` | the file cannot be opened or read, is not a regular file (a FIFO, a directory) or is a link, or the reader failed in a way it did not foresee |
 | `stale` | the modification time is more than 600 seconds old, or after the controller clock. The reader reads the clock after it has taken the file's status from the open descriptor, so a heartbeat that `export` refreshes while the pass reads is not after the clock; the age, the record dates and the window all use that one reading |
-| `malformed` | larger than 16 MiB, not UTF-8 JSON (a `NaN`, `Infinity` or `-Infinity` constant counts as not JSON), a JSON object that names a member twice at any level (a decoder keeps only the last value, and `export` never writes one; `export` refuses a constant and a repeat in the same way when it loads its own record, § Worker evidence), another record version, or one record with a bad field the hold reads (a `seen` after the controller clock is one), an instance key that `export` rejects, or a registration marker (`job_process`, `spot_interruption`) of a shape that `export` does not write. The hold drops the whole file. When `export` loads its own record, it drops a record that it cannot keep, and not the file (§ Worker evidence) |
+| `malformed` | larger than 16 MiB, not UTF-8 JSON (a `NaN`, `Infinity` or `-Infinity` constant counts as not JSON), a JSON object that names a member twice at any level (a decoder keeps only the last value, and `export` never writes one; `export` refuses a constant and a repeat in the same way when it loads its own record, § Worker evidence), another record version, or one record with a bad field the hold reads (a `seen` after the controller clock is one), an instance key that `export` rejects, or a registration marker (`job_process`, `spot_interruption`) of a shape that `export` does not write. The hold drops the whole file. When `export` loads its own record, it repairs or drops one bad record, and not the file (§ Worker evidence) |
 | `fresh` | the hold is evaluated |
 
 Only `fresh` evidence can hold. Every other state admits as if the hold did not
@@ -1883,11 +1874,11 @@ Known residual cases:
   scrolled out, and then ended through the exit path before any later marker
   reads as futile. Three such workers hold admission for at most one window.
 - A registered worker that still runs does not clear a hold.
-- A record that `export` dropped for a damaged registration value is rebuilt from
-  its console alone while the provider lists the instance. The first case above
-  applies to it: a registration line that has scrolled out of the console reads
-  as futile. A worker that still runs also loses what earlier reads of its
-  console found.
+- A damaged record whose only registration marker is lost is no evidence and
+  takes no place among the newest three. Three other futile workers can hold,
+  because lost evidence cannot be recovered. When its worker had not ended, the
+  run reads the console again, and the first case above applies to it: a
+  registration line that has scrolled out of the console reads as futile.
 - A ledger operation that names no instance counts every record that carries its
   tag. The controller launches one instance for each operation, so two such
   records need a tag that the controller did not write.

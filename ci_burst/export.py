@@ -478,17 +478,10 @@ def load_state(path):
     and the run reads again the consoles that it selects within
     ``MAX_CONSOLE_READS``.
 
-    One record is dropped, and the note is ``state_rebuilt``, when what it shows of
-    registration cannot be kept (``_registration_evidence_is_damaged``): a stored
-    value that bears on registration and that the loader cannot keep, or a
-    registration key that the record of an ended worker lacks.
-    The reader decides from those values and the run does not read an ended
-    worker again, so a record that lost one of them would be written back as a
-    futile launch under a fresh heartbeat. Without the record, the run reads the
-    console again while the provider lists the instance, and an instance that it
-    no longer lists leaves no evidence. The cost is that of any dropped record:
-    the cumulative totals count the worker again, and the run emits its markers
-    again under their stable identities.
+    A record whose registration evidence is damaged is kept with the values that
+    are valid, its emitted markers and its counted flags. When no registration
+    evidence survives, it loses its exit marker: the run does not read an ended worker
+    again, so with the marker it would read as a futile launch that nobody observed.
 
     A record dated after the clock is kept, with its registration and its emitted
     markers; the launch evidence reader refuses the file until the clock reaches
@@ -670,62 +663,38 @@ def _spot_interruption_value(value):
     return None
 
 
-def _lacks_registration_key(record):
-    """Return True when ``record`` lacks a key that shows whether its worker registered."""
-    return any(key not in record for key in ("registered", "steps", "job_process", "spot_interruption"))
+def _shows_registration(record):
+    """Return True when a record holds registration evidence. The launch evidence reader uses this rule."""
+    return (
+        record["registered"]
+        or "register" in record["steps"]
+        or not POST_REGISTRATION_STEPS.isdisjoint(record["steps"])
+        or record["job_process"] is not None
+        or record["spot_interruption"] is not None
+    )
 
 
 def _registration_evidence_is_damaged(record):
-    """Return True when what a record shows of registration cannot be kept.
+    """Return True when a stored record lost a value that could show registration.
 
-    The launch evidence reader decides ``registered`` or ``futile`` from
-    ``registered``, ``steps``, ``job_process`` and ``spot_interruption``, and a
-    worker whose record shows none of them never registered. A worker that ended
-    is not read again, so a loader that gave a default to a value that it cannot
-    keep, or to a key that the record lacks, would keep a record that shows no
-    registration, and the next run would write it back with a fresh heartbeat: a
-    futile launch that nobody observed. Such a record is dropped instead
-    (``load_state``), and the run reads the console again while the provider
-    still lists the instance.
-
-    Two things are damage. One is a value that is present and cannot be kept. The
-    other is a key that the record of a worker that ended lacks, as the record of
-    an older version does for a key that the version did not write yet. The record
-    of a worker that has not ended may lack a key. While the provider lists the
-    instance, the run reads its console again within its budget, and the console
-    fills the key. The loader drops the exit marker of that record as well
-    (``_sanitize_record``): the provider may list the worker as ended before that
-    read, and a marker kept beside a key that the record lost would count as a
-    futile launch that no read observed. Until a read supplies both, the reader
-    counts no such worker.
-
-    A value that the loader keeps with the evidence it carries is not damaged: a
-    Spot notice whose registration identifier it normalises, and a ``steps`` list
-    from which it drops a name it does not know. The reader decides the same
-    verdict for the two spellings. The fields that gate a verdict (``state``,
-    ``operation`` and ``exit_code``) are not here: the reader reads the value that
-    the loader drops from one of them as no evidence for that record, so the
-    repaired record cannot count as a futile launch.
-
-    A record with ``registered`` true is not damaged, whatever its other values
-    are: that flag alone makes it a registered worker, and a drop would lose it.
+    Damage is an absent key, as in the record of an older version, or a value that
+    the loader cannot keep. A Spot notice that it normalises and a step name that it
+    does not know are not damage: the reader decides the same verdict for both
+    spellings.
     """
-    if record.get("registered") is True:
-        return False
-    state = record.get("state")
-    if isinstance(state, str) and state in CONSOLE_FINAL_STATES and _lacks_registration_key(record):
-        return True
-    for field, stored in (
-        ("job_process", _job_process_value),
-        ("spot_interruption", _spot_interruption_value),
-    ):
-        value = record.get(field)
-        if value is not None and stored(value) is None:
-            return True
-    steps = record.get("steps", [])
-    if not isinstance(steps, list) or not all(isinstance(name, str) for name in steps):
-        return True
-    return not isinstance(record.get("registered", False), bool)
+    steps = record.get("steps")
+    return (
+        not isinstance(record.get("registered"), bool)
+        or not isinstance(steps, list)
+        or not all(isinstance(name, str) for name in steps)
+        or any(
+            key not in record or (record[key] is not None and stored(record[key]) is None)
+            for key, stored in (
+                ("job_process", _job_process_value),
+                ("spot_interruption", _spot_interruption_value),
+            )
+        )
+    )
 
 
 def _sanitize_record(record):
@@ -736,11 +705,8 @@ def _sanitize_record(record):
     ``emitted`` key would suppress or forge a publication. Only the fields this
     command writes survive, and each is validated against the same closed
     vocabulary as fresh console input. Returns ``(record, changed)``, or
-    ``None`` when the record is not usable at all. A record whose registration
-    evidence cannot be kept is not usable (``_registration_evidence_is_damaged``).
+    ``None`` when the record is not usable at all.
     """
-    if _registration_evidence_is_damaged(record):
-        return None
     changed = False
     steps = record.get("steps")
     steps = [name for name in steps if isinstance(name, str)] if isinstance(steps, list) else []
@@ -754,12 +720,6 @@ def _sanitize_record(record):
         changed = True
     exit_code = record.get("exit_code")
     if exit_code is not None and (type(exit_code) is not int or not 0 <= exit_code <= 255):
-        exit_code = None
-        changed = True
-    if exit_code is not None and _lacks_registration_key(record):
-        # Only the record of a worker that has not ended is kept without a key. Once the
-        # provider lists the worker as ended, this marker beside the lost key would count
-        # it as futile, so the record is no evidence until a read supplies both.
         exit_code = None
         changed = True
     job_process = _job_process_value(record.get("job_process"))
@@ -800,6 +760,10 @@ def _sanitize_record(record):
     for key in ("first_seen", "seen", "state", "zone", "instance_type", "operation"):
         if sanitized[key] != record.get(key):
             changed = True
+    if exit_code is not None and _registration_evidence_is_damaged(record) and not _shows_registration(sanitized):
+        # The lost value may have shown registration. Without an exit marker the record is not futile.
+        sanitized["exit_code"] = None
+        changed = True
     return sanitized, changed
 
 

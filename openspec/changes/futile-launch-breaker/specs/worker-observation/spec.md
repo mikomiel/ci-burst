@@ -103,33 +103,36 @@ that has one writer (requirement "One writer per set of export files").
 - **THEN** the command drops the file whole and reads the consoles of the three workers, so the worker that registered is recorded as registered
 - **AND** the controller's reader finds no hold in the record that the run writes
 
-#### Scenario: A record whose registration value cannot be kept is dropped
-- **WHEN** the record of an instance whose `registered` flag is not true holds a `job_process` or `spot_interruption` of a shape that the command does not write, a `steps` list with an element that is not text, or a `registered` flag that is not true or false
-- **THEN** the command drops that record only and notes `state_rebuilt`
-- **AND** it does not keep the record with the value replaced by its default, because a worker that has ended is not read again and the run would write the record back under a fresh modification time as a futile launch that nobody observed
+#### Scenario: A record whose registration evidence is damaged is kept
+- **WHEN** the record of an instance lacks `registered`, `steps`, `job_process` or `spot_interruption`, as a record that an older version wrote does, or holds a `job_process` or `spot_interruption` of a shape that the command does not write, a `steps` list with an element that is not text, or a `registered` flag that is not true or false
+- **THEN** the command keeps the record with its valid values, its emitted markers and its counted flags, whether or not the provider still lists the instance
+- **AND** it reads a `registered` flag that is not true or false as before this change: a value that Python counts as true is true
+- **AND** no counter counts the launch, or what a counted flag already counts, again, and the run does not emit again a marker that it emitted before
 
-#### Scenario: A record that shows registration is kept
-- **WHEN** the record of an instance has `registered` true and holds another registration value that the command cannot keep, or lacks another registration key
-- **THEN** the command keeps the record as registered, with its counters and its emitted markers
+#### Scenario: A damaged record that shows no registration loses its exit marker
+- **WHEN** a damaged record holds an exit marker and shows no registration evidence after the command kept its valid values
+- **THEN** the command clears its exit marker and notes `state_rebuilt`
+- **AND** the brake's reader finds no evidence in that record, because a worker that has ended is not read again and the record with its exit marker would be a futile launch that nobody observed
 
-#### Scenario: A dropped record is read again while the provider lists the instance
-- **WHEN** the record of an ended worker is dropped because its registration evidence cannot be kept, the provider still lists the instance, and the console shows that the worker registered
-- **THEN** the run reads that console again within its per-run read budget and records the worker as registered
-- **AND** the brake's reader finds no hold, although the record holds two other futile workers
+#### Scenario: A damaged record that still shows registration stays registered
+- **WHEN** a damaged record still shows registration evidence: a `registered` flag, the registration step, a step that the shipped first-boot script prints only after registration, a one-job process outcome or a Spot interruption notice
+- **THEN** the command keeps its exit marker, and the brake's reader classifies the ended worker as registered
+- **AND** three older futile workers do not hold
 
-#### Scenario: A dropped record counts when its console shows no registration
-- **WHEN** the record of an ended worker is dropped because its registration evidence cannot be kept, and the console that the run reads shows the exit marker and no registration evidence
-- **THEN** the run records the worker as futile, on what the console shows now
+#### Scenario: A damaged record of a worker that had not ended is read again
+- **WHEN** a damaged record shows a worker that has not ended, and the provider lists the instance
+- **THEN** the run reads its console again within its per-run read budget, and the console can fill the damaged keys and supply the exit marker
+- **AND** the run does not emit again an exit marker that it emitted before
+- **AND** a worker whose console shows the exit marker, and that shows no registration evidence, counts as futile when it has ended, on what the console shows now
 
-#### Scenario: A dropped record of an unlisted instance is no evidence
-- **WHEN** the record of an ended worker is dropped because its registration evidence cannot be kept, and the provider no longer lists the instance
-- **THEN** the run writes no record for it
-- **AND** the brake's reader has no evidence about that worker
-
-#### Scenario: A dropped record that the run does not read is no evidence
-- **WHEN** more dropped records of listed instances remain than the per-run read budget allows
+#### Scenario: A damaged record that the run does not read is no evidence
+- **WHEN** more damaged records of workers that had not ended, and that the provider now lists as terminated, remain than the per-run read budget allows
 - **THEN** the run reads at most `MAX_CONSOLE_READS` consoles and notes `console_read_deferred`
-- **AND** a record that waits for a later run is absent from the file that this run writes
+- **AND** it keeps the other records, and they are no evidence
+
+#### Scenario: Lost evidence is not recovered
+- **WHEN** the damaged value of an ended worker was its only registration marker, and three other workers are futile
+- **THEN** the record is no evidence, and the three other workers can hold
 
 #### Scenario: A record dated after the clock is kept
 - **WHEN** the command loads a record whose `seen` is after the clock
@@ -137,24 +140,9 @@ that has one writer (requirement "One writer per set of export files").
 - **AND** the brake reads the file as `malformed`, so the gate is open, until the clock reaches that date or a console read dates the record again
 - **AND** it drops the record's exit marker, so a worker that registers before that date is not outranked by a futile record with a wrong date
 
-#### Scenario: A dropped record costs only its own history
-- **WHEN** the command drops a record because its registration evidence cannot be kept
-- **THEN** the cumulative counters count that worker again, and the run emits its markers again under their stable identities
-- **AND** the command keeps every other record
-
-#### Scenario: A value that the command keeps with its evidence does not drop the record
+#### Scenario: A value that the command keeps with its evidence is no damage
 - **WHEN** a record holds a Spot notice whose registration identifier the command normalises, or a `steps` list with a name outside the vocabulary
-- **THEN** the command keeps the record with the evidence that it carries
-
-#### Scenario: A record of an ended worker that lacks a registration key is dropped
-- **WHEN** the record of a worker that has ended lacks `job_process`, `spot_interruption`, `steps` or `registered`, as a record that an older version wrote does
-- **THEN** the command drops that record only and notes `state_rebuilt`
-- **AND** it does not keep the record with a default for the key, because a worker that has ended is not read again and the run would write the record back under a fresh modification time as a futile launch that nobody observed
-
-#### Scenario: A record of a worker that has not ended may lack a registration key
-- **WHEN** the record of a worker that has not ended lacks one of those keys
-- **THEN** the command keeps the record, and the brake's reader does not count it, because the worker has not ended
-- **AND** while the provider lists the instance, the run reads its console again within its per-run read budget, and the console fills the key
+- **THEN** the command keeps the record with the evidence that it carries and with its exit marker
 
 #### Scenario: A bad provider state, operation or exit code leaves the record in place
 - **WHEN** a record holds a `state`, `operation` or `exit_code` that the command cannot keep

@@ -61,9 +61,8 @@ instance identifiers and 32-character hexadecimal operation identifiers.
   cumulative counters start again, as when the record is deleted. Add no other
   behaviour here. A loader that kept the last value of a repeat would keep a
   record that the reader calls `malformed`, skip its finished console and rewrite
-  the file with a fresh heartbeat. The same reasoning applies to a repaired
-  registration value and to a default for an absent registration key (see
-  1.10).
+  the file with a fresh heartbeat. The same reasoning applies to the exit marker of a
+  record whose registration evidence is damaged (see 1.10).
 - [x] 1.9 Count a worker only when the ledger holds its operation for this
   deployment. The reader takes the operations as a required argument: a mapping
   from each operation identifier that the ledger holds for this deployment to the
@@ -73,23 +72,20 @@ instance identifiers and 32-character hexadecimal operation identifiers.
   call of its own. `export` persists any well-shaped operation tag, and
   reconciliation ignores a terminated instance that no ledger operation names, so
   the tag alone does not show a launch that the ledger holds.
-- [x] 1.10 In `load_state`, drop the record of an instance when a stored value
-  that bears on registration is present and cannot be kept: a `job_process` or
-  `spot_interruption` that `export` does not write, a `steps` list with an element
-  that is not text, or a `registered` flag that is not true or false. Also drop
-  the record of a worker that has ended when it lacks `registered`, `steps`,
-  `job_process` or `spot_interruption`, as an older version wrote it. Use the
-  value rules for `job_process` and `spot_interruption` that the reader imports.
-  Keep the record of a worker that has not ended and lacks a key: the reader
-  counts no such worker, and the run reads its console again while the provider
-  lists the instance. Keep a Spot notice that the loader normalises and a
-  `steps` list from which it removes an unknown name. Keep the `state`,
-  `operation` and `exit_code` repair, which replaces a bad value by null. A worker
-  that has ended is not read again, so a record kept with a default
-  would be written back under a fresh heartbeat as a futile launch that nobody
-  observed. The dropped record is read again while the provider lists the
-  instance, within `MAX_CONSOLE_READS`, and leaves no evidence when the provider
-  does not.
+- [x] 1.10 In `load_state`, keep a record that lacks `registered`, `steps`,
+  `job_process` or `spot_interruption`, or that holds a value of one of them that
+  `export` cannot keep: a `job_process` or `spot_interruption` that it does not
+  write, a `steps` list with an element that is not text, or a `registered` flag
+  that is not true or false. Keep its valid values, its emitted markers and its
+  counted flags, as before this change. Clear its exit marker, if it has one, and
+  note `state_rebuilt` when the kept record shows no registration evidence, because a
+  worker that has ended is not read again and the record would be a futile launch
+  that nobody observed. Use one rule for registration evidence in the loader and
+  in the reader (`_shows_registration`), and the value rules for `job_process` and
+  `spot_interruption` that the reader imports. A Spot notice that the loader
+  normalises and a `steps` list from which it removes an unknown name are no
+  damage. Keep the `state`, `operation` and `exit_code` repair, which replaces a
+  bad value by null.
 - [x] 1.11 In the controller, build the mapping of 1.9 from the operation rows of
   the ledger, and leave out a row whose frozen request names another deployment,
   a row of another Region and, in `apply`, a row of another account than the one
@@ -105,8 +101,7 @@ instance identifiers and 32-character hexadecimal operation identifiers.
   and its emitted markers, as before this change: a drop would lose a registration
   that the console no longer shows. The reader calls the file `malformed`, so the
   gate is open, until the clock reaches that date or a console read dates the
-  record again. Drop its exit marker, so it is no futile launch at that date. Keep
-  a record whose `registered` flag is true whatever its other registration values.
+  record again. Drop its exit marker, so it is no futile launch at that date.
 - [x] 1.13 In `_recorded_operations`, the reader of the rows for the launch
   evidence, treat a frozen request nested past the decoder's limit
   (`RecursionError`) as unbound, so its row stays in the mapping. It is the only
@@ -220,17 +215,23 @@ instance identifiers and 32-character hexadecimal operation identifiers.
   (registered first, futile last) and two other futile records, writes a record
   that the reader does not hold on. Add a test that the constant from 1.2 is a
   subset of `STEP_NAMES` and excludes the registration step. Further tests show
-  that the loader drops a record, and only that record, for each registration
-  value that it cannot keep and for each registration key that the record of an
-  ended worker lacks (see 1.10), and notes `state_rebuilt`; that the reader calls
-  the same file `malformed`; that the loader keeps a record whose Spot notice it
-  normalises, whose `steps` list holds an unknown name, whose `state`,
-  `operation` or `exit_code` it replaces by null, or whose worker has not ended
-  and lacks a key, and that the run fills that key from the console while the
-  provider lists the instance; that no
-  field that the reader requires can be missing from a record that the loader
-  keeps as futile; and that a run reads at most `MAX_CONSOLE_READS` dropped
-  records and notes `console_read_deferred` for the rest.
+  that the loader keeps a record with each damaged registration value and without
+  each registration key (see 1.10), with its bookkeeping, and that no such record
+  is futile after an export run, whether or not the provider lists the instance;
+  that each kind of registration evidence that survives a damage keeps the worker
+  registered, with no new count and no event; that an ended worker whose record
+  shows only a job outcome and lacks `spot_interruption` does not let three older
+  futile workers hold, with its counts and events unchanged; that an exit marker
+  in the emitted history is not published again when a live record learns it
+  again; that the reader calls each damaged file `malformed`; that a Spot notice
+  that the loader normalises, an unknown step name and a `state`, `operation` or
+  `exit_code` that it replaces by null are no damage; that the run fills an absent
+  key from the console of a worker that has not ended; that no field that the
+  reader requires can be missing from a record that the loader keeps as futile;
+  that three other futile workers hold when the damaged value was the only
+  registration marker; and that a run reads at most `MAX_CONSOLE_READS` consoles of
+  damaged records that the provider now lists as terminated, notes
+  `console_read_deferred` and keeps the others as no evidence.
 - [x] 3.4 Exporter tests show that a successful run with nothing new still
   rewrites the record and advances its modification time, that a refused run
   leaves it unrewritten, that a run that cannot write its textfile keeps the
@@ -266,13 +267,13 @@ instance identifiers and 32-character hexadecimal operation identifiers.
   that `plan` and `apply` agree, and that the ledger must name the instance that
   the record is filed under.
 - [x] 3.8 Exporter-to-controller tests. Write the record of three ended workers
-  (one registered, two futile) with a `job_process` that `export` cannot write on
-  the registered one. Show that the reader calls the file `malformed`, that an
-  export run reads the console of that worker again and records it as registered,
-  and that the next `apply` is not held. Show that a worker whose instance the
-  provider no longer lists leaves no evidence, that a dropped record whose console
-  shows no registration counts, and, as the control, that three futile workers
-  that nothing damaged still hold after an export run.
+  (one registered, two futile) with a damaged `job_process`, or without one
+  registration key, on the registered one. Show that the reader calls the file
+  `malformed`, that an export run keeps the record without a console read, whether
+  or not the provider lists the instance, and that the next `apply` is not held.
+  Show that a damaged record of a worker that had not ended takes what its console
+  shows, registered or futile, and, as the control, that three futile workers that
+  nothing damaged still hold after an export run.
 - [x] 3.9 Rename tests in `tests/test_controller.py`. Keep the old rows and the
   old record through a change of the deployment name. `plan` and `apply` do not
   hold under the new name, `apply` launches, and the old rows stay in the ledger.
@@ -287,9 +288,7 @@ instance identifiers and 32-character hexadecimal operation identifiers.
   record is registered and dated after the clock, and whose final console holds
   only the exit marker, stays registered, with no new count and no repeated event;
   finished records dated after the clock keep the file `malformed` until the clock
-  reaches that date, and do not hold then. A registered record with a damaged or
-  missing registration value stays registered, with no new count and no repeated
-  event. In `tests/test_controller.py`, that worker and two futile
+  reaches that date, and do not hold then. In `tests/test_controller.py`, that worker and two futile
   workers do not hold the next `apply`.
 - [x] 3.11 Decoder tests in `tests/test_controller.py`. A value that is not text
   and bytes that are not UTF-8 are unbound. An old terminal row whose request is
@@ -355,9 +354,10 @@ instance identifiers and 32-character hexadecimal operation identifiers.
 - [x] 4.3 In `docs/deployment.md` and `docs/container.md`, replace the wording
   that the observation unit is "independent of admission": it is optional and
   launches nothing, but where it runs, `apply` reads its record as a brake.
-- [x] 4.4 In `docs/operations.md`, state in "Worker evidence" that `export` drops
-  the record of an instance when a stored registration value cannot be kept, why,
-  what the run does next, what it costs and which values it keeps. State in the
+- [x] 4.4 In `docs/operations.md`, state in "Worker evidence" that `export` keeps
+  a record whose registration evidence is damaged, when and why it clears the exit
+  marker, what the run does next, which repairs are no damage, and the limit that
+  lost evidence cannot be recovered. State in the
   hold section that a worker counts only when the ledger holds its operation for
   this deployment, how the pass reads the rows (see 2.6), and that a row that
   names another deployment is left out, and add the two residual cases that follow

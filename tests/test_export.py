@@ -49,6 +49,9 @@ from support import (
 
 NOW = 1_800_000_000.0
 
+#: Stands for a key that a stored record lacks.
+ABSENT = "(absent)"
+
 CLEAN_BOOT = """\
 [    9.7] cloud-init[400]: STEP mount-options
 [   10.7] cloud-init[400]: STEP register
@@ -2021,7 +2024,7 @@ class LaunchEvidenceContractTests(ExportCase):
         self.assertEqual(evidence.as_dict(), {"state": "fresh", "considered": 5, "futile": 0})
 
     def test_the_reader_accepts_exactly_what_the_loader_keeps(self):
-        # The exporter's own loader drops a record that it did not write. The
+        # The exporter's own loader repairs or drops a record that it did not write. The
         # reader must refuse the same keys and the same marker values, so both
         # sides are asked about one file.
         runner = "0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b"
@@ -2267,8 +2270,8 @@ class LaunchEvidenceContractTests(ExportCase):
 
     # -- a stored value that bears on registration -------------------------------------
     #: Each value is a damaged form of registration evidence: the field is present
-    #: and the loader cannot keep it. The first worker of each record would read as
-    #: registered if the field were intact, and as futile once the loader replaced it.
+    #: and the loader cannot keep it. The first worker of each record may have read as
+    #: registered while the field was intact, and as futile once the loader replaced it.
     DAMAGED_EVIDENCE = (
         ("job_process", ["completed", 1]),
         ("job_process", ["completed", "0"]),
@@ -2283,12 +2286,43 @@ class LaunchEvidenceContractTests(ExportCase):
         ("spot_interruption", "terminate"),
         ("steps", None),
         ("steps", "register"),
+        ("steps", [5]),
         ("steps", ["register", 5]),
         ("steps", ["register", None]),
         ("registered", None),
         ("registered", 1),
         ("registered", "true"),
     )
+
+    #: The fields that show whether a worker registered. The reader requires each of them.
+    REGISTRATION_FIELDS = ("registered", "steps", "job_process", "spot_interruption")
+
+    #: Every damage: a value that the loader cannot keep, and a key that the record lacks.
+    DAMAGES = (*DAMAGED_EVIDENCE, *((field, ABSENT) for field in REGISTRATION_FIELDS))
+
+    #: What the loader makes of a damaged value when that is not the default. Each one
+    #: still shows registration.
+    REPAIRED = (
+        ("steps", ["register", 5], ["register"]),
+        ("steps", ["register", None], ["register"]),
+        ("registered", 1, True),
+        ("registered", "true", True),
+    )
+    DEFAULTS = {"registered": False, "steps": [], "job_process": None, "spot_interruption": None}
+
+    def damaged(self, record, field, value):
+        """Return ``record`` with one damage, what the loader makes of the field, and the verdict then."""
+        if value is ABSENT:
+            del record[field]
+        else:
+            record[field] = value
+        for damaged_field, damaged_value, repaired in self.REPAIRED:
+            if (field, value) == (damaged_field, damaged_value):
+                return record, repaired, REGISTERED
+        return record, self.DEFAULTS[field], None
+
+    def totals(self):
+        return json.loads(self.state_file.read_text())["totals"]
 
     def write_workers(self, records, *, ids=None, mtime=NOW):
         """Write a record of ended workers, filed under ``ids`` (``WORKER_IDS``) by position."""
@@ -2304,52 +2338,169 @@ class LaunchEvidenceContractTests(ExportCase):
             },
         )
 
-    def test_a_record_whose_registration_evidence_cannot_be_kept_is_dropped(self):
-        # The reader refuses such a file whole, so the gate is open. The loader must
-        # not answer with a repaired record: an ended worker is never read again, so
-        # the run would write the record back under a fresh heartbeat as a futile
-        # launch that nobody observed. It drops the record instead.
-        others = [futile_record(NOW - 120, index=2), futile_record(NOW - 180, index=3)]
-        for field, value in self.DAMAGED_EVIDENCE:
-            with self.subTest(field=field, value=value):
-                self.write_workers([futile_record(NOW - 60, index=1, **{field: value}), *others])
-                evidence = read_launch_evidence(self.state_file, NOW, ledger_holding(self.state_file))
-                self.assertEqual(evidence.state, "malformed")
+    def test_a_damaged_record_is_kept_and_is_never_futile(self):
+        # The reader refuses such a file whole, so the gate is open. An ended worker is
+        # never read again, so a record kept with its exit marker would be written back
+        # under a fresh heartbeat as a futile launch that nobody observed. The loader
+        # keeps every other value, the bookkeeping included, and it keeps the exit marker
+        # when the repaired value still shows registration.
+        first = self.WORKER_IDS[0]
+        for field, value in self.DAMAGES:
+            for listed in (True, False):
+                with self.subTest(field=field, value=value, listed=listed):
+                    stored = futile_record(
+                        NOW - 60, index=1, emitted=["step:mount-options", "error:register_failed", "exit:1"]
+                    )
+                    record, repaired, verdict = self.damaged(dict(stored), field, value)
+                    self.write_workers(
+                        [record, futile_record(NOW - 120, index=2), futile_record(NOW - 180, index=3)]
+                    )
+                    totals = self.totals()
+                    evidence = read_launch_evidence(self.state_file, NOW, ledger_holding(self.state_file))
+                    self.assertEqual(evidence.state, "malformed")
 
-                state, note = load_state(self.state_file)
+                    state, note = load_state(self.state_file)
 
-                self.assertEqual(note, "state_rebuilt")
-                self.assertEqual(sorted(state["instances"]), sorted(self.WORKER_IDS[1:]))
-
-    def test_a_record_that_shows_registration_is_kept_whatever_its_other_registration_values_are(self):
-        # A drop would lose a registration that the console no longer shows: three futile workers would then hold.
-        futile = [futile_record(NOW - age, index=index) for age, index in ((120, 2), (180, 3))]
-        damaged = [(field, value) for field, value in self.DAMAGED_EVIDENCE if field != "registered"]
-        absent = [(field, None) for field in ("steps", "job_process", "spot_interruption")]
-        for state in ("terminated", "running"):
-            for field, value in (*damaged, *absent):
-                with self.subTest(state=state, field=field, value=value):
-                    first = registered_record(NOW - 60, index=1, state=state, emitted=["exit:0"])
-                    if value is None:
-                        del first[field]
-                    else:
-                        first[field] = value
-                    self.write_workers([first, *futile])
-                    totals = json.loads(self.state_file.read_text())["totals"]
-                    console = "cloud-init: bootstrap exiting rc=0\n"
-                    exporter = self.build([self.owned(self.WORKER_IDS[0], 1)], {self.WORKER_IDS[0]: console})
-
-                    self.run_export(exporter, now=NOW)
-
-                    self.assertTrue(self.records()[self.WORKER_IDS[0]]["registered"])
-                    published = self.events_read() if self.events.exists() else []
-                    self.assertNotIn(f"{self.WORKER_IDS[0]}:exit:0", [event["id"] for event in published])
-                    self.assertEqual(json.loads(self.state_file.read_text())["totals"], totals)
+                    # The removal of an element that is not text is not noted by itself.
+                    self.assertEqual(note, None if repaired == ["register"] else "state_rebuilt")
+                    self.assertEqual(sorted(state["instances"]), sorted(self.WORKER_IDS))
+                    self.assertEqual(
+                        state["instances"][first],
+                        {**stored, field: repaired, "exit_code": 1 if verdict else None},
+                    )
+                    owned = [self.owned(first, 1)] if listed else []
+                    result = self.run_export(self.build(owned, {first: FAILED_PING}))
+                    self.assertEqual((result["console_reads"], result["events_emitted"]), (0, 0))
+                    self.assertEqual(self.totals(), totals)
+                    self.assertEqual(classify(self.records()[first]), verdict)
                     os.utime(self.state_file, (NOW, NOW))
                     evidence = read_launch_evidence(self.state_file, NOW, ledger_holding(self.state_file))
-                    self.assertEqual((evidence.state, evidence.holds), ("fresh", False))
+                    considered = 3 if verdict else 2
+                    self.assertEqual(
+                        evidence.as_dict(), {"state": "fresh", "considered": considered, "futile": 2}
+                    )
+                    self.assertFalse(evidence.holds)
 
-    def test_a_value_that_the_loader_keeps_with_its_evidence_does_not_drop_the_record(self):
+    def test_registration_evidence_that_survives_a_damage_keeps_the_worker_registered(self):
+        # A lost registration would let three futile workers hold. The console of each
+        # worker holds only an exit marker, so the stored record alone shows it. That
+        # marker has another status, so a run that cleared the stored one would publish
+        # it. Both counted flags are set, so a run that lost one would count the worker.
+        # Every record has one date, so the reader considers all of them.
+        evidence_of = (
+            ("registered", True, []),
+            ("steps", ["mount-options", "register"], ["step:register"]),
+            ("steps", ["mount-options", "job"], ["step:job"]),
+            ("steps", ["mount-options", "claim-timeout"], ["step:claim-timeout"]),
+            ("job_process", ["failed", 42], ["job-process:failed:42"]),
+            (
+                "spot_interruption",
+                ["terminate", "ip-10-0-0-1", None],
+                ["spot-interruption:terminate:ip-10-0-0-1:unknown"],
+            ),
+        )
+        for field, value in self.DAMAGES:
+            with self.subTest(field=field, value=value):
+                workers = {}
+                for shown, shown_value, markers in evidence_of:
+                    for state in ("terminated", "running"):
+                        # The damage of a field loses the evidence in that field.
+                        if shown == field:
+                            continue
+                        index = len(workers) + 1
+                        record = futile_record(
+                            NOW,
+                            index=index,
+                            state=state,
+                            exit_code=0,
+                            errors=[],
+                            emitted=["step:mount-options", "step:register", "exit:0", *markers],
+                            counted_registered=True,
+                            **{shown: shown_value},
+                        )
+                        workers[f"i-0123456789abcf{index:03x}"] = self.damaged(record, field, value)[0]
+                futile = [futile_record(NOW, index=index) for index in (91, 92, 93)]
+                self.write_workers([*workers.values(), *futile], ids=[*workers, *self.WORKER_IDS])
+                totals = self.totals()
+                owned = [self.owned(worker, index) for index, worker in enumerate(workers, start=1)]
+                exporter = self.build(owned, dict.fromkeys(workers, "cloud-init: bootstrap exiting rc=1\n"))
+
+                result = self.run_export(exporter)
+
+                self.assertEqual(result["console_reads"], len(workers) // 2)
+                kept = self.records()
+                self.assertEqual({classify(kept[worker]) for worker in workers}, {REGISTERED})
+                self.assertEqual({kept[worker]["exit_code"] for worker in workers}, {0})
+                self.assertEqual(result["events_emitted"], 0)
+                self.assertEqual(self.totals(), totals)
+                os.utime(self.state_file, (NOW, NOW))
+                evidence = read_launch_evidence(self.state_file, NOW, ledger_holding(self.state_file))
+                self.assertEqual(
+                    evidence.as_dict(), {"state": "fresh", "considered": len(workers) + 3, "futile": 3}
+                )
+                self.assertFalse(evidence.holds)
+
+    def test_an_ended_worker_with_only_a_job_outcome_keeps_its_record_and_its_history(self):
+        # The console of the worker kept the job outcome and not the register step, and
+        # an older version wrote the record without ``spot_interruption``. A loader that
+        # dropped the record would let the three older workers hold when the provider no
+        # longer lists the instance, and would count and emit it again when it does.
+        ids = ("i-0123456789abcdea3", *self.WORKER_IDS)
+        record = futile_record(
+            NOW - 60,
+            index=4,
+            exit_code=0,
+            errors=[],
+            job_process=["completed", 0],
+            emitted=["step:mount-options", "exit:0", "job-process:completed:0"],
+        )
+        del record["spot_interruption"]
+        older = [futile_record(NOW - 60 - 60 * index, index=index) for index in (1, 2, 3)]
+        console = "cloud-init: STEP mount-options\n" + ONE_JOB_COMPLETED + "cloud-init: bootstrap exiting rc=0\n"
+        for listed in (True, False):
+            with self.subTest(listed=listed):
+                self.write_workers([record, *older], ids=ids)
+                totals = self.totals()
+                owned = [self.owned(ids[0], 4)] if listed else []
+
+                result = self.run_export(self.build(owned, {ids[0]: console}))
+
+                os.utime(self.state_file, (NOW, NOW))
+                evidence = read_launch_evidence(self.state_file, NOW, ledger_holding(self.state_file))
+                self.assertEqual(evidence.as_dict(), {"state": "fresh", "considered": 3, "futile": 2})
+                self.assertFalse(evidence.holds)
+                self.assertEqual(self.totals(), totals)
+                self.assertEqual(result["events_emitted"], 0)
+
+    def test_an_exit_marker_that_a_live_record_learns_again_is_not_published_again(self):
+        # The loader clears the exit marker when no registration evidence survives, and
+        # the console of the live worker still shows it. Its identity is in the emitted
+        # history, so no event repeats.
+        first = self.WORKER_IDS[0]
+        emitted = ["step:mount-options", "step:register", "error:register_failed", "exit:1"]
+        for field, value in self.DAMAGES:
+            with self.subTest(field=field, value=value):
+                record = futile_record(
+                    NOW - 60, index=1, state="running", emitted=emitted, counted_registered=True
+                )
+                record, _, verdict = self.damaged(record, field, value)
+                self.write_workers([record])
+                totals = self.totals()
+                loaded = load_state(self.state_file)[0]["instances"][first]
+                self.assertEqual(loaded["exit_code"], 1 if verdict else None)
+
+                result = self.run_export(
+                    self.build(
+                        [self.owned(first, 1, state="running")], {first: "cloud-init: bootstrap exiting rc=1\n"}
+                    )
+                )
+
+                self.assertEqual((result["console_reads"], result["events_emitted"]), (1, 0))
+                self.assertEqual(self.records()[first]["exit_code"], 1)
+                self.assertEqual(self.records()[first]["emitted"], emitted)
+                self.assertEqual(self.totals(), totals)
+
+    def test_a_value_that_the_loader_keeps_with_its_evidence_is_no_damage(self):
         # The loader still repairs a value that it can keep without losing what the
         # reader decides from. A Spot notice is normalised, and a step that is not in
         # the vocabulary is dropped, as before. A field that gates a verdict is
@@ -2372,30 +2523,9 @@ class LaunchEvidenceContractTests(ExportCase):
                 state, note = load_state(self.state_file)
 
                 self.assertEqual(note, "state_rebuilt")
-                self.assertEqual(classify(state["instances"][self.WORKER_IDS[0]]), verdict)
-
-    #: The fields that show whether a worker registered. The reader requires each of them.
-    REGISTRATION_FIELDS = ("registered", "steps", "job_process", "spot_interruption")
-
-    def test_a_record_of_an_ended_worker_that_lacks_a_registration_field_is_dropped(self):
-        # A record that an older version wrote lacks a field that the version did not
-        # write yet. The reader refuses such a file whole, so the gate is open. The
-        # loader must not answer with a default for that field. An ended worker is
-        # never read again, so the run would write the record back under a fresh
-        # heartbeat as a futile launch that nobody observed. It drops the record.
-        others = [futile_record(NOW - 120, index=2), futile_record(NOW - 180, index=3)]
-        for field in self.REGISTRATION_FIELDS:
-            with self.subTest(field=field):
-                first = futile_record(NOW - 60, index=1)
-                del first[field]
-                self.write_workers([first, *others])
-                evidence = read_launch_evidence(self.state_file, NOW, ledger_holding(self.state_file))
-                self.assertEqual(evidence.state, "malformed")
-
-                state, note = load_state(self.state_file)
-
-                self.assertEqual(note, "state_rebuilt")
-                self.assertEqual(sorted(state["instances"]), sorted(self.WORKER_IDS[1:]))
+                record = state["instances"][self.WORKER_IDS[0]]
+                self.assertEqual(classify(record), verdict)
+                self.assertEqual(record["exit_code"], None if field == "exit_code" else 1)
 
     def test_a_record_of_a_worker_that_has_not_ended_may_lack_a_registration_field(self):
         # The loader keeps the record. While the provider lists the worker, the run
@@ -2430,19 +2560,17 @@ class LaunchEvidenceContractTests(ExportCase):
                 self.assertEqual(result["console_reads"], 1)
                 self.assertEqual(self.records()[first][field], shown[field])
 
-    def test_a_record_that_lacks_a_registration_field_is_not_futile_on_an_inherited_exit_marker(self):
-        # The loader keeps the record of a worker that has not ended, and the field
-        # that it lacks may have shown that the worker registered. The exit marker is
-        # the other half of a futile verdict. The provider now lists the worker as
-        # ended and its console reads empty, so a kept marker would pair with the
-        # missing field into a futile launch that no read observed. The loader drops
-        # the marker, so the record carries no evidence until a read supplies both.
+    def test_a_damaged_record_is_not_futile_on_an_inherited_exit_marker(self):
+        # The worker had not ended, and the damaged value may have shown that it
+        # registered. The provider now lists it as ended and its console reads empty,
+        # so a kept exit marker would pair with the damage into a futile launch that
+        # no read observed.
         first = self.WORKER_IDS[0]
         now = time.time()
-        for field in self.REGISTRATION_FIELDS:
-            with self.subTest(field=field):
+        for field, value in self.DAMAGES:
+            with self.subTest(field=field, value=value):
                 record = futile_record(now - 60, index=1, state="shutting-down", exit_code=1)
-                del record[field]
+                record, _, verdict = self.damaged(record, field, value)
                 self.write_workers([record], mtime=now)
 
                 result = self.run_export(self.build([self.owned(first, 1)], {first: ""}), now=now)
@@ -2450,13 +2578,15 @@ class LaunchEvidenceContractTests(ExportCase):
                 self.assertEqual(result["console_reads"], 1)
                 self.assertEqual(self.records()[first]["state"], "terminated")
                 evidence = read_launch_evidence(self.state_file, time.time(), ledger_holding(self.state_file))
-                self.assertEqual(evidence.as_dict(), {"state": "fresh", "considered": 0, "futile": 0})
+                considered = 1 if verdict else 0
+                self.assertEqual(evidence.as_dict(), {"state": "fresh", "considered": considered, "futile": 0})
 
     def test_a_record_that_lacks_a_field_the_reader_requires_is_never_loaded_as_futile(self):
         # The fields come from the reader, so a field that it starts to require is
         # covered here. The reader refuses a record that lacks one of them, and no
         # default that the loader gives may turn the refused record into a futile
-        # launch: the loader drops the record, or the reader finds no evidence in it.
+        # launch. Only a record without a usable ``seen`` is dropped. In every other
+        # one the reader finds no evidence.
         for field in RECORD_FIELDS:
             with self.subTest(field=field):
                 record = futile_record(NOW - 60, index=1)
@@ -2468,28 +2598,51 @@ class LaunchEvidenceContractTests(ExportCase):
                 state, _ = load_state(self.state_file)
 
                 kept = state["instances"].get(self.WORKER_IDS[0])
-                self.assertNotEqual(None if kept is None else classify(kept), FUTILE)
+                self.assertEqual(kept is None, field == "seen")
+                self.assertIsNone(None if kept is None else classify(kept))
 
-    def test_a_dropped_record_that_the_run_does_not_read_is_no_evidence(self):
-        # The run reads at most ``MAX_CONSOLE_READS`` consoles. A dropped record
-        # whose console waits for a later run is absent from the file that this run
-        # writes, so it is no evidence, and nothing that the run kept is damaged.
+    def test_lost_evidence_is_not_recovered(self):
+        # The limit: the damaged value was the only registration marker, so the record is
+        # no evidence and takes no place among the newest three.
+        ids = [f"i-0123456789abcf{index:03x}" for index in range(4)]
+        for listed in (True, False):
+            with self.subTest(listed=listed):
+                lost = futile_record(NOW - 60, index=1, job_process=["completed", 1])
+                older = [futile_record(NOW - 120 - index, index=index + 2) for index in range(3)]
+                self.write_workers([lost, *older], ids=ids)
+                self.run_export(self.build([self.owned(ids[0], 1)] if listed else [], {ids[0]: FAILED_PING}))
+                self.assertIsNone(classify(self.records()[ids[0]]))
+                os.utime(self.state_file, (NOW, NOW))
+                evidence = read_launch_evidence(self.state_file, NOW, ledger_holding(self.state_file))
+                self.assertEqual(evidence.as_dict(), {"state": "fresh", "considered": 3, "futile": 3})
+                self.assertTrue(evidence.holds)
+
+    def test_a_damaged_record_that_the_run_does_not_read_is_kept_and_is_no_evidence(self):
+        # The run never reads an ended worker again, and it reads at most
+        # ``MAX_CONSOLE_READS`` consoles of the workers that the record holds as not
+        # ended. Every other record stays, and it is no evidence.
         count = MAX_CONSOLE_READS + 4
         ids = [f"i-0123456789abcf{index:03x}" for index in range(count)]
-        self.write_workers(
-            [futile_record(NOW - 60, index=index + 1, job_process=["completed", 1]) for index in range(count)],
-            ids=ids,
-        )
-        owned = [self.owned(instance_id, index + 1) for index, instance_id in enumerate(ids)]
+        for state, reads in (("terminated", 0), ("shutting-down", MAX_CONSOLE_READS)):
+            with self.subTest(state=state):
+                self.write_workers(
+                    [
+                        futile_record(NOW - 60, index=index + 1, state=state, job_process=["completed", 1])
+                        for index in range(count)
+                    ],
+                    ids=ids,
+                )
+                launches = self.totals()["launches"]
+                owned = [self.owned(instance_id, index + 1) for index, instance_id in enumerate(ids)]
 
-        result = self.run_export(self.build(owned, {instance_id: CLEAN_BOOT for instance_id in ids}))
+                result = self.run_export(self.build(owned, {instance_id: CLEAN_BOOT for instance_id in ids}))
 
-        self.assertEqual(result["console_reads"], MAX_CONSOLE_READS)
-        self.assertIn("console_read_deferred", result["notes"])
-        self.assertIn("state_rebuilt", result["notes"])
-        self.assertEqual(sorted(self.records()), sorted(ids[:MAX_CONSOLE_READS]))
-        for record in self.records().values():
-            self.assertEqual(classify(record), REGISTERED)
+                self.assertEqual(result["console_reads"], reads)
+                self.assertEqual("console_read_deferred" in result["notes"], reads > 0)
+                self.assertIn("state_rebuilt", result["notes"])
+                self.assertEqual(self.totals()["launches"], launches)
+                verdicts = [classify(self.records()[instance_id]) for instance_id in ids]
+                self.assertEqual(verdicts, [REGISTERED] * reads + [None] * (count - reads))
 
     # -- a record dated after the clock -----------------------------------------------------
     def test_a_registered_record_dated_after_the_clock_is_kept(self):

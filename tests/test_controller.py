@@ -3317,18 +3317,19 @@ class FutileLaunchTests(ControllerCase):
     def exported_records(self):
         return json.loads(self.record_path().read_text())["instances"]
 
-    def finished_workers(self, *, damaged=None, absent=None):
-        """Write the record of three ended workers, the first one damaged, and list them.
+    def finished_workers(self, *, damaged=None, absent=None, state="terminated"):
+        """Write the record of three workers, the first one damaged and in ``state``, and list them.
 
         The first worker registered and ran one job, but its marker is damaged
         (``damaged``) or its record lacks a field (``absent``), and no other field
         of its record shows registration, so the record reads as one that never
         registered once the loader has given a default to the marker or the field.
-        The other two never registered. The provider lists all three as terminated.
+        The other two ended and never registered. The provider lists all three as
+        terminated.
         """
         now = self.clock.now
         self.config = self.fleet()
-        first = futile_record(now - 300, index=1, exit_code=0, errors=[], job_process=damaged)
+        first = futile_record(now - 300, index=1, state=state, exit_code=0, errors=[], job_process=damaged)
         if absent is not None:
             del first[absent]
         records = [
@@ -3346,64 +3347,55 @@ class FutileLaunchTests(ControllerCase):
         ]
         return records, listed
 
-    def test_a_damaged_record_is_read_again_and_cannot_turn_into_a_hold(self):
+    def test_a_damaged_record_of_an_ended_worker_cannot_turn_into_a_hold(self):
         # The reader refuses a file with a marker that ``export`` cannot write, or
         # with a record that lacks a field, so the gate is open. ``export`` then loads
-        # the record. A loader that replaced the marker by null, or gave a default to
-        # the field, would keep the ended worker, never read its console again and
-        # rewrite the file with a fresh heartbeat, so the next pass would hold on two
-        # real failures and one worker that registered.
+        # the record and never reads an ended worker again. A loader that kept the exit
+        # marker would rewrite the file with a fresh heartbeat, so the next pass would
+        # hold on two real failures and one worker that registered.
         for damage in self.DAMAGES:
-            with self.subTest(**damage):
-                self.setUp()
-                _, listed = self.finished_workers(**damage)
-                first, second, third = self.WORKERS
-                consoles = {first: self.REGISTERED_CONSOLE, second: self.FAILED_CONSOLE, third: self.FAILED_CONSOLE}
-                before = read_launch_evidence(self.record_path(), self.clock.now, ledger_holding(self.record_path()))
-                self.assertEqual(before.state, "malformed")
+            for is_listed in (True, False):
+                with self.subTest(listed=is_listed, **damage):
+                    self.setUp()
+                    _, listed = self.finished_workers(**damage)
+                    consoles = {worker: self.FAILED_CONSOLE for worker in self.WORKERS}
+                    before = read_launch_evidence(
+                        self.record_path(), self.clock.now, ledger_holding(self.record_path())
+                    )
+                    self.assertEqual(before.state, "malformed")
 
-                run, aws = self.export_run(listed, consoles)
+                    run, aws = self.export_run(listed if is_listed else listed[1:], consoles)
 
-                self.assertIn("state_rebuilt", run["notes"])
-                self.assertEqual([call[1] for call in aws.calls if call[0] == "console_output"], [[first]])
-                self.assertEqual(self.exported_records()[first]["job_process"], ["completed", 0])
-                result = self.build(observation=observation_demand(1), config=self.config).apply()
-                self.assertEqual(result["decision"], "launched")
-                self.assertNotIn("recent_launches_futile", result["reasons"])
-                self.assertEqual(result["launch_evidence"], {"state": "fresh", "considered": 3, "futile": 2})
+                    self.assertIn("state_rebuilt", run["notes"])
+                    self.assertEqual(aws.calls, [("owned_instances", "test-deployment")])
+                    self.assertEqual(sorted(self.exported_records()), sorted(self.WORKERS))
+                    result = self.build(observation=observation_demand(1), config=self.config).apply()
+                    self.assertEqual(result["decision"], "launched")
+                    self.assertNotIn("recent_launches_futile", result["reasons"])
+                    self.assertEqual(result["launch_evidence"], {"state": "fresh", "considered": 2, "futile": 2})
 
-    def test_a_damaged_record_of_an_instance_that_the_provider_no_longer_lists_is_no_evidence(self):
+    def test_a_damaged_record_of_a_worker_that_had_not_ended_takes_what_its_console_shows(self):
+        # The run reads that console, and the read is a new observation: a worker that
+        # registered clears the hold, and one that never registered is counted.
         for damage in self.DAMAGES:
-            with self.subTest(**damage):
-                self.setUp()
-                _, listed = self.finished_workers(**damage)
-                first, second, third = self.WORKERS
-                consoles = {first: self.REGISTERED_CONSOLE, second: self.FAILED_CONSOLE, third: self.FAILED_CONSOLE}
+            for console, futile in ((self.REGISTERED_CONSOLE, 2), (self.FAILED_CONSOLE, 3)):
+                with self.subTest(futile=futile, **damage):
+                    self.setUp()
+                    _, listed = self.finished_workers(state="shutting-down", **damage)
 
-                run, aws = self.export_run(listed[1:], consoles)
+                    run, aws = self.export_run(listed, {self.WORKERS[0]: console})
 
-                self.assertIn("state_rebuilt", run["notes"])
-                self.assertEqual(aws.calls, [("owned_instances", "test-deployment")])
-                self.assertEqual(sorted(self.exported_records()), [second, third])
-                result = self.build(observation=observation_demand(1), config=self.config).apply()
-                self.assertEqual(result["decision"], "launched")
-                self.assertEqual(result["launch_evidence"], {"state": "fresh", "considered": 2, "futile": 2})
-
-    def test_a_damaged_record_counts_when_its_console_still_shows_no_registration(self):
-        # The read is a new observation: a worker that really never registered is
-        # counted, so the hold rests on what the console shows now.
-        for damage in self.DAMAGES:
-            with self.subTest(**damage):
-                self.setUp()
-                _, listed = self.finished_workers(**damage)
-                consoles = {worker: self.FAILED_CONSOLE for worker in self.WORKERS}
-
-                run, _ = self.export_run(listed, consoles)
-
-                self.assertIn("state_rebuilt", run["notes"])
-                self.assertEqual(run["console_reads"], 1)
-                result = self.build(observation=observation_demand(1), config=self.config).apply()
-                self.assert_held(result)
+                    self.assertIn("state_rebuilt", run["notes"])
+                    reads = [call[1] for call in aws.calls if call[0] == "console_output"]
+                    self.assertEqual(reads, [[self.WORKERS[0]]])
+                    result = self.build(observation=observation_demand(1), config=self.config).apply()
+                    self.assertEqual(
+                        result["launch_evidence"], {"state": "fresh", "considered": 3, "futile": futile}
+                    )
+                    if futile == 3:
+                        self.assert_held(result)
+                    else:
+                        self.assertEqual(result["decision"], "launched")
 
     def test_three_workers_that_never_registered_still_hold_after_an_export_run(self):
         # The control of the tests above: nothing is damaged, so the run keeps the

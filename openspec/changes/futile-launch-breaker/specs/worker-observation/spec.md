@@ -104,22 +104,23 @@ that has one writer (requirement "One writer per set of export files").
 - **AND** the controller's reader finds no hold in the record that the run writes
 
 #### Scenario: A record whose registration evidence is damaged is kept
-- **WHEN** the record of an instance lacks `registered`, `steps`, `job_process` or `spot_interruption`, as a record that an older version wrote does, or holds a `job_process` or `spot_interruption` of a shape that the command does not write, a `steps` list with an element that is not text, or a `registered` flag that is not true or false
+- **WHEN** the record of an instance lacks `registered`, `steps`, `emitted`, `job_process` or `spot_interruption`, as a record that an older version wrote does, or holds a `job_process` or `spot_interruption` of a shape that the command does not write, a `steps` or `emitted` list with an element that is not text, or a `registered` flag that is not true or false
 - **THEN** the command keeps the record with its valid values, its emitted markers and its counted flags, whether or not the provider still lists the instance
 - **AND** it reads a `registered` flag that is not true or false as before this change: a value that Python counts as true is true
 - **AND** no counter counts the launch, or what a counted flag already counts, again, and the run does not emit again a marker that it emitted before
 
-#### Scenario: Lost registration evidence is restored from its trace
-- **WHEN** a damaged record lost registration evidence, and its `emitted` names the published marker of it (the registration step, a later step, a one-job process outcome or a Spot interruption notice) or its `counted_registered` is true
-- **THEN** the command restores the step, the outcome, the notice or the `registered` flag, and neither publishes nor counts it again
+#### Scenario: A published marker shows the registration
+- **WHEN** the field that held registration evidence lost its value, and the record's `emitted` names the published marker of it (the registration step, a later step, a one-job process outcome or a Spot interruption notice)
+- **THEN** the command and the brake's reader take that marker as registration evidence
+- **AND** a record whose registration step was published is registered, and no counter counts that registration again
 
 #### Scenario: A damaged record that shows no registration loses its exit marker
-- **WHEN** a damaged record holds an exit marker and shows no registration evidence after the command kept its valid values and restored what it can
+- **WHEN** a damaged record holds an exit marker and shows no registration evidence after the command kept its valid values
 - **THEN** the command clears its exit marker and notes `state_rebuilt`
 - **AND** the brake's reader finds no evidence in that record, because a worker that has ended is not read again and the record with its exit marker would be a futile launch that nobody observed
 
 #### Scenario: A damaged record that still shows registration stays registered
-- **WHEN** a damaged record still shows registration evidence: a `registered` flag, the registration step, a step that the shipped first-boot script prints only after registration, a one-job process outcome or a Spot interruption notice
+- **WHEN** a damaged record still shows registration evidence: a `registered` flag, the registration step, a step that the shipped first-boot script prints only after registration, a one-job process outcome, a Spot interruption notice or a published marker of one of these
 - **THEN** the command keeps its exit marker, and the brake's reader classifies the ended worker as registered
 - **AND** three older futile workers do not hold
 
@@ -135,7 +136,7 @@ that has one writer (requirement "One writer per set of export files").
 - **AND** it keeps the other records, and they are no evidence
 
 #### Scenario: Lost evidence is not recovered
-- **WHEN** the damaged value of an ended worker was its only registration marker, the record holds no other trace of it, and three other workers are futile
+- **WHEN** the damaged value of an ended worker was its only registration marker, the record holds no published marker of it, and three other workers are futile
 - **THEN** the record is no evidence, and the three other workers can hold
 
 #### Scenario: A record dated after the clock is kept

@@ -2604,52 +2604,85 @@ class LaunchEvidenceContractTests(ExportCase):
                 self.assertEqual(kept is None, field == "seen")
                 self.assertIsNone(None if kept is None else classify(kept))
 
-    def test_a_registration_that_the_exporter_wrote_survives_the_damage_of_its_fields(self):
+    def test_a_registration_that_the_exporter_wrote_survives_the_loss_of_its_fields(self):
         # The exporter writes the record of a registered worker. Then up to two of its
-        # values are lost, and three older futile workers must not hold.
+        # values are lost, and three older futile workers must not hold after the next
+        # run. An ended worker keeps them from holding before that run too.
         worker = "i-0123456789abcf000"
-        consoles = {
+        others = [f"i-0123456789abcf{index:03x}" for index in (1, 2, 3)]
+        fields = (*self.REGISTRATION_FIELDS, "emitted")
+        for name, console in {
             "full": CLEAN_BOOT,
             "job outcome only": "cloud-init: bootstrap one-job completed rc=0\ncloud-init: bootstrap exiting rc=0\n",
             "spot notice": SPOT_NOTICE,
-        }
-        fields = (*self.REGISTRATION_FIELDS, "emitted", "counted_registered")
-        for name, console in consoles.items():
-            self.run_export(self.build([self.owned(worker, 1)], {worker: console}))
-            written = self.records()[worker]
-            self.assertEqual(classify(written), REGISTERED)
-            totals = self.totals()
-            holding = {key for key in fields if written.get(key) and (key != "emitted" or any(
-                marker.partition(":")[0] != "exit" for marker in written[key]
-            ))}
-            self.assertGreater(len(holding), 1)
-            for lost in (set(pair) for size in (1, 2) for pair in itertools.combinations(fields, size)):
-                if holding <= lost:
-                    # Nothing is left to restore from. ``test_lost_evidence_is_not_recovered`` covers it.
-                    continue
-                for value in (ABSENT, 5) if len(lost) == 1 else (ABSENT,):
-                    with self.subTest(console=name, lost=sorted(lost), value=value):
-                        record = json.loads(json.dumps(written)) | {"seen": NOW - 60}
-                        for key in lost:
-                            if value is ABSENT:
-                                record.pop(key, None)
-                            else:
-                                record[key] = value
-                        older = [futile_record(NOW - 120 - index, index=index + 2) for index in range(3)]
-                        self.write_workers(
-                            [record, *older], ids=[worker, *(f"i-0123456789abcf{index:03x}" for index in (1, 2, 3))]
-                        )
-                        before = self.totals()
-                        result = self.run_export(self.build([], {}))
-                        self.assertEqual(classify(self.records()[worker]), REGISTERED)
-                        self.assertEqual((result["events_emitted"], self.totals()), (0, before))
-                        os.utime(self.state_file, (NOW, NOW))
-                        evidence = read_launch_evidence(self.state_file, NOW, ledger_holding(self.state_file))
-                        self.assertEqual(evidence.as_dict(), {"state": "fresh", "considered": 3, "futile": 2})
-                        self.assertFalse(evidence.holds)
-            self.assertEqual(totals["launches"], 1)
-            for path in (self.state_file, self.events, self.metrics):
-                path.unlink(missing_ok=True)
+        }.items():
+            for state in ("terminated", "running"):
+                self.run_export(self.build([self.owned(worker, 1, state=state)], {worker: console}))
+                written = self.records()[worker]
+                holding = {key for key in fields if written[key]}
+                self.assertGreater(len(holding), 1)
+                for lost in (set(pair) for size in (1, 2) for pair in itertools.combinations(fields, size)):
+                    if holding <= lost:
+                        # Nothing is left to show it. ``test_lost_evidence_is_not_recovered`` covers it.
+                        continue
+                    for value in (ABSENT, None, 5) if len(lost) == 1 else (ABSENT,):
+                        with self.subTest(console=name, state=state, lost=sorted(lost), value=value):
+                            record = json.loads(json.dumps(written)) | {"seen": NOW - 60}
+                            for key in lost:
+                                if value is ABSENT:
+                                    del record[key]
+                                else:
+                                    record[key] = value
+                            older = [futile_record(NOW - 120 - index, index=index + 2) for index in range(3)]
+                            self.write_workers([record, *older], ids=[worker, *others])
+                            totals = self.totals()
+                            if state == "terminated":
+                                before = read_launch_evidence(self.state_file, NOW, ledger_holding(self.state_file))
+                                self.assertFalse(before.holds)
+                            # The worker has ended now, and its console reads as before.
+                            self.run_export(self.build([self.owned(worker, 1)], {worker: console}))
+                            self.assertEqual(classify(self.records()[worker]), REGISTERED)
+                            if written.get("counted_registered") and "emitted" not in lost:
+                                self.assertEqual(self.totals(), totals)
+                            os.utime(self.state_file, (NOW, NOW))
+                            evidence = read_launch_evidence(self.state_file, NOW, ledger_holding(self.state_file))
+                            self.assertEqual(evidence.as_dict(), {"state": "fresh", "considered": 3, "futile": 2})
+                for path in (self.state_file, self.events, self.metrics):
+                    path.unlink(missing_ok=True)
+
+    def test_damaged_published_markers_are_no_futile_launch(self):
+        # The lost list may have named the marker that showed the registration.
+        for value in (ABSENT, None, 5, {}, ["exit:1", 5]):
+            with self.subTest(value=value):
+                record = futile_record(NOW - 60, index=1)
+                record["emitted"] = value
+                if value is ABSENT:
+                    del record["emitted"]
+                self.write_workers([record])
+                before = read_launch_evidence(self.state_file, NOW, ledger_holding(self.state_file))
+                self.assertEqual(before.state, "malformed")
+                self.run_export(self.build([], {}))
+                self.assertIsNone(classify(self.records()[self.WORKER_IDS[0]]))
+
+    def test_a_published_registration_is_not_counted_again(self):
+        # The console of the live worker still shows the registration.
+        worker = self.WORKER_IDS[0]
+        live = [self.owned(worker, 1, state="running")]
+        self.run_export(self.build(live, {worker: CLEAN_BOOT}))
+        payload = json.loads(self.state_file.read_text())
+        for key in ("registered", "counted_registered"):
+            del payload["instances"][worker][key]
+        write_observed(self.state_file, mtime=NOW, payload=payload)
+        result = self.run_export(self.build(live, {worker: CLEAN_BOOT}))
+        self.assertEqual((result["events_emitted"], self.totals()), (0, payload["totals"]))
+
+    def test_a_counted_flag_is_no_registration_evidence(self):
+        record = futile_record(NOW - 60, index=1, counted_registered="false")
+        del record["job_process"]
+        self.write_workers([record])
+        self.run_export(self.build([], {}))
+        kept = self.records()[self.WORKER_IDS[0]]
+        self.assertEqual((kept["registered"], classify(kept)), (False, None))
 
     def test_lost_evidence_is_not_recovered(self):
         # The limit: the damaged value was the only registration marker, so the record is

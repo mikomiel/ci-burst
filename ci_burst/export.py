@@ -663,14 +663,33 @@ def _spot_interruption_value(value):
     return None
 
 
+def _is_text_list(value):
+    return isinstance(value, list) and all(isinstance(name, str) for name in value)
+
+
+def _is_registration_marker(key):
+    """Return True for the identity of a published marker that only a registered worker prints."""
+    if not _marker_key_is_valid(key):
+        return False
+    prefix, _, value = key.partition(":")
+    if prefix == "step":
+        return value == "register" or value in POST_REGISTRATION_STEPS
+    return prefix in ("job-process", "spot-interruption")
+
+
 def _shows_registration(record):
-    """Return True when a record holds registration evidence. The launch evidence reader uses this rule."""
+    """Return True when a record holds registration evidence. The launch evidence reader uses this rule.
+
+    ``emitted`` names each marker that was published, so it shows the registration
+    when the field that held the marker lost its value.
+    """
     return (
         record["registered"]
         or "register" in record["steps"]
         or not POST_REGISTRATION_STEPS.isdisjoint(record["steps"])
         or record["job_process"] is not None
         or record["spot_interruption"] is not None
+        or any(_is_registration_marker(key) for key in record["emitted"])
     )
 
 
@@ -682,11 +701,10 @@ def _registration_evidence_is_damaged(record):
     does not know are not damage: the reader decides the same verdict for both
     spellings.
     """
-    steps = record.get("steps")
     return (
         not isinstance(record.get("registered"), bool)
-        or not isinstance(steps, list)
-        or not all(isinstance(name, str) for name in steps)
+        or not _is_text_list(record.get("steps"))
+        or not _is_text_list(record.get("emitted"))
         or any(
             key not in record or (record[key] is not None and stored(record[key]) is None)
             for key, stored in (
@@ -695,26 +713,6 @@ def _registration_evidence_is_damaged(record):
             )
         )
     )
-
-
-def _restore_registration(sanitized):
-    """Restore the registration evidence that a damaged record lost.
-
-    The record names it a second time: ``emitted`` holds the marker that was
-    published, and ``counted_registered`` the registration that was counted. So a
-    restored value is neither published nor counted again.
-    """
-    for key in sanitized["emitted"]:
-        kind, _, value = key.partition(":")
-        if kind == "step" and (value == "register" or value in POST_REGISTRATION_STEPS):
-            if value not in sanitized["steps"]:
-                sanitized["steps"].append(value)
-        elif kind == "job-process" and sanitized["job_process"] is None:
-            outcome, _, status = value.partition(":")
-            sanitized["job_process"] = [outcome, int(status)]
-        elif kind == "spot-interruption" and sanitized["spot_interruption"] is None:
-            sanitized["spot_interruption"] = list(_spot_interruption(*value.split(":", 2)))
-    sanitized["registered"] = sanitized["registered"] or sanitized["counted_registered"]
 
 
 def _sanitize_record(record):
@@ -752,6 +750,8 @@ def _sanitize_record(record):
     emitted = [key for key in emitted if _marker_key_is_valid(key)] if isinstance(emitted, list) else []
     if not isinstance(record.get("emitted"), list) or len(emitted) != len(record.get("emitted") or []):
         changed = True
+    # ``step:register`` is published by the run that counts the registration.
+    published = "step:register" in emitted
     registered = record.get("registered")
     if not isinstance(registered, bool):
         changed = True
@@ -772,20 +772,18 @@ def _sanitize_record(record):
         "exit_code": exit_code,
         "job_process": job_process,
         "spot_interruption": spot_interruption,
-        "registered": bool(registered),
+        "registered": bool(registered) or published,
         "emitted": emitted,
-        "counted_registered": bool(record.get("counted_registered")),
+        "counted_registered": bool(record.get("counted_registered")) or published,
         "counted_unregistered": bool(record.get("counted_unregistered")),
     }
     for key in ("first_seen", "seen", "state", "zone", "instance_type", "operation"):
         if sanitized[key] != record.get(key):
             changed = True
-    if _registration_evidence_is_damaged(record):
-        _restore_registration(sanitized)
-        if not _shows_registration(sanitized):
-            # The lost value may have shown registration. Without an exit marker the record is not futile.
-            changed = changed or exit_code is not None
-            sanitized["exit_code"] = None
+    if exit_code is not None and _registration_evidence_is_damaged(record) and not _shows_registration(sanitized):
+        # The lost value may have shown registration. Without an exit marker the record is not futile.
+        sanitized["exit_code"] = None
+        changed = True
     return sanitized, changed
 
 

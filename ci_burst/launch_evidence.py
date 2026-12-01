@@ -67,6 +67,7 @@ from .export import (
     INSTANCE_PATTERN,
     OPERATION_PATTERN,
     STATE_VERSION,
+    _is_text_list,
     _job_process_value,
     _match,
     _number,
@@ -121,6 +122,7 @@ RECORD_FIELDS = (
     "spot_interruption",
     "steps",
     "registered",
+    "emitted",
 )
 
 
@@ -287,8 +289,7 @@ def _record_is_valid(record, now):
     ):
         if record[key] is not None and stored(record[key]) != record[key]:
             return False
-    steps = record["steps"]
-    if not isinstance(steps, list) or not all(isinstance(step, str) for step in steps):
+    if not _is_text_list(record["steps"]) or not _is_text_list(record["emitted"]):
         return False
     return isinstance(record["registered"], bool)
 
@@ -299,8 +300,9 @@ def classify(record):
     Only a record that shows the instance ended and carries an operation of this
     deployment is classified. Registration evidence is the registration step, a
     step printed only after it, a one-job process outcome or a Spot interruption
-    notice. Futile needs the exit marker, which shows the console was read after
-    the script reached its end, and no registration evidence.
+    notice, in its own field or as a published marker in ``emitted``. Futile needs
+    the exit marker, which shows the console was read after the script reached its
+    end, and no registration evidence.
     """
     if record["state"] not in CONSOLE_FINAL_STATES:
         return None

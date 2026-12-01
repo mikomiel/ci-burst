@@ -355,7 +355,7 @@ instance identifiers and 32-character hexadecimal operation identifiers.
   that the observation unit is "independent of admission": it is optional and
   launches nothing, but where it runs, `apply` reads its record as a brake.
 - [x] 4.4 In `docs/operations.md`, state in "Worker evidence" that `export` keeps
-  a record whose registration evidence is damaged, what it restores and from where, when and
+  a record whose registration evidence is damaged, that a published marker is evidence, when and
   why it clears the exit marker, what the run does next, which repairs are no damage, and the limit that
   lost evidence cannot be recovered. State in the
   hold section that a worker counts only when the ledger holds its operation for

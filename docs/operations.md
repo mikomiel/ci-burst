@@ -427,11 +427,12 @@ the last value of a repeat could keep a futile record in place of a registered
 one, skip its finished console and rewrite the file with a fresh heartbeat.
 
 A record whose registration evidence is damaged stays in the file. The hold
-decides `registered` or `futile` from the `registered` flag, the `steps` list,
-`job_process` and `spot_interruption`. Damage is a key that is absent, or a value
-that `export` cannot keep: a `job_process` whose outcome and status disagree, a
-`spot_interruption` of a shape that `export` does not write, a `steps` list with
-an element that is not text, or a `registered` flag that is not true or false.
+decides `registered` or `futile` from the `registered` flag, the `steps` and
+`emitted` lists, `job_process` and `spot_interruption`. Damage is a key that is
+absent, or a value that `export` cannot keep: a `job_process` whose outcome and
+status disagree, a `spot_interruption` of a shape that `export` does not write, a
+`steps` or `emitted` list with an element that is not text, or a `registered` flag
+that is not true or false.
 The hold refuses such a file (§ Futile launch hold). `export` keeps the record
 with its valid values, its emitted markers and its counted flags, so no counter
 counts the launch, or what a flag already counts, again, and no marker that was
@@ -440,12 +441,12 @@ as true when Python counts the value as true, as before. A record file that an
 older version wrote lacks the keys that the version did not write yet, and the
 same rule covers it.
 
-`export` then restores the lost evidence from what else the record holds: a
-published marker in `emitted` (the registration step, a later step, a job outcome
-or a Spot notice), and `counted_registered` for the `registered` flag. A restored
-value is neither published nor counted again.
+A published marker in `emitted` (the registration step, a later step, a job outcome
+or a Spot notice) is registration evidence too, for `export` and for the hold, so a
+registration survives the loss of its own field. A record whose registration step
+was published is registered and counted.
 
-When the record then shows no registration evidence, `export` also clears its
+When the record shows no registration evidence, `export` also clears its
 exit marker, if it has one, and notes `state_rebuilt`. A worker that has ended is not read again,
 so with the marker the record would be a futile launch that nobody observed.
 Without it, the hold reads the record as no evidence. When registration evidence
@@ -453,8 +454,8 @@ survives, the worker stays registered and the record keeps its exit marker.
 
 While the provider lists a worker that had not ended, the run reads its console
 again within its read budget. That read can fill the keys and supply the exit
-marker again. The limit is a record that lost its only registration marker and every
-trace of it in `emitted` and `counted_registered`: it is no evidence, and three other futile workers can still hold, because
+marker again. The limit is a record that lost its only registration marker and its
+published marker: it is no evidence, and three other futile workers can still hold, because
 lost evidence cannot be recovered.
 
 Some repairs are not damage. A Spot notice whose registration identifier `export`
@@ -1879,8 +1880,8 @@ Known residual cases:
   scrolled out, and then ended through the exit path before any later marker
   reads as futile. Three such workers hold admission for at most one window.
 - A registered worker that still runs does not clear a hold.
-- A damaged record whose only registration marker is lost, with every trace of it,
-  is no evidence and takes no place among the newest three. Three other futile workers can hold,
+- A damaged record whose only registration marker is lost, with its published
+  marker, is no evidence and takes no place among the newest three. Three other futile workers can hold,
   because lost evidence cannot be recovered. When its worker had not ended, the
   run reads the console again, and the first case above applies to it: a
   registration line that has scrolled out of the console reads as futile.

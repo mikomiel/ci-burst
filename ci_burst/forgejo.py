@@ -591,10 +591,7 @@ class ForgejoSource:
         if not name or name.startswith("/") or ".." in name.split("/"):
             raise ObservationRefusal("FORGEJO_UNEXPECTED_SHAPE", "branch name escapes the repository")
         body = self._get(self._api("/branches/" + urllib.parse.quote(name, safe="/")))
-        try:
-            payload = json.loads(body.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            raise ObservationRefusal("FORGEJO_INVALID_JSON") from None
+        payload = _decode_json(body, "FORGEJO_INVALID_JSON")
         commit = payload.get("commit") if isinstance(payload, dict) else None
         sha = commit.get("id") if isinstance(commit, dict) else None
         if not isinstance(sha, str) or not _COMMIT_SHA.fullmatch(sha):
@@ -677,11 +674,21 @@ def _safe_identifier(value):
     return value if _IDENTIFIER.fullmatch(value) else "<redacted>"
 
 
-def _parse_records(body):
+def _decode_json(body, reason):
+    """Decode a response, or refuse it with ``reason``.
+
+    ``ValueError`` covers text that is not UTF-8, text that is not JSON and an
+    integer longer than the interpreter converts. ``RecursionError`` is a nesting
+    deeper than it follows.
+    """
     try:
-        payload = json.loads(body.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        raise ObservationRefusal("FORGEJO_INVALID_JSON") from None
+        return json.loads(body.decode("utf-8"))
+    except (ValueError, RecursionError):
+        raise ObservationRefusal(reason) from None
+
+
+def _parse_records(body):
+    payload = _decode_json(body, "FORGEJO_INVALID_JSON")
     if payload is None:
         # The server marshals its Go nil slice as JSON null when the label
         # filter matches nothing. That is a verified empty queue, not a shape
@@ -729,10 +736,7 @@ def _record(record, index):
 
 
 def _parse_runners(body):
-    try:
-        payload = json.loads(body.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        raise ObservationRefusal("FORGEJO_RUNNERS_INVALID_JSON") from None
+    payload = _decode_json(body, "FORGEJO_RUNNERS_INVALID_JSON")
     if payload is None:
         # A nil slice marshals as JSON null: a verified empty registration list.
         return []

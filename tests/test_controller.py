@@ -546,9 +546,9 @@ class ApplyTests(ControllerCase):
 
     def test_idle_registrations_count_as_active_in_the_fleet_estimate(self):
         # The real observer parses the list: the ephemeral rows are one `active`, two
-        # `idle` and one `offline`, so three are connected. With one running attempt
-        # the estimate is two, and the stored active count is the connected one.
-        observation = replace(observation_demand(), running=1)
+        # `idle` and one `offline`, so three are connected. With two running attempts
+        # the estimate is one, and the stored active count is the connected one.
+        observation = replace(observation_demand(), running=2)
         runners = ForgejoObserver(
             self.config,
             transport=SimpleNamespace(get=lambda url, headers: RUNNERS_ALL_STATUSES.read_bytes()),
@@ -559,10 +559,10 @@ class ApplyTests(ControllerCase):
         controller = self.build(observation=observation, observer=observer)
         result = controller.apply()
         self.assertTrue(result["fleet"]["available"])
-        self.assertEqual(result["fleet"]["running_attempts"], 1)
+        self.assertEqual(result["fleet"]["running_attempts"], 2)
         self.assertEqual(result["fleet"]["active_registrations"], 3)
         self.assertEqual(result["fleet"]["offline_registrations"], 1)
-        self.assertEqual(result["fleet"]["idle_registrations"], 2)
+        self.assertEqual(result["fleet"]["idle_registrations"], 1)
         self.assertEqual(self.reopened().latest_fleet_observation()["active_registrations"], 3)
 
     def test_fleet_read_failure_does_not_refuse_the_pass(self):

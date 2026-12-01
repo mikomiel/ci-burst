@@ -381,7 +381,8 @@ status.
 
 Any status other than these three refuses the whole read with
 `FORGEJO_RUNNERS_UNKNOWN_STATUS`. A status that is not a string, and a missing
-status, are refused the same way.
+status, are refused the same way. A response that is not JSON, or that the JSON
+decoder cannot read, is refused with `FORGEJO_RUNNERS_INVALID_JSON`.
 The snapshot is then unavailable for that pass, as for any refused read, and is
 never a zero count. The detail gives the zero-based position of the registration
 in the list and its status when that is a word of at most 32 characters made

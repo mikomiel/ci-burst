@@ -154,6 +154,8 @@ class ObserverTests(unittest.TestCase):
     def test_registration_shape_errors_are_refused(self):
         cases = [
             (b"not-json", "FORGEJO_RUNNERS_INVALID_JSON"),
+            (b'[{"status": ' + b"1" * 5000 + b"}]", "FORGEJO_RUNNERS_INVALID_JSON"),
+            (b"[" * 100_000, "FORGEJO_RUNNERS_INVALID_JSON"),
             (b'{"name": "x"}', "FORGEJO_RUNNERS_UNEXPECTED_SHAPE"),
             (b'[{"name": "x", "status": "busy", "labels": [], "ephemeral": true}]', "FORGEJO_RUNNERS_UNKNOWN_STATUS"),
             (b'[{"name": "x", "status": [], "labels": [], "ephemeral": true}]', "FORGEJO_RUNNERS_UNKNOWN_STATUS"),
@@ -486,9 +488,11 @@ class ObserverTests(unittest.TestCase):
         self.assertNotIn("h-9-1", json.dumps(raised.exception.as_dict()))
 
     def test_invalid_json_is_refused(self):
-        with self.assertRaises(ObservationRefusal) as raised:
-            self.observe(b"not json")
-        self.assertEqual(raised.exception.reason, "FORGEJO_INVALID_JSON")
+        for body in (b"not json", b"[" + b"1" * 5000 + b"]", b"[" * 100_000):
+            with self.subTest(body=body[:8]):
+                with self.assertRaises(ObservationRefusal) as raised:
+                    self.observe(body)
+                self.assertEqual(raised.exception.reason, "FORGEJO_INVALID_JSON")
 
     def test_non_array_payload_is_refused(self):
         with self.assertRaises(ObservationRefusal) as raised:
@@ -737,7 +741,7 @@ class ForgejoSourceTests(unittest.TestCase):
                 self.assertEqual(raised.exception.reason, "IMAGE_BRANCH_UNPROTECTED")
 
     def test_branch_without_a_commit_sha_is_an_unexpected_shape(self):
-        for body in (b"[]", b'{"protected": true}', branch_body(sha="main", protected=True), b"not json"):
+        for body in (b"[]", b'{"protected": true}', branch_body(sha="main", protected=True), b"not json", b"1" * 5000):
             with self.subTest(body=body):
                 with self.assertRaises(ObservationRefusal) as raised:
                     self.source(SourceTransport(body=body)).branch("main")

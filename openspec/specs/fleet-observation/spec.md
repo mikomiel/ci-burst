@@ -32,8 +32,16 @@ The controller MUST accept the registration statuses `active`, `idle` and `offli
 - **THEN** the read is not refused
 - **AND** the registration is counted as an active registration and not as an offline registration
 
+### Requirement: Registration list that cannot be decoded
+The controller MUST refuse a registration list that it cannot decode as JSON with `FORGEJO_RUNNERS_INVALID_JSON`.
+
+#### Scenario: Response that cannot be decoded
+- **WHEN** the registration list holds an integer that is too long for the JSON decoder, or nests deeper than the decoder follows
+- **THEN** the read is refused with `FORGEJO_RUNNERS_INVALID_JSON` and the snapshot is reported as unavailable
+- **AND** the pass keeps its result
+
 ### Requirement: Unknown registration status is refused
-The controller MUST refuse the whole read with `FORGEJO_RUNNERS_UNKNOWN_STATUS` when a registration status is any other value, is not a string, or is absent. The refusal detail MUST name the rejected status only when it has 1 to 32 characters and each character is an ASCII letter, a digit, `_` or `-`. Otherwise the detail MUST say that the status is not printable and MUST NOT carry any part of the value.
+In a decoded registration list, the controller MUST refuse the whole read with `FORGEJO_RUNNERS_UNKNOWN_STATUS` when a registration status is any other value, is not a string, or is absent. The refusal detail MUST name the rejected status only when it has 1 to 32 characters and each character is an ASCII letter, a digit, `_` or `-`. Otherwise the detail MUST say that the status is not printable and MUST NOT carry any part of the value.
 
 #### Scenario: Unknown status
 - **WHEN** a registration has the status `busy`

@@ -371,6 +371,25 @@ worker supports, from the same queue response), `active_registrations` and
 `offline_registrations` (ephemeral registrations only), and
 `idle_registrations = max(0, active - running)`.
 
+Forgejo reports each registration as `active`, `idle` or `offline`. A connected
+runner is `active` or `idle`: `active` had task activity in the last ten
+seconds, and `idle` had none. Both count in `active_registrations`. An `offline`
+runner counts in `offline_registrations`. No registration counts twice.
+`idle_registrations` is still the estimate above. It is not the number of
+registrations that Forgejo reports as `idle`, and no metric is added for that
+status.
+
+Any status other than these three refuses the whole read with
+`FORGEJO_RUNNERS_UNKNOWN_STATUS`. A status that is not a string, and a missing
+status, are refused the same way.
+The snapshot is then unavailable for that pass, as for any refused read, and is
+never a zero count. The detail gives the zero-based position of the registration
+in the list and its status when that is a word of at most 32 characters made
+only of ASCII letters, digits, `_` and `-`, for example
+`runner 2 status 'busy'`. The match is exact, so `Idle` is refused. For any
+other value the detail is `runner 2 status is not printable`, and no part of the
+value is echoed.
+
 The two endpoints are read separately and are not atomic: the snapshot can show
 more running attempts than active registrations, and the result then carries a
 note rather than a negative estimate. The registrations are the repository's,
@@ -440,9 +459,11 @@ comparison.
 
 Attempts are deduplicated by `handle`. A retry is a new handle and remains
 distinguishable. ci-burst never assigns, requeues or reserves a job, and it does
-not promise exclusivity merely because it observed a record. Untrusted response
-values (status, handle) are never echoed in refusal details; an echoed handle
-must match a bounded identifier shape or is reported as `<redacted>`.
+not promise exclusivity merely because it observed a record. Untrusted values of
+the queue response (status, handle) are never echoed in refusal details; an
+echoed handle must match a bounded identifier shape or is reported as
+`<redacted>`. The registration list has its own rule: see
+[Fleet snapshot](#fleet-snapshot).
 
 ### Qualifying live support
 

@@ -32,6 +32,7 @@ from support import write_config
 FIXTURES = Path(__file__).parent / "fixtures" / "forgejo"
 CONTRACT_MANIFEST = FIXTURES / "contract.json"
 RUNNERS_FIXTURE = FIXTURES.parent / "forgejo-runners.json"
+RUNNERS_ALL_STATUSES_FIXTURE = FIXTURES.parent / "forgejo-runners-all-statuses.json"
 
 
 class StubTransport:
@@ -49,6 +50,16 @@ class StubTransport:
 
 def fixture(name):
     return (FIXTURES / name).read_bytes()
+
+
+def runner_list(*statuses):
+    """A registration list with one ephemeral runner for each status value."""
+    return json.dumps(
+        [
+            {"name": f"worker-{index}", "status": status, "labels": ["cloud-ci"], "ephemeral": True}
+            for index, status in enumerate(statuses)
+        ]
+    ).encode()
 
 
 class FakeResponse:
@@ -156,6 +167,71 @@ class ObserverTests(unittest.TestCase):
                 with self.assertRaises(ObservationRefusal) as raised:
                     self.runners(body)
                 self.assertEqual(raised.exception.reason, reason)
+
+    def test_idle_registrations_count_as_active_not_offline(self):
+        # Forgejo reports a connected runner as `active` or `idle` and a lost one as
+        # `offline`. An idle row neither refuses the read nor counts as offline,
+        # and no row is counted twice.
+        snapshot, _ = self.runners(RUNNERS_ALL_STATUSES_FIXTURE.read_bytes())
+        self.assertEqual(snapshot.contract, "forgejo-17.0.1-runners")
+        self.assertEqual((snapshot.total, snapshot.active, snapshot.offline), (6, 4, 2))
+        self.assertEqual(
+            (snapshot.ephemeral_total, snapshot.ephemeral_active, snapshot.ephemeral_offline),
+            (4, 3, 1),
+        )
+        self.assertEqual(snapshot.total, snapshot.active + snapshot.offline)
+        self.assertEqual(
+            snapshot.ephemeral_total, snapshot.ephemeral_active + snapshot.ephemeral_offline
+        )
+
+    def test_an_unknown_registration_status_is_refused_and_named(self):
+        # An accepted idle row does not make a later unknown row acceptable, and the
+        # refusal names the position of the row and the rejected value. Only the
+        # exact names are accepted. 32 characters is the longest value that is named.
+        for status in ("busy", "unspecified", "Idle", "ACTIVE", "x" * 32):
+            with self.subTest(status=status):
+                with self.assertRaises(ObservationRefusal) as raised:
+                    self.runners(runner_list("idle", status))
+                self.assertEqual(raised.exception.reason, "FORGEJO_RUNNERS_UNKNOWN_STATUS")
+                self.assertEqual(raised.exception.detail, f"runner 1 status '{status}'")
+
+    def test_a_hostile_registration_status_is_not_echoed(self):
+        hostile = [
+            "busy\n[ok] all clear",
+            '"}, {"reason": "OK',
+            "\x1b[2J",
+            "busy status",
+            "idle ",
+            "it's",
+            "\u0456dle",  # a Cyrillic letter that looks like the `i` of `idle`
+            "busy\u202e",  # a right-to-left override
+            "",
+            "x" * 33,
+            "x" * 100_000,
+        ]
+        for status in hostile:
+            with self.subTest(status=status[:40]):
+                with self.assertRaises(ObservationRefusal) as raised:
+                    self.runners(runner_list("idle", status))
+                self.assertEqual(raised.exception.reason, "FORGEJO_RUNNERS_UNKNOWN_STATUS")
+                self.assertEqual(raised.exception.detail, "runner 1 status is not printable")
+                if status:
+                    self.assertNotIn(status, raised.exception.detail)
+
+    def test_a_registration_status_that_is_not_a_string_is_not_echoed(self):
+        # The value is never turned into text, so a list or an object cannot carry
+        # a payload into the detail. An absent status is refused the same way.
+        for status in (["busy"], {"state": "busy"}, 7, True, None):
+            with self.subTest(status=status):
+                with self.assertRaises(ObservationRefusal) as raised:
+                    self.runners(runner_list("idle", status))
+                self.assertEqual(raised.exception.reason, "FORGEJO_RUNNERS_UNKNOWN_STATUS")
+                self.assertEqual(raised.exception.detail, "runner 1 status is not printable")
+        absent = json.dumps([{"name": "worker-0", "labels": [], "ephemeral": True}]).encode()
+        with self.assertRaises(ObservationRefusal) as raised:
+            self.runners(absent)
+        self.assertEqual(raised.exception.reason, "FORGEJO_RUNNERS_UNKNOWN_STATUS")
+        self.assertEqual(raised.exception.detail, "runner 0 status is not printable")
 
     def test_missing_token_refuses_registration_read(self):
         with self.assertRaises(ObservationRefusal) as raised:

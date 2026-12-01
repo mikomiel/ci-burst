@@ -24,11 +24,33 @@ The controller MUST read the repository registration list at most once per apply
 - **THEN** the snapshot is reported as unavailable without an HTTP request
 - **AND** a launch already decided by the pass still proceeds
 
+### Requirement: Registration statuses
+The controller MUST accept the registration statuses `active`, `idle` and `offline` and no other value. A registration whose status is `active` or `idle` is connected and MUST be counted once, as an active registration. A registration whose status is `offline` MUST be counted once, as an offline registration.
+
+#### Scenario: Idle registration is connected
+- **WHEN** the registration list holds an ephemeral registration with the status `idle`
+- **THEN** the read is not refused
+- **AND** the registration is counted as an active registration and not as an offline registration
+
+### Requirement: Unknown registration status is refused
+The controller MUST refuse the whole read with `FORGEJO_RUNNERS_UNKNOWN_STATUS` when a registration status is any other value, is not a string, or is absent. The refusal detail MUST name the rejected status only when it has 1 to 32 characters and each character is an ASCII letter, a digit, `_` or `-`. Otherwise the detail MUST say that the status is not printable and MUST NOT carry any part of the value.
+
+#### Scenario: Unknown status
+- **WHEN** a registration has the status `busy`
+- **THEN** the read is refused with `FORGEJO_RUNNERS_UNKNOWN_STATUS` and the snapshot is reported as unavailable
+- **AND** the refusal detail names the position of the registration and the status `busy`
+
+#### Scenario: Status that cannot be shown
+- **WHEN** a registration status is empty, is longer than 32 characters, holds a character other than an ASCII letter, a digit, `_` or `-`, or is not a string
+- **THEN** the read is refused with `FORGEJO_RUNNERS_UNKNOWN_STATUS` and the snapshot is reported as unavailable
+- **AND** the refusal detail says that the status is not printable
+- **AND** the refusal detail carries no part of the value
+
 ### Requirement: Counts are not an association
 The snapshot MUST NOT state or imply that a registration belongs to a job attempt, and MUST NOT present the idle estimate as proof that a worker is idle. Running attempts MUST be counted from the queue response only, and only when their complete label set is supported by the configured worker.
 
 #### Scenario: More attempts than registrations
-- **WHEN** the queue reports more running attempts than the registration list reports active ephemeral runners
+- **WHEN** the queue reports more running attempts than the registration list reports active ephemeral registrations
 - **THEN** the result records the non-atomic difference as a note
 - **AND** the idle estimate is not reported as negative
 

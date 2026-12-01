@@ -31,7 +31,14 @@ CONTRACT = "forgejo-17.0.1-runners-jobs"
 #: The endpoint is owner-scoped in Forgejo 17.0.1, the same requirement the
 #: runner-jobs endpoint carries, so the controller's existing token serves both.
 RUNNERS_CONTRACT = "forgejo-17.0.1-runners"
-RUNNER_STATUSES = frozenset({"active", "offline"})
+
+#: The three statuses Forgejo 17.0.1 gives a registration (``models/actions/runner.go``):
+#: ``offline`` has not been seen for one minute, ``idle`` is connected with no task
+#: activity for ten seconds, and ``active`` is connected with recent task activity.
+#: A connected runner is ``active`` or ``idle``, so both count as an active
+#: registration. Any other value makes the whole snapshot unreadable.
+RUNNER_CONNECTED_STATUSES = frozenset({"active", "idle"})
+RUNNER_STATUSES = RUNNER_CONNECTED_STATUSES | {"offline"}
 
 #: Statuses the qualified contract understands. A record with any other value
 #: makes runnable semantics unproven for the whole observation, so demand is
@@ -107,7 +114,10 @@ class Runners:
     Counts only: a registration is evidence that *some* worker registered, not
     that this deployment launched it, and no field here links a registration to
     a job attempt. The ephemeral counts are the fleet's own workers because the
-    shipped bootstrap registers an ephemeral runner.
+    shipped bootstrap registers an ephemeral runner. ``active`` and
+    ``ephemeral_active`` count every connected registration, whether Forgejo
+    reports it ``active`` or ``idle``; ``offline`` and ``ephemeral_offline``
+    count the rest.
     """
 
     contract: str
@@ -731,6 +741,20 @@ def _parse_runners(body):
     return payload
 
 
+#: A rejected runner status is an enum name, so the refusal names it only when it is
+#: a plain ASCII word of at most 32 characters. Any other value is reported as not
+#: printable: a hostile response cannot put its own text, control characters or an
+#: unbounded string into the result or a log. The class is explicit ASCII, and the
+#: match must cover the whole value.
+_RUNNER_STATUS_NAME = re.compile(r"[A-Za-z0-9_-]{1,32}")
+
+
+def _unknown_runner_status(where, status):
+    if isinstance(status, str) and _RUNNER_STATUS_NAME.fullmatch(status):
+        return f"{where} status '{status}'"
+    return f"{where} status is not printable"
+
+
 def _runner_record(record, index):
     where = f"runner {index}"
     if not isinstance(record, dict):
@@ -740,7 +764,7 @@ def _runner_record(record, index):
         raise ObservationRefusal("FORGEJO_RUNNERS_UNEXPECTED_SHAPE", f"{where}.name must be a non-empty string")
     status = record.get("status")
     if not isinstance(status, str) or status not in RUNNER_STATUSES:
-        raise ObservationRefusal("FORGEJO_RUNNERS_UNKNOWN_STATUS", where)
+        raise ObservationRefusal("FORGEJO_RUNNERS_UNKNOWN_STATUS", _unknown_runner_status(where, status))
     labels = record.get("labels")
     if not isinstance(labels, list) or any(not isinstance(label, str) or not label for label in labels):
         raise ObservationRefusal("FORGEJO_RUNNERS_UNEXPECTED_SHAPE", f"{where}.labels must be an array of labels")
@@ -751,7 +775,12 @@ def _runner_record(record, index):
 
 
 def _reduce_runners(records):
-    """Count registrations by status and by the ephemeral flag.
+    """Count registrations by connection and by the ephemeral flag.
+
+    A registration is connected when Forgejo reports it ``active`` or ``idle``,
+    and counts once, as active. ``_runner_record`` has already refused every
+    status outside ``active``, ``idle`` and ``offline``, so a registration that
+    is not connected is offline.
 
     The shipped bootstrap registers an ephemeral runner, so only those counts
     describe this deployment's own workers; a persistent runner on the same
@@ -760,14 +789,15 @@ def _reduce_runners(records):
     total = active = offline = ephemeral_total = ephemeral_active = ephemeral_offline = 0
     for index, record in enumerate(records):
         status, ephemeral = _runner_record(record, index)
+        connected = status in RUNNER_CONNECTED_STATUSES
         total += 1
-        if status == "active":
+        if connected:
             active += 1
         else:
             offline += 1
         if ephemeral:
             ephemeral_total += 1
-            if status == "active":
+            if connected:
                 ephemeral_active += 1
             else:
                 ephemeral_offline += 1

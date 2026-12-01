@@ -1252,12 +1252,8 @@ sqlite3 "file:<state_directory>/image-state.sqlite?mode=ro" "
 ```
 
 Delete each object only while its bucket and prefix still belong to this deployment alone,
-and name the recorded owner, so that S3 refuses a bucket of another account:
-
-```sh
-aws s3api delete-object --bucket <archive_bucket> --key <archive_key> \
-  --expected-bucket-owner <archive_owner>
-```
+by its exact recorded key (a key can hold spaces and shell characters), and name the
+recorded owner as the expected bucket owner, so that S3 refuses a bucket of another account.
 
 Skip a row with no `archive_owner`, and a row whose location something else has used since:
 the key can hold another object. Do not edit the state file: a row stays in the list after

@@ -3228,6 +3228,37 @@ class FutileLaunchTests(ControllerCase):
                 )
                 self.assertEqual(result["decision"], "refused" if considered == 3 else "would_launch")
 
+    # -- the Region and the account that a ledger row belongs to ---------------------------
+    def test_a_move_to_another_region_does_not_carry_the_hold_over(self):
+        for command, decision in (("plan", "would_launch"), ("apply", "launched")):
+            with self.subTest(command):
+                self.setUp()
+                self.write_records(self.three_futile())
+                control = self.build(observation=observation_demand(1), config=self.fleet())
+                self.assert_held(getattr(control, command)())
+                moved = self.fleet(aws={"region": "us-east-1", "availability_zone": "us-east-1a"})
+
+                aws = FakeAws(spot_quote=quote(clock=self.clock, availability_zone="us-east-1a"))
+                result = getattr(self.build(observation=observation_demand(1), aws=aws, config=moved), command)()
+
+                self.assertEqual(result["launch_evidence"], {"state": "fresh", "considered": 0, "futile": 0})
+                self.assertEqual(result["decision"], decision)
+
+    def test_a_move_to_another_account_does_not_carry_the_hold_over(self):
+        # ``plan`` resolves no account, so it compares the Region only.
+        self.write_records(self.three_futile())
+        self.assert_held(self.build(observation=observation_demand(1), config=self.fleet()).apply())
+        moved = self.build(observation=observation_demand(1))
+        self.aws.account = "999988887777"
+
+        planned = moved.plan()
+        self.assert_held(planned)
+        self.assertEqual(self.aws.calls, [])
+        applied = self.build(observation=observation_demand(1), aws=self.aws).apply()
+
+        self.assertEqual(applied["launch_evidence"], {"state": "fresh", "considered": 0, "futile": 0})
+        self.assertEqual(applied["decision"], "launched")
+
     def test_a_row_whose_request_the_decoder_cannot_take_still_counts(self):
         # The request is nested past the decoder's limit, so it names no deployment
         # and its worker counts, as that of any row with no readable tag does.
@@ -3243,9 +3274,6 @@ class FutileLaunchTests(ControllerCase):
 
     # -- the record that export writes, read by the next pass ------------------------------
     WORKERS = tuple(f"i-0123456789abcde{index:02x}" for index in range(3))
-
-    #: The fourth record that ``write_observed`` files, after the three of ``WORKERS``.
-    AHEAD_WORKER = "i-0123456789abcde03"
 
     #: The console of a worker that registered and ran one job, and of one that
     #: never registered, as the shipped first-boot script prints them.
@@ -3401,56 +3429,27 @@ class FutileLaunchTests(ControllerCase):
         self.assert_held(result)
         self.assert_no_launch_work()
 
-    # -- a record dated after the clock of the run ---------------------------------------
-    def ahead_of_the_clock(self, make_ahead):
-        """Write the records of three workers that never registered and of a fourth, dated ahead.
-
-        ``make_ahead`` builds the fourth record, which is finished and dated an hour
-        after the clock, as a backward clock correction leaves one. The reader
-        refuses a file that holds it. Return the provider's listing of the four.
-        """
+    def test_a_registered_worker_whose_record_is_dated_after_the_clock_cannot_turn_into_a_hold(self):
+        # A backward clock step left the record of a live worker dated after the
+        # clock. The worker then ended, and its console holds only the exit marker.
         now = self.clock.now
         self.config = self.fleet()
-        records = [futile_record(now - 60 - 60 * index, index=index + 1) for index in range(3)]
-        records.append(make_ahead(now + 3600, index=9))
+        stored = registered_record(now + 3600, index=3, state="running", exit_code=None, job_process=None)
+        records = [futile_record(now - 60 - 60 * index, index=index + 1) for index in range(2)]
+        records.append(stored)
         self.write_records(records, mtime=now - 30)
-        return [
+        listed = [
             instance(worker, state="terminated", operation=record["operation"], zone="eu-central-1a")
-            for worker, record in zip((*self.WORKERS, self.AHEAD_WORKER), records)
+            for worker, record in zip(self.WORKERS, records)
         ]
 
-    def test_a_finished_record_dated_ahead_of_the_clock_cannot_switch_the_hold_off(self):
-        # The reader refuses the whole file for the record, and a run never reads a
-        # finished record again, so the file stayed refused until the clock caught
-        # up. The run drops the record, and the provider no longer lists its worker.
-        # That worker registered: a run that kept the record under a fresh time would
-        # make it the newest of four and lift the hold that the other three give.
-        listed = self.ahead_of_the_clock(registered_record)
-        planned = self.build(observation=observation_demand(1), config=self.config).plan()
-        self.assertEqual(planned["launch_evidence"], {"state": "malformed", "considered": 0, "futile": 0})
+        run, aws = self.export_run(listed, {self.WORKERS[2]: "cloud-init: bootstrap exiting rc=0\n"})
 
-        run, _ = self.export_run(listed[:3], {})
-
-        result = self.build(observation=observation_demand(1), config=self.config).apply()
-        self.assert_held(result)
-        self.assert_no_launch_work()
-        self.assertEqual(sorted(self.exported_records()), sorted(self.WORKERS))
-        self.assertIn("state_rebuilt", run["notes"])
-
-    def test_a_record_dated_ahead_of_the_clock_is_read_again_and_counts_by_its_console(self):
-        # The provider still lists the worker, so the run reads its console, and the
-        # file carries that read under the time of the run. The console shows that
-        # the worker registered, which the stored record did not.
-        listed = self.ahead_of_the_clock(futile_record)
-
-        run, aws = self.export_run(listed, {self.AHEAD_WORKER: self.REGISTERED_CONSOLE})
-
-        self.assertEqual([call[1] for call in aws.calls if call[0] == "console_output"], [[self.AHEAD_WORKER]])
-        self.assertEqual(self.exported_records()[self.AHEAD_WORKER]["seen"], self.clock.now)
+        self.assertEqual([call[1] for call in aws.calls if call[0] == "console_output"], [[self.WORKERS[2]]])
         result = self.build(observation=observation_demand(1), config=self.config).apply()
         self.assertEqual(result["decision"], "launched")
+        self.assertNotIn("recent_launches_futile", result["reasons"])
         self.assertEqual(result["launch_evidence"], {"state": "fresh", "considered": 3, "futile": 2})
-        self.assertIn("state_rebuilt", run["notes"])
 
 
 class BudgetHeadroomTests(ControllerCase):

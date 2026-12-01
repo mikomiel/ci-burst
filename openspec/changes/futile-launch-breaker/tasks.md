@@ -47,9 +47,9 @@ instance identifiers and 32-character hexadecimal operation identifiers.
   that `export` stores: the reader and `export` share one rule for each, so the
   reader accepts no empty list and no other shape that `export` cannot write. A
   record that fails, or whose `seen` is after the clock, makes the whole file
-  `malformed`; `export` drops such a record when it loads its own (see 1.12). A
-  record whose provider state is null, or text outside the known six, is valid
-  and has not ended.
+  `malformed`; `export` keeps a record with such a date (see 1.12). A record
+  whose provider state is null, or text outside the known six, is valid and has
+  not ended.
 - [x] 1.7 Classify each record as registered, futile or no evidence, order by
   `seen`, keep the window edge inside, and build the considered set with the tie
   rule from the spec. Skip a record that the ledger does not hold for this
@@ -91,22 +91,22 @@ instance identifiers and 32-character hexadecimal operation identifiers.
   instance, within `MAX_CONSOLE_READS`, and leaves no evidence when the provider
   does not.
 - [x] 1.11 In the controller, build the mapping of 1.9 from the operation rows of
-  the ledger, and leave out a row whose frozen request names another deployment.
+  the ledger, and leave out a row whose frozen request names another deployment,
+  a row of another Region and, in `apply`, a row of another account than the one
+  the pass resolved. `plan` makes no provider call for it and compares the Region
+  only.
   Use the rule of the scope check (`_deployment_changed`): the deployment is the
   `ci-burst:deployment` tag of the frozen request, and a row with no readable tag
   is unbound and stays in. Add no ledger column and no record field. A rename
   leaves the old rows behind as history (the drain-and-retain rule of the
-  lifecycle capability), and their workers are no evidence for the new name.
-- [x] 1.12 In `load_state`, take the clock of the run as the keyword argument
-  `now`, and drop a record whose `seen` is after it, whether its worker has ended
-  or not, with the note `state_rebuilt`. A record dated at the clock stays, as the
-  reader keeps it. `Exporter.run` passes its own clock, and a call without `now`
-  judges no record against a clock. Do not clamp the date and do not keep the
-  record: the reader refuses a whole file for such a record, and a worker that has
-  ended is not read again, so the file would stay `malformed` until the clock
-  caught up. The record of a listed instance is read again, within
-  `MAX_CONSOLE_READS`, and dated by that read. An instance that the provider no
-  longer lists leaves no evidence.
+  lifecycle capability), and their workers are no evidence for the new name. A
+  drained move to another Region or account does the same.
+- [x] 1.12 Keep a record whose `seen` is after the clock, with its registration
+  and its emitted markers, as before this change: a drop would lose a registration
+  that the console no longer shows. The reader calls the file `malformed`, so the
+  gate is open, until the clock reaches that date or a console read dates the
+  record again. Drop its exit marker, so it is no futile launch at that date. Keep
+  a record whose `registered` flag is true whatever its other registration values.
 - [x] 1.13 In `_recorded_operations`, the reader of the rows for the launch
   evidence, treat a frozen request nested past the decoder's limit
   (`RecursionError`) as unbound, so its row stays in the mapping. It is the only
@@ -280,14 +280,17 @@ instance identifiers and 32-character hexadecimal operation identifiers.
   further test fixes the rule on the row: the gate counts rows whose frozen
   request names this deployment, leaves out a row that names another, counts every
   row that names none, and counts none when every row names another deployment.
-- [x] 3.10 Clock tests. In `tests/test_export.py`, `load_state` drops a record
-  dated after the clock, whether its worker has ended or not, keeps a record dated
-  at the clock, and judges no record without a clock. After one run, a finished
-  record dated ahead no longer makes the file `malformed`, the three futile
-  workers beside it hold, and the run gave the dropped record no new time. A
-  dropped record of a listed instance is read again and dated by that read. In
-  `tests/test_controller.py`, the same two cases run from the exporter to the
-  next `apply`.
+  Move tests: the same ledger and record hold in the old Region or account and do
+  not hold `apply` in another one, nor `plan` in another Region; `plan` still
+  reports the hold for another account and makes no provider call.
+- [x] 3.10 Clock tests. In `tests/test_export.py`, a live worker whose stored
+  record is registered and dated after the clock, and whose final console holds
+  only the exit marker, stays registered, with no new count and no repeated event;
+  finished records dated after the clock keep the file `malformed` until the clock
+  reaches that date, and do not hold then. A registered record with a damaged or
+  missing registration value stays registered, with no new count and no repeated
+  event. In `tests/test_controller.py`, that worker and two futile
+  workers do not hold the next `apply`.
 - [x] 3.11 Decoder tests in `tests/test_controller.py`. A value that is not text
   and bytes that are not UTF-8 are unbound. An old terminal row whose request is
   nested past the decoder's limit, with no record, does not stop `plan` or
@@ -359,13 +362,10 @@ instance identifiers and 32-character hexadecimal operation identifiers.
   this deployment, how the pass reads the rows (see 2.6), and that a row that
   names another deployment is left out, and add the two residual cases that follow
   from these rules.
-- [x] 4.5 In `docs/operations.md`, state in "Worker evidence" that `export` drops
-  a record dated after the clock of its run, why (the reader refuses the whole
-  file for it, and a worker that has ended is not read again), what the run does
-  next and what it costs. State in the hold section that a rename does not carry
-  the hold over and that the rule compares the deployment of the row and not its
-  region or account. Correct the residual cases: a rename no longer mixes the
-  records, and a dropped record includes one dropped for its date.
+- [x] 4.5 In `docs/operations.md`, state in "Worker evidence" that `export` keeps
+  a record dated after the clock and how long the hold is then open. State in the
+  hold section that a rename, or a move to another Region or account, does not
+  carry the hold over, and that `plan` compares the Region only.
 
 ## 5. Verification
 

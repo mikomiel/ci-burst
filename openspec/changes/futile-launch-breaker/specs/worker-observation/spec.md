@@ -104,9 +104,13 @@ that has one writer (requirement "One writer per set of export files").
 - **AND** the controller's reader finds no hold in the record that the run writes
 
 #### Scenario: A record whose registration value cannot be kept is dropped
-- **WHEN** the record of an instance holds a `job_process` or `spot_interruption` of a shape that the command does not write, a `steps` list with an element that is not text, or a `registered` flag that is not true or false
+- **WHEN** the record of an instance whose `registered` flag is not true holds a `job_process` or `spot_interruption` of a shape that the command does not write, a `steps` list with an element that is not text, or a `registered` flag that is not true or false
 - **THEN** the command drops that record only and notes `state_rebuilt`
 - **AND** it does not keep the record with the value replaced by its default, because a worker that has ended is not read again and the run would write the record back under a fresh modification time as a futile launch that nobody observed
+
+#### Scenario: A record that shows registration is kept
+- **WHEN** the record of an instance has `registered` true and holds another registration value that the command cannot keep, or lacks another registration key
+- **THEN** the command keeps the record as registered, with its counters and its emitted markers
 
 #### Scenario: A dropped record is read again while the provider lists the instance
 - **WHEN** the record of an ended worker is dropped because its registration evidence cannot be kept, the provider still lists the instance, and the console shows that the worker registered
@@ -127,32 +131,11 @@ that has one writer (requirement "One writer per set of export files").
 - **THEN** the run reads at most `MAX_CONSOLE_READS` consoles and notes `console_read_deferred`
 - **AND** a record that waits for a later run is absent from the file that this run writes
 
-#### Scenario: A record dated after the clock of the run is dropped
-- **WHEN** the command loads a record whose `seen` is after the clock of its run, whether the worker has ended or not
-- **THEN** it drops that record only and notes `state_rebuilt`
-- **AND** a record whose `seen` equals the clock stays, as the brake's reader keeps it
-
-#### Scenario: A finished record dated ahead cannot keep the file malformed
-- **WHEN** a clock that was set back leaves the record of a finished worker dated after the clock of the run, beside the records of three futile workers, so that the brake's reader calls the file `malformed`
-- **THEN** after one successful run the brake's reader calls the file `fresh` and finds the hold that the three futile workers give
-- **AND** the run gave the dropped record no new time
-
-#### Scenario: A record dated ahead is read again while the provider lists the instance
-- **WHEN** the record of a listed instance is dropped because it is dated after the clock of the run
-- **THEN** the run reads that console again within its per-run read budget and dates the new record by that read
-- **AND** the record shows what the console shows now, and not what the dropped record showed
-
-#### Scenario: A record dated ahead of an unlisted instance is no evidence
-- **WHEN** the record of an instance is dropped because it is dated after the clock of the run, and the provider no longer lists the instance
-- **THEN** the run writes no record for it
-- **AND** the brake's reader has no evidence about that worker
-
-#### Scenario: A dropped record dated ahead costs only its own history
-- **WHEN** the command drops a record because it is dated after the clock of its run
-- **THEN** the cumulative counters count that worker again, and the run emits its markers again under their stable identities
-- **AND** a worker that still runs loses what earlier reads of its console found, because its record shows what the console shows now
-- **AND** a clock set back by more than the age of the newest records drops every record dated ahead in the same run, the records of live workers included
-- **AND** the command keeps every other record
+#### Scenario: A record dated after the clock is kept
+- **WHEN** the command loads a record whose `seen` is after the clock
+- **THEN** it keeps the record, its registration and its emitted markers
+- **AND** the brake reads the file as `malformed`, so the gate is open, until the clock reaches that date or a console read dates the record again
+- **AND** it drops the record's exit marker, so a worker that registers before that date is not outranked by a futile record with a wrong date
 
 #### Scenario: A dropped record costs only its own history
 - **WHEN** the command drops a record because its registration evidence cannot be kept

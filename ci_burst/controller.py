@@ -536,21 +536,27 @@ class Controller:
             return None
         return recorded
 
-    def _recorded_operations(self):
-        """Map each ledger operation of this deployment to its instance identifier, or ``None``.
+    def _recorded_operations(self, account=None):
+        """Map each ledger operation of this scope to its instance identifier, or ``None``.
 
         The launch evidence reader counts a worker only when this map holds its
         operation. A row whose frozen request names another deployment is the
         history that a rename leaves behind: its workers are no evidence for the
         deployment that replaced it, so the map leaves it out. A row with no
         readable deployment tag is not evidence of another deployment
-        (``_deployment_changed``), so it stays. ``apply`` calls this inside the
-        ledger transaction of its reconciliation, after that has settled its rows.
+        (``_deployment_changed``), so it stays. A row of another Region, or of an
+        account other than ``account``, is the history that a move leaves behind
+        and is left out as well. ``apply`` passes the account that its pass resolved
+        and calls this inside the ledger transaction of its reconciliation, after
+        that has settled its rows. ``plan`` knows no account and compares the Region
+        only.
         """
         if not self.ledger.available:
             return {}
         recorded = {}
         for operation in self.ledger.operations():
+            if operation.region != self.config.aws.region or account not in (None, operation.account):
+                continue
             try:
                 changed = self._deployment_changed(operation)
             except RecursionError:
@@ -698,7 +704,7 @@ class Controller:
     def _decide(self, observation, slot, recorded, *, deadline=None):
         """Return the decision block and the ordered candidate plans behind it.
 
-        ``recorded`` is the ledger's operations of this deployment, from the
+        ``recorded`` is the ledger's operations of this scope, from the
         operation identifier to its instance identifier (``_recorded_operations``).
         """
         self._check_deadline(deadline, PHASE_ADMISSION)
@@ -744,9 +750,8 @@ class Controller:
         # launch. Missing, unreadable, stale or malformed evidence keeps the gate
         # open, and every check below still applies to a launch it lets through.
         # A worker counts only when the ledger holds its operation under this
-        # deployment: reconciliation ignores a terminated instance that no
-        # operation names, and so does the brake. A rename leaves the old rows
-        # behind as history, and their workers are no evidence for the new name.
+        # scope (``_recorded_operations``): reconciliation ignores a terminated
+        # instance that no operation names, and so does the brake.
         # The reader reads the clock itself, after it has taken the file's
         # status, so a heartbeat that ``export`` refreshes in between is not
         # judged against an older time.
@@ -1285,7 +1290,7 @@ class Controller:
     def _reconcile(self, instances, account, *, deadline=None):
         """Reconcile durable operations with the complete owned inventory.
 
-        Return the slot, the discrepancies and the operations of this deployment
+        Return the slot, the discrepancies and the operations of this scope
         that the ledger holds, which the pass decides on.
         """
         self._check_deadline(deadline, PHASE_RECONCILE)
@@ -1404,7 +1409,7 @@ class Controller:
         slot = self._slot_from_state(state)
         if ignored:
             slot["ignored_discrepancies"] = ignored
-        return slot, discrepancies, self._recorded_operations()
+        return slot, discrepancies, self._recorded_operations(account)
 
     def _reconcile_present(self, operation, instance):
         # Attach the identity first: an uncertain launch whose first provider

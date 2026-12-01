@@ -2321,6 +2321,34 @@ class LaunchEvidenceContractTests(ExportCase):
                 self.assertEqual(note, "state_rebuilt")
                 self.assertEqual(sorted(state["instances"]), sorted(self.WORKER_IDS[1:]))
 
+    def test_a_record_that_shows_registration_is_kept_whatever_its_other_registration_values_are(self):
+        # A drop would lose a registration that the console no longer shows: three futile workers would then hold.
+        futile = [futile_record(NOW - age, index=index) for age, index in ((120, 2), (180, 3))]
+        damaged = [(field, value) for field, value in self.DAMAGED_EVIDENCE if field != "registered"]
+        absent = [(field, None) for field in ("steps", "job_process", "spot_interruption")]
+        for state in ("terminated", "running"):
+            for field, value in (*damaged, *absent):
+                with self.subTest(state=state, field=field, value=value):
+                    first = registered_record(NOW - 60, index=1, state=state, emitted=["exit:0"])
+                    if value is None:
+                        del first[field]
+                    else:
+                        first[field] = value
+                    self.write_workers([first, *futile])
+                    totals = json.loads(self.state_file.read_text())["totals"]
+                    console = "cloud-init: bootstrap exiting rc=0\n"
+                    exporter = self.build([self.owned(self.WORKER_IDS[0], 1)], {self.WORKER_IDS[0]: console})
+
+                    self.run_export(exporter, now=NOW)
+
+                    self.assertTrue(self.records()[self.WORKER_IDS[0]]["registered"])
+                    published = self.events_read() if self.events.exists() else []
+                    self.assertNotIn(f"{self.WORKER_IDS[0]}:exit:0", [event["id"] for event in published])
+                    self.assertEqual(json.loads(self.state_file.read_text())["totals"], totals)
+                    os.utime(self.state_file, (NOW, NOW))
+                    evidence = read_launch_evidence(self.state_file, NOW, ledger_holding(self.state_file))
+                    self.assertEqual((evidence.state, evidence.holds), ("fresh", False))
+
     def test_a_value_that_the_loader_keeps_with_its_evidence_does_not_drop_the_record(self):
         # The loader still repairs a value that it can keep without losing what the
         # reader decides from. A Spot notice is normalised, and a step that is not in
@@ -2463,85 +2491,53 @@ class LaunchEvidenceContractTests(ExportCase):
         for record in self.records().values():
             self.assertEqual(classify(record), REGISTERED)
 
-    # -- a record dated after the clock of the run ---------------------------------------
-    AHEAD_ID = "i-0123456789abcdea9"
-
-    def three_futile_workers(self, now):
-        """The records of three ended workers that never registered, the newest 60 seconds old."""
-        return [futile_record(now - 60 - 60 * index, index=index + 1) for index in range(3)]
-
-    def listed_workers(self):
-        """The provider's listing of the three workers of ``three_futile_workers``."""
-        return [self.owned(instance_id, index + 1) for index, instance_id in enumerate(self.WORKER_IDS)]
-
-    def test_the_loader_drops_a_record_dated_after_the_clock_of_the_run(self):
-        # The reader's comparison is ``seen > now``: a record dated at the clock is
-        # kept and one dated after it is dropped, whether its worker ended or not.
-        # Without a clock no record is judged against one.
-        self.write_workers(
-            [
-                futile_record(NOW, index=1),
-                futile_record(NOW + 1, index=2),
-                futile_record(NOW + 60, index=3, state="running", exit_code=None),
-            ]
+    # -- a record dated after the clock -----------------------------------------------------
+    def test_a_registered_record_dated_after_the_clock_is_kept(self):
+        # The console buffer of the ended worker holds only the exit marker, so the
+        # stored record alone shows that the worker registered.
+        worker = self.WORKER_IDS[0]
+        stored = futile_record(
+            NOW + 3600,
+            state="running",
+            exit_code=None,
+            errors=[],
+            steps=["mount-options", "register"],
+            registered=True,
+            emitted=["step:mount-options", "step:register"],
+            counted_registered=True,
+            counted_unregistered=False,
         )
+        self.write_workers([stored], ids=[worker])
+        before = json.loads(self.state_file.read_text())["totals"]
 
-        state, note = load_state(self.state_file, now=NOW)
+        result = self.run_export(self.build([self.owned(worker, 1)], {worker: "cloud-init: bootstrap exiting rc=0\n"}))
 
-        self.assertEqual(note, "state_rebuilt")
-        self.assertEqual(sorted(state["instances"]), sorted(self.WORKER_IDS[:1]))
-        state, note = load_state(self.state_file)
-        self.assertIsNone(note)
-        self.assertEqual(sorted(state["instances"]), sorted(self.WORKER_IDS))
+        record = self.records()[worker]
+        self.assertTrue(record["registered"])
+        self.assertEqual(record["seen"], NOW)
+        self.assertEqual(classify(record), REGISTERED)
+        self.assertEqual(json.loads(self.state_file.read_text())["totals"], before)
+        self.assertEqual([event["id"] for event in self.events_read()], [f"{worker}:exit:0"])
+        self.assertNotIn("state_rebuilt", result["notes"])
 
-    def test_a_finished_record_dated_ahead_of_the_clock_cannot_keep_the_file_malformed(self):
-        # A backward clock correction leaves a finished record dated ahead of the
-        # clock. The reader refuses the whole file for it, and a run never reads a
-        # finished record again, so every new file would be refused until the clock
-        # caught up. The run drops the record. The provider no longer lists the
-        # worker, so it leaves no evidence. It registered: a run that kept the
-        # record under a fresh time would make it the newest of four and lift the
-        # hold that the other three give.
-        now = time.time()
-        records = [*self.three_futile_workers(now), registered_record(now + 3600, index=9)]
-        self.write_workers(records, ids=[*self.WORKER_IDS, self.AHEAD_ID], mtime=now)
-        before = read_launch_evidence(self.state_file, now, ledger_holding(self.state_file))
-        self.assertEqual(before.state, "malformed")
-        exporter = self.build(self.listed_workers(), {})
+    def test_a_finished_record_dated_after_the_clock_is_no_evidence_at_that_date(self):
+        # A finished record is not read again, so it keeps its date. It loses its exit marker: at that date it would
+        # outrank a worker that registered before it.
+        ahead = NOW + 3600
+        records = [futile_record(ahead - age, index=age + 1) for age in range(3)]
+        self.write_workers(records)
+        listed = [self.owned(worker, index) for index, worker in enumerate(self.WORKER_IDS, start=1)]
+        exporter = self.build(listed, {})
 
-        result = self.run_export(exporter, now=now)
+        self.run_export(exporter)
 
-        evidence = read_launch_evidence(self.state_file, time.time(), ledger_holding(self.state_file))
-        self.assertEqual(evidence.as_dict(), {"state": "fresh", "considered": 3, "futile": 3})
-        self.assertTrue(evidence.holds)
-        self.assertEqual(sorted(self.records()), sorted(self.WORKER_IDS))
         self.assertEqual(self.console_read_calls(exporter), [])
-        self.assertIn("state_rebuilt", result["notes"])
-
-    def test_a_record_dated_ahead_of_the_clock_is_read_again_while_the_provider_lists_it(self):
-        # The stored record says that the worker never registered and the console
-        # shows that it did. The run reads that console and no other, and writes
-        # what the console shows, under the time of that read. The three records
-        # that are not dated ahead are kept without a read.
-        now = time.time()
-        records = [*self.three_futile_workers(now), futile_record(now + 3600, index=9)]
-        self.write_workers(records, ids=[*self.WORKER_IDS, self.AHEAD_ID], mtime=now)
-        exporter = self.build([*self.listed_workers(), self.owned(self.AHEAD_ID, 9)], {self.AHEAD_ID: CLEAN_BOOT})
-
-        result = self.run_export(exporter, now=now)
-
-        self.assertEqual(self.console_read_calls(exporter), [[self.AHEAD_ID]])
-        self.assertEqual(sorted(self.records()), sorted([*self.WORKER_IDS, self.AHEAD_ID]))
-        ahead = self.records()[self.AHEAD_ID]
-        self.assertEqual(ahead["seen"], now)
-        self.assertTrue(ahead["registered"])
-        self.assertEqual(classify(ahead), REGISTERED)
-        # The cost of a dropped record: the totals count the worker again.
-        self.assertEqual(json.loads(self.state_file.read_text())["totals"]["launches"], len(records) + 1)
-        evidence = read_launch_evidence(self.state_file, time.time(), ledger_holding(self.state_file))
-        self.assertEqual(evidence.as_dict(), {"state": "fresh", "considered": 3, "futile": 2})
-        self.assertFalse(evidence.holds)
-        self.assertIn("state_rebuilt", result["notes"])
+        kept = [{**record, "exit_code": None} for record in records]
+        self.assertEqual([self.records()[worker] for worker in self.WORKER_IDS], kept)
+        for now, state, holds in ((NOW, "malformed", False), (ahead - 1, "malformed", False), (ahead, "fresh", False)):
+            os.utime(self.state_file, (now, now))
+            evidence = read_launch_evidence(self.state_file, now, ledger_holding(self.state_file))
+            self.assertEqual((evidence.state, evidence.holds), (state, holds))
 
 
 class RecordCadenceTests(ExportCase):

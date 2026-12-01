@@ -51,7 +51,7 @@ The controller MUST refuse a launch with the reason `recent_launches_futile` whe
 - **AND** no operator action was taken
 
 ### Requirement: Only ended workers with an operation are classified
-The controller MUST classify a worker only from a record that shows the instance has ended, meaning a provider state of `terminated` or `stopped`, and that carries an operation identifier of the shape this deployment generates. The ledger MUST hold that operation, under the same instance when it names one, in a row that does not name another deployment. Any other record is no evidence and MUST NOT be counted.
+The controller MUST classify a worker only from a record that shows the instance has ended, meaning a provider state of `terminated` or `stopped`, and that carries an operation identifier of the shape this deployment generates. The ledger MUST hold that operation, under the same instance when it names one, in a row that names no other deployment, Region or (in `apply`) account. Any other record is no evidence and MUST NOT be counted.
 
 #### Scenario: The instance has not ended
 - **WHEN** a record shows the provider state `pending`, `running`, `shutting-down` or `stopping`, whatever else it shows
@@ -107,13 +107,18 @@ The controller MUST classify a worker only from a record that shows the instance
 - **WHEN** the ledger and the record of the previous scenario are read again with the old deployment name
 - **THEN** the gate holds
 
+#### Scenario: A move to another Region or account does not carry the hold over
+- **WHEN** a drained ledger and the record of its workers are kept through a move to another Region or account under the same deployment name, and the three newest workers of the old scope ended without registering
+- **THEN** `apply` launches in the new scope, and the same ledger and record still hold in the old one
+- **AND** `plan` compares the Region only, so it can still report the hold after a move to another account
+
 #### Scenario: A worker that the ledger does not hold takes no place among the newest three
 - **WHEN** the three newest ended workers are not in the ledger, and the three next older workers are futile and in the ledger
 - **THEN** the older three are the considered workers
 - **AND** the gate holds
 
 #### Scenario: Planning and applying count the same workers
-- **WHEN** `plan` and `apply` read the same record against the same ledger
+- **WHEN** `plan` and `apply` read the same record against the same ledger, and every row of the ledger holds the account that `apply` resolves
 - **THEN** both report the same `considered` and `futile` counts
 
 ### Requirement: An ended worker is registered or futile by its markers
@@ -218,7 +223,6 @@ The controller MUST read the evidence only from `observed.json` in the `export` 
 - **WHEN** the file's modification time is fresh and one record has a field that the gate reads with the wrong type, or a `seen` that is not a finite number or is after the controller clock
 - **THEN** the evidence state is `malformed` for the whole file
 - **AND** no record from that file is used
-- **AND** `export` drops a record with a `seen` after the clock of its run when it loads its own, so a file that it writes holds none
 
 #### Scenario: An instance key that `export` rejects
 - **WHEN** the file's modification time is fresh and one key of `instances` is not an instance identifier of the shape that `export` accepts
@@ -298,7 +302,7 @@ Every decision that reaches the gate MUST report `launch_evidence` with the evid
 - **THEN** it carries no `launch_evidence`
 
 #### Scenario: Planning reports the same hold as apply
-- **WHEN** `plan` reads the same unchanged record as an `apply`, the ledger matches the provider inventory and the `apply` has no unresolved intent to retry
+- **WHEN** `plan` reads the same unchanged record as an `apply`, the ledger matches the provider inventory, every row of the ledger holds the account that the `apply` resolves, and the `apply` has no unresolved intent to retry
 - **THEN** the plan reports the same `launch_evidence`, reason and `launch_count` that the `apply` would use
 - **AND** no launch intent, reservation or instance is created
 

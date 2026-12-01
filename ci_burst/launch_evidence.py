@@ -15,10 +15,11 @@ provider, queue or ledger call, and never raises.
 A worker counts only when the ledger records it for this deployment. The caller
 passes the operations that its pass reads from the ledger, as a mapping from the
 operation identifier to the instance identifier that the ledger holds for it, or
-``None`` while it holds none, and it leaves out each row whose frozen request
-names another deployment: a rename leaves such rows behind as history, and their
-workers are no evidence for the new name. A record whose operation is not in the
-mapping, or whose operation the ledger ties to another instance, is no evidence.
+``None`` while it holds none, and it leaves out each row of another scope (another
+deployment, Region or account): a rename or a move leaves such rows behind as
+history, and their workers are no evidence for the new scope. A record whose
+operation is not in the mapping, or whose operation the ledger ties to another
+instance, is no evidence.
 ``export`` writes the operation tag of any owned instance that the provider
 lists, and reconciliation ignores a terminated instance that no ledger operation
 names, so the tag alone does not show a launch of this deployment.
@@ -48,11 +49,9 @@ that the record of an ended worker lacks (``_registration_evidence_is_damaged``)
 The run reads the worker's console again while the provider lists the instance, and
 leaves no record when it does not: ``export`` never writes back, under a fresh
 heartbeat, a repaired record that shows no registration.
-A record dated after the controller clock drops the whole file as well, so
-``export`` drops such a record when it loads its own, against the clock of its
-run (``load_state``). The file that a run writes then holds no record that this
-reader refuses for its date, and a clock that ran backwards cannot keep it
-``malformed``.
+A record dated after the controller clock drops the whole file as well.
+``export`` keeps such a record, so the gate is open until the clock reaches that
+date or a console read dates the record again.
 The fields it reads, the record version and the rules that decide a shape are
 imported from ``export``; a contract test in ``tests/test_export.py`` fails when
 the two drift apart.
@@ -270,9 +269,7 @@ def _record_is_valid(record, now):
         return False
     # The exporter's own timestamp rule: a finite number that is not a boolean.
     seen = _number(record["seen"])
-    # A record dated after the clock is not the output of a run that kept to it.
-    # ``export`` applies the same comparison when it loads its record, so it never
-    # carries such a record into a file that this reader would refuse whole.
+    # The age of a record dated after the clock cannot be established.
     if seen is None or seen > now:
         return False
     for key in ("state", "operation"):

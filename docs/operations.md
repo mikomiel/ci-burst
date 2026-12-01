@@ -409,8 +409,7 @@ files it also reads. An ownership tag that is not one this deployment generated
 is omitted; a record, an instance key or a historical event line that no longer matches the
 schema — or that belongs to another deployment — is dropped (`state_rebuilt` or
 `events_pruned` in the result); a record with no usable retention timestamp is
-dropped rather than kept forever, and so is a record dated after the clock of the
-run (see the paragraph on dates below);
+dropped rather than kept forever;
 a ledger state outside the ledger's own vocabulary is counted as `invalid`
 (`ledger_state_unknown`). None of those is a failure: derived evidence that
 cannot be validated is discarded, not published.
@@ -426,7 +425,9 @@ a file that the hold would call `malformed` for either reason. A loader that kep
 the last value of a repeat could keep a futile record in place of a registered
 one, skip its finished console and rewrite the file with a fresh heartbeat.
 
-The same rule covers a stored value that bears on registration. The hold decides
+The same rule covers a stored value that bears on registration, except in a
+record whose `registered` flag is true: that flag alone makes it a registered
+worker, so `export` keeps the record. The hold decides
 `registered` or `futile` from the `registered` flag, the `steps` list,
 `job_process` and `spot_interruption`. When one of them is present and `export`
 cannot keep it, `export` drops the whole record of that instance and notes
@@ -441,27 +442,14 @@ futile launch that nobody observed.
 A key that is absent is the same damage. The hold refuses a record file in
 which a record lacks one of those four keys. A record file that an older
 version wrote lacks the keys that the version did not write yet. When the
-record of a worker that has ended lacks one of them, `export` drops that
-record and notes `state_rebuilt`, for the reason above. The first run that
-loads such a file drops the records of the workers that have ended, and reads
+record of a worker that has ended, and whose `registered` flag is not true, lacks
+one of them, `export` drops that record and notes `state_rebuilt`, for the reason
+above. The first run that loads such a file drops those records, and reads
 again, within its read budget, the consoles of those that the provider still
 lists. The record of a
 worker that has not ended may lack a key. While the provider lists the
 instance, the run reads its console again within its budget, and the console
 fills the key. Until then the hold counts no such worker.
-
-The same rule covers a date. The hold refuses a record file in which one record
-is dated after the controller clock. A clock that was set back leaves such a
-record, and a worker that has ended is not read again, so the record would stay.
-Every file that `export` wrote from then on would be `malformed` for the hold
-until the clock reached that date. `export` therefore compares each record with
-the clock of its own run when it loads the record. It drops a record dated after
-that clock, whether its worker has ended or not, and notes `state_rebuilt`. A
-record dated at the clock stays. `export` never gives a record a new date: only a
-read of the console dates a record, and the date is the time of that read. A
-clock set back by more than the age of the newest records leaves every record of
-that span dated ahead, so one run drops them all, the records of live workers
-with them.
 
 A dropped record has two outcomes. While the provider still lists the instance,
 the run reads its console again within the read budget, and the record shows what
@@ -478,6 +466,16 @@ name outside the vocabulary, keep the evidence that they carry. A bad `state`,
 `operation` or `exit_code` becomes null, and the record stays. The hold reads that
 value as no evidence for the record, so the repaired record cannot count as a
 futile launch.
+
+`export` keeps a record that is dated after the clock, with its registration and
+its emitted markers, and drops its exit marker: the date is wrong, and a futile
+record would otherwise outrank the workers that are read before the clock reaches
+it. The hold reads that file as `malformed`, so it is open,
+until the clock reaches the date or a console read of a worker that has not
+finished dates the record again. After a backward clock step, the hold is open
+for at most the size of that step. Retention counts from the date, so a finished
+record that damage dated far ahead keeps the hold open until that date or until
+the file is deleted.
 
 The command never calls Forgejo and never mutates a resource, so it keeps working
 when the queue or the admission path is the thing that is broken.
@@ -1791,7 +1789,8 @@ pass reads the operation rows from the ledger that it has open. `plan` reads the
 beside its state block. `apply` reads them at the end of reconciliation, inside
 the transaction that has settled its rows and read the slot. The hold adds one
 read of the open connection, no provider call and no schema change. A row counts
-when its frozen request does not name another deployment. The deployment is the
+when its frozen request does not name another deployment and it holds the
+configured Region and, in `apply`, the account that the pass resolved. The deployment is the
 one that the scope check reads, the `ci-burst:deployment` tag of the frozen
 request. A row with no readable tag is unbound, as in that check, and it counts.
 `export` writes the operation tag of any owned instance that the provider lists,
@@ -1808,8 +1807,8 @@ ownership; [Change the deployment name](deployment.md#change-the-deployment-name
 and `export` keeps the records of their workers until its seven-day retention
 drops them. The hold leaves those rows out, so those workers are no evidence for
 the new name, and `plan` and `apply` admit under it as under any new deployment.
-The hold compares the deployment of the row and nothing else of its scope: it
-does not compare the region or the account of the row.
+A drained move to another Region or account does not carry the hold over either;
+`plan` resolves no account and compares the Region only.
 
 The rule uses three fixed values. They are not configuration and there is no off
 switch.
@@ -1838,7 +1837,7 @@ state is `fresh`. The states, in the order they are tested:
 | `missing` | no file at the path |
 | `unreadable` | the file cannot be opened or read, is not a regular file (a FIFO, a directory) or is a link, or the reader failed in a way it did not foresee |
 | `stale` | the modification time is more than 600 seconds old, or after the controller clock. The reader reads the clock after it has taken the file's status from the open descriptor, so a heartbeat that `export` refreshes while the pass reads is not after the clock; the age, the record dates and the window all use that one reading |
-| `malformed` | larger than 16 MiB, not UTF-8 JSON (a `NaN`, `Infinity` or `-Infinity` constant counts as not JSON), a JSON object that names a member twice at any level (a decoder keeps only the last value, and `export` never writes one; `export` refuses a constant and a repeat in the same way when it loads its own record, § Worker evidence), another record version, or one record with a bad field the hold reads (a `seen` after the controller clock is one), an instance key that `export` rejects, or a registration marker (`job_process`, `spot_interruption`) of a shape that `export` does not write. The hold drops the whole file. When `export` loads its own record, it drops only the record that holds such a value, the record of an ended worker that lacks a registration key, and a record dated after the clock of its run (§ Worker evidence) |
+| `malformed` | larger than 16 MiB, not UTF-8 JSON (a `NaN`, `Infinity` or `-Infinity` constant counts as not JSON), a JSON object that names a member twice at any level (a decoder keeps only the last value, and `export` never writes one; `export` refuses a constant and a repeat in the same way when it loads its own record, § Worker evidence), another record version, or one record with a bad field the hold reads (a `seen` after the controller clock is one), an instance key that `export` rejects, or a registration marker (`job_process`, `spot_interruption`) of a shape that `export` does not write. The hold drops the whole file. When `export` loads its own record, it drops a record that it cannot keep, and not the file (§ Worker evidence) |
 | `fresh` | the hold is evaluated |
 
 Only `fresh` evidence can hold. Every other state admits as if the hold did not
@@ -1884,22 +1883,18 @@ Known residual cases:
   scrolled out, and then ended through the exit path before any later marker
   reads as futile. Three such workers hold admission for at most one window.
 - A registered worker that still runs does not clear a hold.
-- A record that `export` dropped, for a damaged registration value or for a date
-  after the clock of its run, is rebuilt from its console alone while the
-  provider lists the instance. The first case above applies to it: a
-  registration line that has scrolled out of the console reads as futile. A
-  worker that still runs also loses what earlier reads of its console found, and
-  a clock set back by more than the age of the newest records drops the records
-  of all live workers at once.
+- A record that `export` dropped for a damaged registration value is rebuilt from
+  its console alone while the provider lists the instance. The first case above
+  applies to it: a registration line that has scrolled out of the console reads
+  as futile. A worker that still runs also loses what earlier reads of its
+  console found.
 - A ledger operation that names no instance counts every record that carries its
   tag. The controller launches one instance for each operation, so two such
   records need a tag that the controller did not write.
 - Records carry no deployment name, so the hold takes the deployment from the
   ledger row of the operation, and a rename does not mix their evidence. A row with no readable
   deployment tag is unbound and counts for every name; the controller never
-  writes such a row. The hold does not compare the region or the account of a
-  row, so a worker that ended under another region or credential route of the
-  same deployment name still counts until it leaves the window.
+  writes such a row.
 - `export` reads at most 16 consoles per run, so heavy turnover defers some
   records to later runs.
 - Only the shipped first-boot script prints the markers. Workers of another
@@ -1912,7 +1907,8 @@ Known residual cases:
 
 There is no acknowledgement command, and `status` does not report the hold,
 because it builds no admission decision. For a pass that reaches new admission,
-`plan` reports the same hold as `apply`. A pass with an unresolved launch intent
+`plan` reports the same hold as `apply`, unless the ledger holds rows of another
+account, which only `apply` leaves out. A pass with an unresolved launch intent
 differs: `apply` retries that intent before it reaches the gate, so a hold does
 not stop the retry, while `plan` does not resume and, with a free slot, can
 report the hold (§ Claim grace). Two levers exist, and neither is a clean resume:

@@ -30,7 +30,7 @@ Nothing in `_decide` looks at how earlier workers ended.
 | Record | `observed.json` in the `export` directory beside the ledger, at `<dirname(state.database)>/export/observed.json`. `export` saves it before the textfile and advances its modification time last, on every successful run. |
 | Ended | The record's provider state is `terminated` or `stopped`. These are the two states after which `export` reads the console no more, so the record is finished and its `seen` time no longer changes. |
 | Registration evidence | The record shows the registration step, a step that the shipped first-boot script prints only after registration, a one-job process outcome or a Spot interruption notice. |
-| Recorded | The record has an operation identifier of the shape that this deployment generates, and the ledger holds that operation for this deployment. A row is of this deployment unless its frozen request names another one. When the ledger names an instance for the operation, the record is filed under that instance. |
+| Recorded | The record has an operation identifier of the shape that this deployment generates, and the ledger holds that operation for this deployment. A row is of this deployment unless its frozen request names another one, and it must hold the configured Region and, in `apply`, the account of the pass. When the ledger names an instance for the operation, the record is filed under that instance. |
 | Registered | Ended, recorded, shows registration evidence. |
 | Futile | Ended, recorded, shows the exit marker and no registration evidence. |
 | No evidence | Any other record. It is never counted. |
@@ -134,7 +134,7 @@ the gate.
 | Not ended | No evidence | The record can still change. |
 | No operation identifier of this deployment | No evidence | It names no launch that this controller made. |
 | An operation that the ledger does not hold, or holds under another instance | No evidence | The controller has no record of that launch, and reconciliation ignores the instance. |
-| An operation that the ledger holds for another deployment | No evidence | A rename leaves the old rows as history, and their workers are no evidence for the new name. |
+| An operation that the ledger holds for another deployment, Region or account | No evidence | A rename or a move leaves the old rows as history, and their workers are no evidence for the new scope. |
 
 ## Why a worker needs a ledger operation
 
@@ -165,8 +165,11 @@ a rename leaves the old rows in the ledger as history (the drain-and-retain rule
 of the lifecycle capability), and `export` keeps the records of their workers for
 seven days. Without it, three futile workers of the old name would hold the new
 name for up to one window, although a drained ledger is to serve a new
-deployment with normal admission. The row already stores the deployment, so the
-rule adds no ledger column, record field or provider call.
+deployment with normal admission. A drained move to another Region or account
+leaves such rows too, so a row must also hold the configured Region and, in
+`apply`, the account that the pass resolved; `plan` resolves no account and
+compares the Region only. The row already stores all three, so the rule adds no
+ledger column, record field or provider call.
 
 The controller reads the rows once for the gate. `plan` reads them beside its
 state block, and `apply` reads them at the end of reconciliation, in the same
@@ -186,7 +189,7 @@ no operation, so the gate counts no worker and stays open.
 | Is a window edge inside? | Yes. An age of at most 3600 seconds is inside. | One rule for both edges. |
 | What does a tie do? | The considered set takes every worker equal to the third. | The verdict never depends on opaque instance identifiers, and a tie that hides a registered worker opens the gate. |
 | How is freshness judged? | By the file's modification time, at most 600 seconds old. | Version 2 of the record has no generation time. `export` saves the file before the textfile, under the modification time of the record that it read, or the epoch when it read none, and advances that time as its last step, after the event file (when the run has events to add or the file exists) and the textfile, on every successful run, so the time is a heartbeat of the command's own work, and a refused, failed or stopped run lets it age. The heartbeat does not cover the publication of the textfile into the collector's directory, which the unit does afterwards (see "Failure behaviour"). The reader takes the time from the open descriptor, so a replacement by `export` cannot pair one file's time with another file's content. It reads the controller clock after that, before it reads the content, and judges the age, the date of each record and the window against that one reading: a reading taken before the open would see a heartbeat or a `seen` that `export` wrote in between as dated after the clock, and the hold would open. |
-| What is a time after the controller clock? | The file is `stale`. A record with such a `seen` makes the file `malformed`. `export` drops such a record when it loads its own, against the clock of its run. | An age that cannot be established is not evidence. A clock that was set back leaves a finished record dated ahead, and `export` never reads a finished record again, so without the drop every file that it wrote would stay `malformed` until the clock caught up. |
+| What is a time after the controller clock? | The file is `stale`. A record with such a `seen` makes the file `malformed`. `export` keeps such a record and drops its exit marker. | An age that cannot be established is not evidence, so a futile record with a wrong date must not outrank the workers that are read before the clock reaches it. The gate is open until the clock reaches that date, or a console read of a worker that has not finished dates the record again. After a backward clock step, the gate is open for at most the size of that step. Retention counts from the date, so it does not remove the record before the date: a finished record that damage dated far ahead keeps the gate open until that date or until the file is deleted. |
 
 A rebuilt record is stamped with the time of the run that rebuilds it. `export`
 selects the owned instances that the provider still lists, which is about the last
@@ -194,15 +197,6 @@ hour of ended workers, and reads at most `MAX_CONSOLE_READS` (16, live workers
 first) of their consoles in one run. It defers the surplus ended workers to later
 runs while the provider still lists them. A rebuild therefore re-dates the evidence that those
 reads recover and can renew a hold for up to one window.
-
-A record dated after the clock of the run is dropped when the run loads it. The
-test is the reader's own, `seen` after `now`, so a record dated at the clock
-stays. The run does not clamp the date to its own clock: that would give an
-observation that no console read made a fresh time, so it could take a place among
-the newest three and hide older evidence. It does not keep the record either,
-because the reader refuses the whole file for it. While the provider lists the
-instance, the run reads its console again and dates the new record by that read.
-An instance that the provider no longer lists leaves no evidence.
 
 ## What the gate does under a persistent fault
 
@@ -267,9 +261,8 @@ spend or access.
 | `export` loads a record that holds `NaN`, `Infinity` or `-Infinity`, or that names a JSON member twice | The loader decodes with the two refusals that the reader uses. They are `export`'s own and the reader imports them, so the two cannot disagree on these two refusals. The loader takes the branch for a file that does not decode: it drops the file whole, notes `state_rebuilt` and starts from an empty record. The emitted history and the cumulative counters start again, as when the record is deleted, and the run reads again the consoles that it selects within its per-run read budget (`MAX_CONSOLE_READS`, 16, live workers first). It cannot keep the last value of a repeat: that would keep a futile record in place of a registered one, skip its finished console and rewrite the file with a fresh heartbeat, so the next pass would hold on evidence that nobody read. |
 | The file is not UTF-8 JSON, has another version, or holds a record with a bad field (a `seen` after the controller clock is one) | `malformed`. The whole file is dropped, because a skipped record could leave older futile records among the newest three. |
 | An `instances` key that `export` rejects, or a `job_process` or `spot_interruption` value that `export` cannot write | `malformed`. The reader asks the rule that `export` applies when it loads its own record, so a record under a key that is not an instance identifier, or an empty list read as registration evidence, cannot steer the gate. |
-| `export` loads a record with a registration value that it cannot keep (a `job_process` or `spot_interruption` of a shape that it does not write, a `steps` list with an element that is not text, or a `registered` flag that is not true or false), or the record of an ended worker that lacks `registered`, `steps`, `job_process` or `spot_interruption` | The loader drops that record only and notes `state_rebuilt`. It does not keep the record with the value replaced by its default, or with a default for the key. An ended worker is not read again, so the default shows no registration, and the next run would write the record back under a fresh heartbeat as a futile launch that nobody observed. While the provider still lists the instance, the run reads its console again within its per-run read budget, so the record shows what the console shows now. An instance that the provider no longer lists leaves no record and is no evidence. The cost is the cost of any dropped record: the cumulative counters count the worker again, and the run emits its markers again under their stable identities. A value that the loader keeps with the evidence it carries, such as a Spot notice that it normalises or a `steps` list from which it removes an unknown name, does not drop the record. The record of a worker that has not ended may lack a key. While the provider lists the instance, the run reads its console again within its per-run read budget, and the console fills the key. Until then the hold counts no such worker. A record file that an older version wrote lacks the keys that the version did not write yet, so the first run that loads it drops the records of the workers that have ended. |
-| `export` loads a record dated after the clock of its run | The loader drops that record only, whether its worker has ended or not, and notes `state_rebuilt`. It neither clamps the date to the clock nor keeps the record. The reader refuses a whole file for such a record, and an ended worker is not read again, so a kept record would leave every new file `malformed` until the clock caught up. While the provider lists the instance, the run reads its console again within its per-run read budget, and the record is dated by that read. An instance that the provider no longer lists leaves no evidence. The cost is the cost of any dropped record, and a worker that still runs loses what earlier reads of its console found. A clock set back by more than the age of the newest records leaves every record of that span dated ahead, so one run drops them all, the records of live workers with them. |
-| A record's operation is not among the ledger's operations of this deployment, or the ledger names another instance for it | The record is no evidence and takes no place among the newest three. An operation that no row holds and an operation whose row names another deployment are treated alike. An empty ledger, or none for `plan`, leaves no evidence, so the gate stays open. |
+| `export` loads a record with a registration value that it cannot keep (a `job_process` or `spot_interruption` of a shape that it does not write, a `steps` list with an element that is not text, or a `registered` flag that is not true or false), or the record of an ended worker that lacks `registered`, `steps`, `job_process` or `spot_interruption` | A record whose `registered` flag is true is kept, because that flag alone makes it a registered worker. Any other record: the loader drops that record only and notes `state_rebuilt`. It does not keep the record with the value replaced by its default, or with a default for the key. An ended worker is not read again, so the default shows no registration, and the next run would write the record back under a fresh heartbeat as a futile launch that nobody observed. While the provider still lists the instance, the run reads its console again within its per-run read budget, so the record shows what the console shows now. An instance that the provider no longer lists leaves no record and is no evidence. The cost is the cost of any dropped record: the cumulative counters count the worker again, and the run emits its markers again under their stable identities. A value that the loader keeps with the evidence it carries, such as a Spot notice that it normalises or a `steps` list from which it removes an unknown name, does not drop the record. The record of a worker that has not ended may lack a key. While the provider lists the instance, the run reads its console again within its per-run read budget, and the console fills the key. Until then the hold counts no such worker. A record file that an older version wrote lacks the keys that the version did not write yet, so the first run that loads it drops the records of the workers that have ended and whose `registered` flag is not true. |
+| A record's operation is not among the ledger's operations of this deployment, or the ledger names another instance for it | The record is no evidence and takes no place among the newest three. An operation that no row holds and an operation whose row names another deployment, Region or account are treated alike. An empty ledger, or none for `plan`, leaves no evidence, so the gate stays open. |
 | A record's provider state is null, or text outside the known six | That record has not ended. The file stays usable. `export` writes `unknown` for a state it cannot label, turns it into null when it next loads the record, and keeps that null until the record is pruned. It replaces a bad `operation` or `exit_code` by null in the same way and keeps the record, because the reader reads null there as no evidence for that record. A registration value is the exception: see the row for a value that `export` cannot keep. |
 | The file's owner-only mode denies a reader that runs as another user | `unreadable`. `export` creates the file through a temporary file, which is owner-only. |
 | `export` refused its last run, or its unit stopped | The file ages and reads as `stale` after 600 seconds. |
@@ -296,7 +289,7 @@ refusal does, so the unit records a non-zero exit while the gate holds.
 report, and evaluating the gate there would add a second code path for one
 decision. For a pass that reaches new admission, `plan` reports the same hold as
 `apply`, because both call `_decide`; `apply` first retries an unresolved intent,
-which `plan` does not.
+which `plan` does not, and `plan` still counts the rows of another account.
 
 ## Alternatives
 
@@ -331,14 +324,6 @@ which `plan` does not.
 - Store the deployment in each record and filter on it. Declined: a new field
   changes the version of the record and the contract between `export` and the
   reader, for a fact that the ledger row already holds.
-- Make the reader skip a record that is dated after its clock. Declined: the
-  reader refuses the whole file for any bad record, because a skipped record can
-  leave older futile records among the newest three. The fault is in the writer,
-  which carried such a record forward, so `export` changes.
-- Clamp the date of such a record to the clock of the run, or keep it as it is.
-  Declined: a clamp gives an observation a time that no console read made, and
-  keeping the record leaves the reader refusing the whole file. `export` drops
-  the record, and a console read dates its replacement (see "The clock").
 - Fail closed on a missing record. Declined for the reasons above.
 - Order records by `first_seen`. Declined: it can be null, and it is not the
   clock that the exporter's own retention uses.
@@ -392,13 +377,11 @@ image runs, the blunt lever above is the only way to open the gate early.
   Spend is unaffected.
 - A registered worker that still runs does not clear a hold. The bound is the same
   window.
-- A record that `export` dropped, for registration evidence that it cannot keep
-  or for a date after the clock of its run, is rebuilt from its console alone
-  while the provider lists the instance. A registration line that has scrolled
-  out of the console reads as futile, as in the flood case above. A worker that
-  still runs also loses what earlier reads of its console found. A clock set back
-  by more than the age of the newest records drops the records of all live
-  workers at once, and the cumulative counters count each of them again.
+- A record that `export` dropped, for registration evidence that it cannot keep,
+  is rebuilt from its console alone while the provider lists the instance. A
+  registration line that has scrolled out of the console reads as futile, as in
+  the flood case above. A worker that still runs also loses what earlier reads of
+  its console found.
 - A record whose `state` or `operation` the loader replaced by null is not
   classified, so it takes no place among the newest three, whatever its worker
   did. When it is the one worker that registered, three older futile workers
@@ -409,10 +392,7 @@ image runs, the blunt lever above is the only way to open the gate early.
   records need a tag that the controller did not write.
 - Records carry no deployment name. The gate takes the deployment from the ledger
   row of the operation, so a rename does not mix their evidence. A row with no readable deployment tag is
-  unbound and counts for every name; the controller never writes such a row. The
-  gate does not compare the region or the account of the row, so a worker of the
-  same deployment name that ended under another region or credential route still
-  counts until it leaves the window.
+  unbound and counts for every name; the controller never writes such a row.
 - Evidence lags the end of a worker by about one export interval. `export` also
   reads at most 16 consoles per run, so heavy turnover defers some records to later
   runs.

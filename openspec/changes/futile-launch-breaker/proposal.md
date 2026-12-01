@@ -20,8 +20,9 @@ The allowance still bounds spend, but every launch in the window can be wasted
   The controller reads it and never writes it. A worker counts as futile only
   when its record shows that the instance ended, shows the bootstrap's exit
   marker, and shows no sign of registration, and when the ledger holds the
-  worker's operation for this deployment. A rename therefore starts without the
-  hold of the old name.
+  worker's operation for this deployment, Region and account. A rename or a move
+  therefore starts without the hold of the old scope; `plan` compares the Region
+  and not the account.
 - The gate sits in `_decide`, after the earlier wait reasons and before the
   launch template is read. It is a refusal like `budget_allowance_exhausted`,
   and the command exits 2 as it does for any refusal.
@@ -30,10 +31,8 @@ The allowance still bounds spend, but every launch in the window can be wasted
 - The worker-observation requirement that the record never influences admission
   is narrowed to allow this one read-only use. It now also binds `export` to
   save the record before it replaces the textfile, so that the textfile never
-  carries a total that the record lacks, to advance the record's modification
-  time last, on every successful run, and to drop a record that is
-  dated after the clock of its run when it loads the record, so that one date set
-  ahead by a clock that was corrected cannot keep every new file `malformed`.
+  carries a total that the record lacks, and to advance the record's modification
+  time last, on every successful run.
 - Every decision that reaches the gate reports `launch_evidence`.
 - The operator, deployment and container guides describe the gate, its limits
   and its one blunt lever.

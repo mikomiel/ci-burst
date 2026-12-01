@@ -460,7 +460,7 @@ def _read_record(path):
         return UNREADABLE_RECORD, (0, 0)
 
 
-def load_state(path, *, now=None):
+def load_state(path):
     """Return ``(state, note)``; an unusable record is replaced, not repaired.
 
     Nested types are validated here rather than at first use: a record that
@@ -490,17 +490,10 @@ def load_state(path, *, now=None):
     the cumulative totals count the worker again, and the run emits its markers
     again under their stable identities.
 
-    One record is dropped, and the note is ``state_rebuilt``, when it is dated
-    after ``now``, the clock of the run. The reader refuses a whole file for one
-    record dated after its own clock, and a worker that ended is not read again,
-    so a record that an earlier clock stamped ahead would keep every new file
-    ``malformed`` until the clock caught up. Without the record, the run reads the
-    console again while the provider lists the instance and stamps only what it
-    read, and an instance that it no longer lists leaves no evidence. The run
-    never gives an observation a time it did not make. The cost is that of any
-    dropped record, and the evidence that a live worker's record held from earlier
-    reads is lost with it: the record shows what the console shows now. Without
-    ``now`` no record is judged against a clock.
+    A record dated after the clock is kept, with its registration and its emitted
+    markers; the launch evidence reader refuses the file until the clock reaches
+    that date or a console read dates the record again. The run drops the exit
+    marker of such a record, so it is no futile launch when the clock gets there.
 
     The file is read once, as ``_read_record`` reads it. An entry that exists and
     cannot be read is replaced as well, and the note is ``state_rebuilt``: a link,
@@ -508,10 +501,10 @@ def load_state(path, *, now=None):
     the cumulative counters start again, as for a deleted file. A directory at the
     path reads the same way, and the run then fails when it saves the record.
     """
-    return _state_from(_read_record(path)[0], now)
+    return _state_from(_read_record(path)[0])
 
 
-def _state_from(content, now):
+def _state_from(content):
     """``load_state`` for the content that ``_read_record`` returned."""
     empty = {"version": STATE_VERSION, "console_reads": 0, "totals": _empty_totals(), "instances": {}}
     if content is None:
@@ -551,11 +544,6 @@ def _state_from(content, now):
         # A record without a usable timestamp can never age out, so retention
         # would keep it forever. Drop it rather than leak it.
         if record_value["seen"] is None:
-            rebuilt = True
-            continue
-        # The reader's own comparison (``seen > now``): a record that it would
-        # refuse is not carried into a file that it would then refuse whole.
-        if now is not None and record_value["seen"] > now:
             rebuilt = True
             continue
         if changed:
@@ -718,7 +706,12 @@ def _registration_evidence_is_damaged(record):
     ``operation`` and ``exit_code``) are not here: the reader reads the value that
     the loader drops from one of them as no evidence for that record, so the
     repaired record cannot count as a futile launch.
+
+    A record with ``registered`` true is not damaged, whatever its other values
+    are: that flag alone makes it a registered worker, and a drop would lose it.
     """
+    if record.get("registered") is True:
+        return False
     state = record.get("state")
     if isinstance(state, str) and state in CONSOLE_FINAL_STATES and _lacks_registration_key(record):
         return True
@@ -881,8 +874,8 @@ class Exporter:
         self._ledger = ledger
 
     def run(self, *, events_file, metrics_file, state_file, now=None):
-        # The locks come before the clock: a run that waited would otherwise
-        # judge the records of the run before it against an older clock.
+        # The locks come before the clock, so a run that waited does not date its
+        # reads before those of the run that it waited for.
         with _directory_locks(state_file, events_file, metrics_file):
             return self._run(events_file, metrics_file, state_file, now)
 
@@ -908,10 +901,14 @@ class Exporter:
         # The record is read once. The state and the times that the record is
         # saved under come from the same read.
         content, times = _read_record(state_file)
-        state, note = _state_from(content, current)
+        state, note = _state_from(content)
         if note is not None:
             summary.notes.append(note)
         prune_state(state, current)
+        for record in state["instances"].values():
+            # The date is wrong, so the record must not outrank the workers that are read before the clock reaches it.
+            if record["seen"] > current:
+                record["exit_code"] = None
 
         # A console carries evidence only while it can still change: a live
         # worker's buffer grows, and a terminal one is finished after the first

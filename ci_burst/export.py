@@ -805,8 +805,12 @@ def _ended_value(value, seen, state):
 
     The first such read of a record written before this field existed was its last
     read, because an ended record was never read again: ``seen`` dates it. A value
-    after ``seen`` or one that is not a timestamp is replaced the same way.
+    after ``seen`` or one that is not a timestamp is replaced the same way. A
+    record that lost its state keeps no end either: the reader needs the state,
+    and a kept end must not make that record evidence.
     """
+    if state is None:
+        return None
     ended = _number(value)
     if ended is not None and seen is not None and ended <= seen:
         return ended

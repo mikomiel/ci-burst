@@ -2121,6 +2121,31 @@ class LaunchEvidenceContractTests(ExportCase):
         self.assertLessEqual(POST_REGISTRATION_STEPS, STEP_NAMES)
         self.assertNotIn("register", POST_REGISTRATION_STEPS)
 
+    def test_a_reread_of_an_ended_registered_worker_keeps_its_date_and_the_hold(self):
+        # An older worker registered and was killed before its exit marker; three newer
+        # workers are futile and hold admission. The provider still lists all four, and
+        # their consoles are empty. The registered worker is read again for a late Spot
+        # notice; moving its ``seen`` ahead of the three would open the hold without new
+        # evidence.
+        ids = [f"i-0123456789abcf{index:03x}" for index in range(4)]
+        killed = registered_record(
+            NOW - 600, index=1, exit_code=None, job_process=None, emitted=["step:mount-options", "step:register"]
+        )
+        futile = [futile_record(NOW - 300 + index, index=index + 2) for index in range(3)]
+        self.write_workers([killed, *futile], ids=ids)
+        holding = read_launch_evidence(self.state_file, NOW, ledger_holding(self.state_file))
+        self.assertTrue(holding.holds)
+        for minute in (1, 2):
+            now = NOW + minute * 60
+            exporter = self.build([self.owned(worker, index + 1) for index, worker in enumerate(ids)], {})
+            self.run_export(exporter, now=now)
+            self.assertEqual(self.console_read_calls(exporter), [[ids[0]]])
+            self.assertEqual(self.records()[ids[0]]["seen"], NOW - 600)
+            os.utime(self.state_file, (now, now))
+            evidence = read_launch_evidence(self.state_file, now, ledger_holding(self.state_file))
+            self.assertEqual(evidence.as_dict(), holding.as_dict())
+            self.assertTrue(evidence.holds)
+
     def test_a_late_console_holds_only_once_the_provider_publishes_it(self):
         # Three short workers ended before the provider published their consoles. The
         # empty reads are no evidence; the later reads show the exit marker without a

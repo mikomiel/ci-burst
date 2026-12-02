@@ -398,8 +398,12 @@ provider lists it. Such a read publishes only new markers. A published exit
 marker counts too, so a damaged or future-dated record whose exit code the loader
 cleared is finished: its console is not read again and it stays no evidence.
 Live workers are read first, so the growing consoles are never the ones deferred.
-Ended workers follow: never-read workers first, then the oldest read first, so
-that no ended worker takes the place of another one in each run. A `stopped`
+Ended workers follow: unregistered ones before registered ones, and in each
+group never-read workers first, then the oldest read first, so that no open
+count waits behind another worker in each run. A registered ended worker is read
+again only for a late Spot notice, and that read keeps its date: the futile-launch
+brake ranks ended workers by it, so a later date would open a hold without a new
+launch. A `stopped`
 worker counts as live for its first read in that state and as ended after it.
 
 A run whose unfinished non-terminal candidates fit within the budget but whose

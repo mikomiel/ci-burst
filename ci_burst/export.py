@@ -897,7 +897,8 @@ class Exporter:
         if note is not None:
             summary.notes.append(note)
         # Before retention, so that an expired record is still counted. A run that
-        # refuses or fails later persists none of this.
+        # refuses persists none of this; a run whose metrics write fails keeps it,
+        # because the record is saved before the textfile.
         _count_vanished(state, {item.instance_id for item in instances}, current)
         prune_state(state, current)
         for record in state["instances"].values():
@@ -911,9 +912,12 @@ class Exporter:
         candidates = [item for item in instances if not _read_finished(state, item)]
         # Live workers first: their consoles are the ones still growing, so every
         # live worker fits whenever the live candidates fit the whole budget.
-        # Termination history waits for the remaining capacity, never-read workers
-        # first and then the oldest read first, so no ended worker starves another.
-        candidates.sort(key=lambda item: (_is_history(state, item), _last_read(state, item)))
+        # Termination history waits for the remaining capacity: workers whose count
+        # is still open before registered ones, which keep their date, then
+        # never-read workers and the oldest read first, so no open count starves.
+        candidates.sort(
+            key=lambda item: (_is_history(state, item), _is_registered(state, item), _last_read(state, item))
+        )
         # The one condition worth refusing: more unfinished live candidates than
         # the whole budget means live evidence cannot be covered in one run.
         unread_live = [item for item in candidates if not _is_history(state, item)]
@@ -1065,8 +1069,13 @@ def _merge_record(record, instance, facts, now, provider_state):
     A console buffer scrolls, an instance ages out, and a provider read can come
     back empty. Evidence that was observed once stays observed: absence now is
     not proof that the marker never existed.
+
+    A registered worker that an earlier read saw ended keeps its date. The
+    futile-launch brake ranks ended workers by it, and a later read of such a
+    worker, for a late Spot notice, is no newer launch.
     """
-    record["seen"] = now
+    if not (record.get("registered") and record.get("state") in CONSOLE_FINAL_STATES):
+        record["seen"] = now
     record["state"] = provider_state
     record["zone"] = _match(ZONE_PATTERN, instance.availability_zone)
     record["instance_type"] = _instance_type(instance.instance_type)
@@ -1141,6 +1150,11 @@ def _is_history(state, instance):
     return provider_state == "terminated" or (
         provider_state in CONSOLE_FINAL_STATES and _ended_record(state, instance) is not None
     )
+
+
+def _is_registered(state, instance):
+    record = state["instances"].get(instance.instance_id)
+    return record is not None and record["registered"]
 
 
 def _last_read(state, instance):

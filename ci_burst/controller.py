@@ -45,7 +45,9 @@ from .config import ZoneCandidate
 from .cost import CostModel
 from .credit import evidence as credit_evidence
 from .errors import DeadlineRefusal, PASS_DEADLINE_EXCEEDED, ProviderRefusal, Refusal, StateRefusal
+from .export import default_record_path
 from .forgejo import ForgejoObserver
+from .launch_evidence import read_launch_evidence
 from .ledger import Ledger, current_window
 from .money import format_money
 
@@ -212,12 +214,14 @@ class Controller:
             result["decision"] = "refused"
             return result
         result["slot"] = slot
+        # Read beside the state above and before the queue call, as the state was.
+        recorded = self._recorded_operations()
         observation = self._observe_or_refuse(result)
         if observation is None:
             result["decision"] = "refused"
             return result
         result["observation"] = observation.as_dict()
-        decision, _ = self._decide(observation, slot)
+        decision, _ = self._decide(observation, slot, recorded)
         result.update(decision)
         if result["decision"] == "launch_ready":
             result["decision"] = "would_launch"
@@ -255,7 +259,7 @@ class Controller:
                 return self._deferred(result, PHASE_RECONCILE)
             try:
                 with self.ledger.transaction():
-                    slot, discrepancies = self._reconcile(instances, account, deadline=deadline)
+                    slot, discrepancies, recorded = self._reconcile(instances, account, deadline=deadline)
             except DeadlineRefusal:
                 return self._deferred(result, PHASE_RECONCILE)
             if discrepancies:
@@ -294,7 +298,7 @@ class Controller:
                 return result
             result["observation"] = observation.as_dict()
             try:
-                decision, plans = self._decide(observation, slot, deadline=deadline)
+                decision, plans = self._decide(observation, slot, recorded, deadline=deadline)
             except DeadlineRefusal:
                 return self._deferred(result, PHASE_ADMISSION)
             # Every earlier mutating phase returns on its own action and the
@@ -532,6 +536,37 @@ class Controller:
             return None
         return recorded
 
+    def _recorded_operations(self, account=None):
+        """Map each ledger operation of this scope to its instance identifier, or ``None``.
+
+        The launch evidence reader counts a worker only when this map holds its
+        operation. A row whose frozen request names another deployment is the
+        history that a rename leaves behind: its workers are no evidence for the
+        deployment that replaced it, so the map leaves it out. A row with no
+        readable deployment tag is not evidence of another deployment
+        (``_deployment_changed``), so it stays. A row of another Region, or of an
+        account other than ``account``, is the history that a move leaves behind
+        and is left out as well. ``apply`` passes the account that its pass resolved
+        and calls this inside the ledger transaction of its reconciliation, after
+        that has settled its rows. ``plan`` knows no account and compares the Region
+        only.
+        """
+        if not self.ledger.available:
+            return {}
+        recorded = {}
+        for operation in self.ledger.operations():
+            if operation.region != self.config.aws.region or account not in (None, operation.account):
+                continue
+            try:
+                changed = self._deployment_changed(operation)
+            except RecursionError:
+                # No other step decodes every terminal row. A request nested past the
+                # decoder's limit is unbound here, as one with no readable tag is.
+                changed = None
+            if changed is None:
+                recorded[operation.id] = operation.instance_id
+        return recorded
+
     def _observe_or_refuse(self, result):
         try:
             return self.observer.observe()
@@ -666,8 +701,12 @@ class Controller:
             if operation["state"] in COVERING_STATES and now - operation["created_at"] < grace
         )
 
-    def _decide(self, observation, slot, *, deadline=None):
-        """Return the decision block and the ordered candidate plans behind it."""
+    def _decide(self, observation, slot, recorded, *, deadline=None):
+        """Return the decision block and the ordered candidate plans behind it.
+
+        ``recorded`` is the ledger's operations of this scope, from the
+        operation identifier to its instance identifier (``_recorded_operations``).
+        """
         self._check_deadline(deadline, PHASE_ADMISSION)
         reasons, notes = [], []
         limit = slot["limit"]
@@ -707,6 +746,21 @@ class Controller:
             reasons.append("awaiting_claim")
             return decision, ()
         requested = min(uncovered, free)
+        # A one-way brake: the record that ``export`` writes can only withhold a
+        # launch. Missing, unreadable, stale or malformed evidence keeps the gate
+        # open, and every check below still applies to a launch it lets through.
+        # A worker counts only when the ledger holds its operation under this
+        # scope (``_recorded_operations``): reconciliation ignores a terminated
+        # instance that no operation names, and so does the brake.
+        # The reader reads the clock itself, after it has taken the file's
+        # status, so a heartbeat that ``export`` refreshes in between is not
+        # judged against an older time.
+        evidence = read_launch_evidence(default_record_path(self.config.state.database), self.clock, recorded)
+        decision["launch_evidence"] = evidence.as_dict()
+        if evidence.holds:
+            decision["decision"] = "refused"
+            reasons.append("recent_launches_futile")
+            return decision, ()
         templates = self._templates(decision, deadline=deadline)
         if templates is None:
             decision["decision"] = "refused"
@@ -1234,7 +1288,11 @@ class Controller:
         return True
 
     def _reconcile(self, instances, account, *, deadline=None):
-        """Reconcile durable operations with the complete owned inventory."""
+        """Reconcile durable operations with the complete owned inventory.
+
+        Return the slot, the discrepancies and the operations of this scope
+        that the ledger holds, which the pass decides on.
+        """
         self._check_deadline(deadline, PHASE_RECONCILE)
         operations = {operation.id: operation for operation in self.ledger.operations()}
         nonterminal = {operation.id: operation for operation in self.ledger.nonterminal_operations()}
@@ -1347,10 +1405,11 @@ class Controller:
             instance = by_operation.get(operation.id)
             if instance is not None:
                 self._reconcile_present(operation, instance)
-        slot = self._slot_from_state(self._read_state(required=True))
+        state = self._read_state(required=True)
+        slot = self._slot_from_state(state)
         if ignored:
             slot["ignored_discrepancies"] = ignored
-        return slot, discrepancies
+        return slot, discrepancies, self._recorded_operations(account)
 
     def _reconcile_present(self, operation, instance):
         # Attach the identity first: an uncertain launch whose first provider

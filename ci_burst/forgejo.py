@@ -31,7 +31,14 @@ CONTRACT = "forgejo-17.0.1-runners-jobs"
 #: The endpoint is owner-scoped in Forgejo 17.0.1, the same requirement the
 #: runner-jobs endpoint carries, so the controller's existing token serves both.
 RUNNERS_CONTRACT = "forgejo-17.0.1-runners"
-RUNNER_STATUSES = frozenset({"active", "offline"})
+
+#: The three statuses Forgejo 17.0.1 gives a registration (``models/actions/runner.go``):
+#: ``offline`` has not been seen for one minute, ``idle`` is connected with no task
+#: activity for ten seconds, and ``active`` is connected with recent task activity.
+#: A connected runner is ``active`` or ``idle``, so both count as an active
+#: registration. Any other value makes the whole snapshot unreadable.
+RUNNER_CONNECTED_STATUSES = frozenset({"active", "idle"})
+RUNNER_STATUSES = RUNNER_CONNECTED_STATUSES | {"offline"}
 
 #: Statuses the qualified contract understands. A record with any other value
 #: makes runnable semantics unproven for the whole observation, so demand is
@@ -107,7 +114,10 @@ class Runners:
     Counts only: a registration is evidence that *some* worker registered, not
     that this deployment launched it, and no field here links a registration to
     a job attempt. The ephemeral counts are the fleet's own workers because the
-    shipped bootstrap registers an ephemeral runner.
+    shipped bootstrap registers an ephemeral runner. ``active`` and
+    ``ephemeral_active`` count every connected registration, whether Forgejo
+    reports it ``active`` or ``idle``; ``offline`` and ``ephemeral_offline``
+    count the rest.
     """
 
     contract: str
@@ -581,10 +591,7 @@ class ForgejoSource:
         if not name or name.startswith("/") or ".." in name.split("/"):
             raise ObservationRefusal("FORGEJO_UNEXPECTED_SHAPE", "branch name escapes the repository")
         body = self._get(self._api("/branches/" + urllib.parse.quote(name, safe="/")))
-        try:
-            payload = json.loads(body.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            raise ObservationRefusal("FORGEJO_INVALID_JSON") from None
+        payload = _decode_json(body, "FORGEJO_INVALID_JSON")
         commit = payload.get("commit") if isinstance(payload, dict) else None
         sha = commit.get("id") if isinstance(commit, dict) else None
         if not isinstance(sha, str) or not _COMMIT_SHA.fullmatch(sha):
@@ -667,11 +674,26 @@ def _safe_identifier(value):
     return value if _IDENTIFIER.fullmatch(value) else "<redacted>"
 
 
-def _parse_records(body):
+def _refuse_constant(name):
+    raise ValueError(name)
+
+
+def _decode_json(body, reason):
+    """Decode a response, or refuse it with ``reason``.
+
+    ``ValueError`` covers text that is not UTF-8, text that is not JSON (the
+    constants ``NaN`` and ``Infinity`` that Python reads are not JSON) and an
+    integer longer than the interpreter converts. ``RecursionError`` is a nesting
+    deeper than it follows.
+    """
     try:
-        payload = json.loads(body.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        raise ObservationRefusal("FORGEJO_INVALID_JSON") from None
+        return json.loads(body.decode("utf-8"), parse_constant=_refuse_constant)
+    except (ValueError, RecursionError):
+        raise ObservationRefusal(reason) from None
+
+
+def _parse_records(body):
+    payload = _decode_json(body, "FORGEJO_INVALID_JSON")
     if payload is None:
         # The server marshals its Go nil slice as JSON null when the label
         # filter matches nothing. That is a verified empty queue, not a shape
@@ -719,10 +741,7 @@ def _record(record, index):
 
 
 def _parse_runners(body):
-    try:
-        payload = json.loads(body.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        raise ObservationRefusal("FORGEJO_RUNNERS_INVALID_JSON") from None
+    payload = _decode_json(body, "FORGEJO_RUNNERS_INVALID_JSON")
     if payload is None:
         # A nil slice marshals as JSON null: a verified empty registration list.
         return []
@@ -740,7 +759,8 @@ def _runner_record(record, index):
         raise ObservationRefusal("FORGEJO_RUNNERS_UNEXPECTED_SHAPE", f"{where}.name must be a non-empty string")
     status = record.get("status")
     if not isinstance(status, str) or status not in RUNNER_STATUSES:
-        raise ObservationRefusal("FORGEJO_RUNNERS_UNKNOWN_STATUS", where)
+        # The value is never echoed: a response field can hold any text, a secret included.
+        raise ObservationRefusal("FORGEJO_RUNNERS_UNKNOWN_STATUS", f"{where} status is not recognized")
     labels = record.get("labels")
     if not isinstance(labels, list) or any(not isinstance(label, str) or not label for label in labels):
         raise ObservationRefusal("FORGEJO_RUNNERS_UNEXPECTED_SHAPE", f"{where}.labels must be an array of labels")
@@ -751,7 +771,12 @@ def _runner_record(record, index):
 
 
 def _reduce_runners(records):
-    """Count registrations by status and by the ephemeral flag.
+    """Count registrations by connection and by the ephemeral flag.
+
+    A registration is connected when Forgejo reports it ``active`` or ``idle``,
+    and counts once, as active. ``_runner_record`` has already refused every
+    status outside ``active``, ``idle`` and ``offline``, so a registration that
+    is not connected is offline.
 
     The shipped bootstrap registers an ephemeral runner, so only those counts
     describe this deployment's own workers; a persistent runner on the same
@@ -760,14 +785,15 @@ def _reduce_runners(records):
     total = active = offline = ephemeral_total = ephemeral_active = ephemeral_offline = 0
     for index, record in enumerate(records):
         status, ephemeral = _runner_record(record, index)
+        connected = status in RUNNER_CONNECTED_STATUSES
         total += 1
-        if status == "active":
+        if connected:
             active += 1
         else:
             offline += 1
         if ephemeral:
             ephemeral_total += 1
-            if status == "active":
+            if connected:
                 ephemeral_active += 1
             else:
                 ephemeral_offline += 1

@@ -176,8 +176,7 @@ standard-library tests run without the SDK, a token or a cloud account.
 python -m ci_burst plan   --config deployment.toml   # observation only
 python -m ci_burst apply  --config deployment.toml   # may launch the configured fleet
 python -m ci_burst status --config deployment.toml   # evidence, no mutation
-python -m ci_burst export --config deployment.toml \
-                          --metrics-file /var/lib/prometheus/node-exporter/ci-burst.prom
+python -m ci_burst export --config deployment.toml --state-file PATH --events-file PATH --metrics-file PATH
 python -m ci_burst reap   --config deployment.toml   # expired resources, no launch
 python -m ci_burst reap   --config deployment.toml --apply
 ```
@@ -199,13 +198,31 @@ console of the instances this deployment owns and turns the shipped first-boot
 markers into two artefacts:
 
 ```sh
-python -m ci_burst export --config deployment.toml \
-  --metrics-file /var/lib/prometheus/node-exporter/ci-burst.prom \
-  [--events-file PATH] [--state-file PATH]
+python -m ci_burst export --config deployment.toml --state-file PATH \
+  --events-file PATH --metrics-file PATH
 ```
 
-The two optional paths default to `<ledger directory>/export/`, as
-`worker-events.ndjson` and `observed.json`.
+`--state-file` and `--events-file` default to `observed.json` and
+`worker-events.ndjson` in `<ledger directory>/export/`: the unit's files.
+
+**One writer.** A set of export files (the record, the event file, the metrics
+textfile and the collector file that the unit publishes it to) has one writer:
+the shipped unit `ci-burst-export.service`. For a manual export of that set, run
+`systemctl start ci-burst-export.service`; systemd runs one instance of the unit
+at a time, its publication step included. A `ci-burst export` command run
+outside the unit names its own `--state-file`, `--events-file` and
+`--metrics-file` and does not write the unit's collector file. Any other sharing
+is unsupported, and the guarantees of this section do not hold for it.
+
+Each run opens the directory of each of its files to lock it and to sync a
+rename into it, so the exporter must be able to read each directory as well as
+write and search it. A directory it cannot read stops the run with exit 1 before
+it reads or replaces any file.
+
+Each run reads the event file without blocking and without following a link.
+Only a missing event file is an empty stream; a run that cannot read an existing
+one, or finds a link, a FIFO or a directory there, exits 1 before it replaces
+any file.
 
 ### The event stream
 
@@ -284,9 +301,14 @@ rewrite is also what makes rotation and the size bound possible.
 
 Delivery is at least once. `id` is derived from the instance and the marker, so
 a repeat after a crash between publishing an event and saving the dedupe record
-carries the same identity and a consumer can drop it. The dedupe record keeps
-what was already emitted and is pruned after seven days; deleting it loses the
-history and the cumulative counters, never a decision.
+carries the same identity and a consumer can drop it. `export` publishes the
+events, then saves the dedupe record before it replaces the textfile. A run that
+cannot write the textfile keeps the record that it saved, so the next run does
+not emit those events again. The dedupe record keeps what was
+already emitted and is pruned after seven days; deleting it loses the history and
+the cumulative counters. It can change a decision in one way only: `apply` and
+`plan` read the record as a brake after repeated futile launches (§ Futile launch
+hold).
 
 ### The metrics textfile
 
@@ -294,7 +316,17 @@ Every series carries the deployment label. `ci_burst_worker_launches_total`,
 `ci_burst_worker_registered_total` and `ci_burst_worker_unregistered_total` are
 cumulative counters kept separately from the expiring per-instance records, so
 they do not fall when an instance ages out of the provider's record window or
-when a record is pruned. `ci_burst_worker_unregistered_total` counts a worker
+when a record is pruned. `export` saves the record, which holds the totals,
+before it replaces the textfile, so a textfile never carries a total that the
+record lacks, and that holds for a collector that reads `--metrics-file` itself
+as well as for the shipped unit. Only a lost, damaged or unreadable dedupe
+record (deleted, or replaced by `export` because it cannot read or load it)
+restarts a counter. `export` reads the record once per run, without blocking and
+without following a link, and treats a read that fails, even for a moment, a
+link or a FIFO as a damaged record, which it replaces.
+After such a reset the textfile of an earlier run can hold higher totals until a
+run replaces it.
+`ci_burst_worker_unregistered_total` counts a worker
 without the registration marker in two cases: its console showed an exit marker,
 or a read observed it `terminated` or `stopped`, the provider no longer lists it
 and its last read is more than one hour old. The second case is late by design:
@@ -309,7 +341,29 @@ in neither counter, if it showed no registration. `ci_burst_spend_micros`, `ci_b
 read-only ledger, are gauges in micro-units, and are omitted — with a
 `ledger_omitted` note in the JSON result — when it cannot be read.
 `ci_burst_export_last_run_timestamp_seconds` is what a consumer uses to detect a
-stopped exporter.
+stopped exporter, and a consumer sees a new value only after the textfile reaches
+the collector. `export` saves the dedupe record, then replaces the textfile at
+`--metrics-file`, then advances the record's modification time, which is the
+heartbeat that `apply` reads (§ Futile launch hold). A run that cannot save the
+record exits 1 before it replaces the textfile. A run that cannot replace the
+textfile keeps the record that it saved, under the modification time of the
+record that it read, or the epoch when it read none, and exits 1. Either way the
+record is not refreshed, so it ages, and the failed unit shows it. In the shipped unit,
+`--metrics-file` is in the state directory and `ExecStartPost` publishes the
+textfile into the collector's directory. systemd runs `ExecStartPost` only after
+`export` exits 0, so a failed run publishes nothing: the collector's timestamp
+does not advance. A unit that fails at the publication has already advanced the
+record's modification time, and the collector's timestamp does not advance
+either. Where `--metrics-file` names the collector's own file (direct mode, as in
+the commands above), the collector reads each textfile as soon as `export`
+replaces it, and a textfile that it has read never carries a total that a later
+run lowers: the record already holds it. A run that read its record and then
+stops after it replaced the textfile, or cannot replace it, leaves the record
+level with the textfile or ahead of it, under the modification time that it read,
+and a later run writes totals that are not lower, even when an instance has left
+the provider's inventory in between. A run that could not read its record
+restarts the counters, as for a deleted record (see above), and saves the new
+record under the epoch.
 
 ### Bounds
 
@@ -369,12 +423,73 @@ Every input is validated before it is republished, because the command rewrites
 files it also reads. An ownership tag that is not one this deployment generated
 is omitted; a record, an instance key or a historical event line that no longer matches the
 schema — or that belongs to another deployment — is dropped (`state_rebuilt` or
-`events_pruned` in the result); a record with no usable retention timestamp is
-dropped rather than kept forever;
+`events_pruned` in the result), but a damaged registration value does not drop its
+record (below); a record with no usable retention timestamp is dropped rather than
+kept forever;
 a ledger state outside the ledger's own vocabulary is counted as `invalid`
 (`ledger_state_unknown`). None of those is a failure: derived evidence that
-cannot be validated is discarded, not published. The
-command never calls Forgejo and never mutates a resource, so it keeps working
+cannot be validated is discarded, not published.
+
+The same rule covers the decoding of the record. `export` refuses a record file
+that holds `NaN`, `Infinity` or `-Infinity`, or in which a JSON object names a
+member twice, at any level. It writes neither. It drops such a file whole and
+notes `state_rebuilt`, so the emitted history and the cumulative counters start
+again, as when the record is deleted, and the run reads again the consoles that
+it selects within its read budget. The launch hold reads the same file with the
+same two refusals (§ Futile launch hold), so `export` carries no record over from
+a file that the hold would call `malformed` for either reason. A loader that kept
+the last value of a repeat could keep a futile record in place of a registered
+one, skip its finished console and rewrite the file with a fresh heartbeat.
+
+A record whose registration evidence is damaged stays in the file. The hold
+decides `registered` or `futile` from the `registered` flag, the `steps` and
+`emitted` lists, `job_process` and `spot_interruption`. Damage is a key that is
+absent, or a value that `export` cannot keep: a `job_process` whose outcome and
+status disagree, a `spot_interruption` of a shape that `export` does not write, a
+`steps` or `emitted` list with an element that is not text, or a `registered` flag
+that is not true or false.
+The hold refuses such a file (§ Futile launch hold). `export` keeps the record
+with its valid values, its emitted markers and its counted flags, so no counter
+counts the launch, or what a flag already counts, again, and no marker that was
+emitted is emitted again. It reads a `registered` flag that is not true or false
+as true when Python counts the value as true, as before. A record file that an
+older version wrote lacks the keys that the version did not write yet, and the
+same rule covers it.
+
+A published marker in `emitted` (the registration step, a later step, a job outcome
+or a Spot notice) is registration evidence too, for `export` and for the hold, so a
+registration survives the loss of its own field. A record whose registration step
+was published is registered and counted.
+
+When the record shows no registration evidence, `export` also clears its
+exit marker, if it has one, and notes `state_rebuilt`. A worker that has ended is not read again,
+so with the marker the record would be a futile launch that nobody observed.
+Without it, the hold reads the record as no evidence. When registration evidence
+survives, the worker stays registered and the record keeps its exit marker.
+
+While the provider lists a worker that had not ended, the run reads its console
+again within its read budget. That read can fill the keys and supply the exit
+marker again. The limit is a record that lost its only registration marker and its
+published marker: it is no evidence, and three other futile workers can still hold, because
+lost evidence cannot be recovered.
+
+Some repairs are not damage. A Spot notice whose registration identifier `export`
+normalises, and a `steps` list from which it removes a name outside the
+vocabulary, keep the evidence that they carry. A bad `state`, `operation` or
+`exit_code` becomes null, and the record stays. The hold reads that value as no
+evidence for the record, so the repaired record cannot count as a futile launch.
+
+`export` keeps a record that is dated after the clock, with its registration and
+its emitted markers, and drops its exit marker: the date is wrong, and a futile
+record would otherwise outrank the workers that are read before the clock reaches
+it. The hold reads that file as `malformed`, so it is open,
+until the clock reaches the date or a console read of a worker that has not
+finished dates the record again. After a backward clock step, the hold is open
+for at most the size of that step. Retention counts from the date, so a finished
+record that damage dated far ahead keeps the hold open until that date or until
+the file is deleted.
+
+The command never calls Forgejo and never mutates a resource, so it keeps working
 when the queue or the admission path is the thing that is broken.
 
 ### Fleet snapshot
@@ -385,6 +500,23 @@ token as the queue and reports `running_attempts` (running jobs whose labels the
 worker supports, from the same queue response), `active_registrations` and
 `offline_registrations` (ephemeral registrations only), and
 `idle_registrations = max(0, active - running)`.
+
+Forgejo reports each registration as `active`, `idle` or `offline`. A connected
+runner is `active` or `idle`: `active` had task activity in the last ten
+seconds, and `idle` had none. Both count in `active_registrations`. An `offline`
+runner counts in `offline_registrations`. No registration counts twice.
+`idle_registrations` is still the estimate above. It is not the number of
+registrations that Forgejo reports as `idle`, and no metric is added for that
+status.
+
+Any status other than these three refuses the whole read with
+`FORGEJO_RUNNERS_UNKNOWN_STATUS`. A status that is not a string, and a missing
+status, are refused the same way. A response that is not JSON, or that the JSON
+decoder cannot read, is refused with `FORGEJO_RUNNERS_INVALID_JSON`.
+The snapshot is then unavailable for that pass, as for any refused read, and is
+never a zero count. The detail gives only the zero-based position of the
+registration in the list, for example `runner 2 status is not recognized`; no
+part of the value is echoed. The match is exact, so `Idle` is refused.
 
 The two endpoints are read separately and are not atomic: the snapshot can show
 more running attempts than active registrations, and the result then carries a
@@ -455,9 +587,11 @@ comparison.
 
 Attempts are deduplicated by `handle`. A retry is a new handle and remains
 distinguishable. ci-burst never assigns, requeues or reserves a job, and it does
-not promise exclusivity merely because it observed a record. Untrusted response
-values (status, handle) are never echoed in refusal details; an echoed handle
-must match a bounded identifier shape or is reported as `<redacted>`.
+not promise exclusivity merely because it observed a record. Untrusted values of
+the queue response (status, handle) are never echoed in refusal details; an
+echoed handle must match a bounded identifier shape or is reported as
+`<redacted>`. The registration list has its own rule: see
+[Fleet snapshot](#fleet-snapshot).
 
 ### Qualifying live support
 
@@ -699,8 +833,7 @@ A refusal prevents what its reason code names: the start of a build, a promotion
 a write. It does not undo what the run did before it declined. An applying pass
 reconciles first, so before it refuses a start (`IMAGE_MIN_INTERVAL`,
 `IMAGE_DAILY_CAP` or another answer of [When a build starts](#when-a-build-starts))
-it can have ended a leftover builder, deleted a stray archive, run retention and
-written the state file, the event file and the metrics textfile. When the pass
+it can have ended a leftover builder, deleted a stray archive, run retention and written the state file, the event file and the metrics textfile. When the pass
 returns its refusal as a result, the run also records the pin evidence; the
 `reconcile`, `retention` and `pin_evidence` of the result say what it did. A refusal
 that a pass raises can follow the same reconcile. On the promotion path,
@@ -727,18 +860,41 @@ Two refusals belong to the start itself and count no failure:
 `IMAGE_CREDENTIAL_SHORT` (the role session would not outlive the archive URL, or its expiry is unknown, see
 [deployment.md](deployment.md#image-build-role-and-source-identity-optional)) and
 `IMAGE_BUILD_ALREADY_ACTIVE`. A pass checks both before it writes the build row
-and again just before the launch. A wrong input is raised, not answered, and
+and again just before the launch. One rule applies in a new start, in a stage done again
+and in the launch: a deadline decides before the outcome of any call that takes time.
+These calls are the read of the build template, the lookup of the credential, the upload,
+the presign and the listing of the builders. A stage done again reaches its checks of the
+inputs and the gate after reads that took time, the pin read among them, so they count
+too. When one of them has returned, with a result
+or with a refusal, the pass reads both deadlines again before it acts on the outcome:
+before it writes the row, before it uploads, before it launches and before a refusal
+ends the row. The build deadline decides first, and a build that is out of time ends with
+`CONSOLE_BLIND` instead, a counted failure. A pass that is at or after its own deadline
+launches nothing. A build that has a row stays `building` for the next pass to stage
+again. A new start has no row yet: it writes none, and the pass ends with
+`pass_deadline_exceeded` instead of answering `refused`. So `IMAGE_CREDENTIAL_SHORT` ends
+a row only when neither deadline has passed, even when a slow call has left the role
+session too short for the archive URL. One outcome is not read this way: a listing that
+shows a builder is refused with `IMAGE_BUILD_ALREADY_ACTIVE` whenever it returns. The order
+of that refusal and a deadline is tracked in
+[#232](https://github.com/mikomiel/ci-burst/issues/232). Each read, upload part, presign and
+launch call of a stage takes the earlier of the two deadlines, so no call starts after one that
+returned at or after the build deadline. A call starts where the AWS client calls the SDK
+operation: the client reads the cutoff there, and first before it resolves credentials,
+and signing or a credential refresh inside the SDK can delay the request after that
+check. A wrong input is raised, not answered, and
 nothing is launched: the gate (`IMAGE_GATE_REQUIRED`), the forge on the branch or
 basis reads (`IMAGE_SOURCE_FORBIDDEN`, `IMAGE_BRANCH_UNPROTECTED`, `IMAGE_BASIS_PATH_MISSING`)
 or the build launch template (`IMAGE_BUILD_TEMPLATE_UNSAFE`). The gate is checked
 before the template, so an unsafe template never hides a missing gate. A stage done
 again is the exception for its input rechecks: a changed digest, a missing gate or
 opt-out, and an unsafe template verdict end its row and are answered `refused`
-(below), while a refused basis-file read is raised and leaves the row. Once those
-rechecks pass, the stage runs the same staging and launch checks as a first stage:
+(below). The recheck of the digest reads no basis file of the forge, so a slow
+or unavailable forge cannot hold the stage. Once those rechecks pass, the stage runs the same staging and launch checks as a first stage:
 a start refusal such as `IMAGE_CREDENTIAL_SHORT` ends the row `refused` without a
 failure, and a definite refusal of the archive request ends it as a failed build,
-counted, with exit `1`. A pass that
+counted, with exit `1`. Both hold only when neither deadline has passed when the
+refused call returns: a deadline decides first. A pass that
 finds a build in flight runs and settles it even without a gate; a launch that
 pass would then make is refused with `IMAGE_GATE_REQUIRED`, answered `refused`,
 and counts no failure.
@@ -746,17 +902,31 @@ and counts no failure.
 A pass deadline can end a pass after the build row is written and before the
 builder is launched. The next pass stages that build again. Past the build deadline
 it ends the build `failed` with `CONSOLE_BLIND` instead, a counted failure; before
-it, the pass first checks its inputs: the basis files at the row's own commit, the warm and gate commands,
-`strip_components` and the script must still give the row's digest. A different
-digest ends the row `failed` with `IMAGE_INPUTS_CHANGED`. The gate command is in
-the digest, so removing a configured gate ends the row this way too. A file that
+it, the pass first checks its inputs: the hashes of the basis files that the row
+recorded when it was inserted, the warm and gate commands, `strip_components` and
+the script must still give the row's digest, and the configured `basis_paths` must
+be the recorded set. A different digest or a different set of paths ends the row
+`failed` with `IMAGE_INPUTS_CHANGED`. No basis file is read again: the files at a
+commit do not change. A row whose recorded hashes are missing or malformed is
+damaged state, raised as `IMAGE_STATE_UNREADABLE` when neither deadline has passed,
+and is not read from the forge instead. Malformed includes an empty path, a path that `basis_paths` could never
+hold (a control character, a `..` or a leading `/`, or a lone surrogate, which is
+no text in UTF-8 and which the TOML file cannot spell), more paths than `basis_paths`
+takes, and a path that the stored text names twice, whatever its values. That is
+damage and not a changed input, so the row stays as it is: it is not ended and its
+archive is not deleted. The error names the row and never a path or a value, and the
+insert of a row refuses such a map too. The gate command is in the digest, so
+removing a configured gate ends the
+row with `IMAGE_INPUTS_CHANGED` too. A file that
 lost the opt-out of a row inserted under `allow_no_gate` keeps the digest and ends
 the row with `IMAGE_GATE_REQUIRED`; an unsafe build template then ends it with
 `IMAGE_BUILD_TEMPLATE_UNSAFE`. Each is answered `refused`, counts no failure, writes
-no `image_build_failed` event and tries to delete the row's archive. A refused read of a basis file, a `404` included, ends
-the pass and leaves the row for the next pass: the commit cannot have lost the
-file, so a `404` there can be an unavailable route. A pass past the build deadline
-that reaches its deadline check ends the row instead. `lifetime_seconds` and `snapshot_seconds` are not in the digest: a
+no `image_build_failed` event and tries to delete the row's archive, when neither deadline
+has passed as the checks return. Wherever a deadline cuts the stage, the rule above
+decides: at or after the build deadline the pass ends the build `failed` with
+`CONSOLE_BLIND` and tries to delete the archive, and when only the pass deadline has
+passed, the row stays and the next pass stages it again.
+`lifetime_seconds` and `snapshot_seconds` are not in the digest: a
 stage that launches renders them from the file as it reads it then.
 
 A build that has no verdict by `build_deadline_seconds` ends `failed` in a pass that
@@ -798,7 +968,8 @@ blocks the state again, so a recovered build has one attempt.
 
 A build that works ends as a candidate: an image tagged for this deployment, and a
 new version of the worker launch template (`aws.launch_template_name`) that copies
-the version the TOML pins now and changes `ImageId` only. The pass reads both
+the version the TOML pinned when the pass first asked for it and changes `ImageId`
+only. The row records that template and pin, so a retry sends the same request. The pass reads both
 versions back and compares the whole `LaunchTemplateData`. A difference in any
 field but `ImageId` ends the build `failed` with `TEMPLATE_DRIFT`; the event names
 the fields and never a value. The new version is inert. It is not the default
@@ -879,6 +1050,58 @@ with `PROMOTE_FILE_STALE` when it has none, so no journal row is resolved and no
 pin is written from a stale view. A replaced file that another hard link still
 names is not detected: do not keep hard links to the deployment TOML.
 
+#### Operator contract while an image command runs
+
+ci-burst expects this of the operator while an image command runs (`image run`,
+`image promote` or `image status --refresh`). You do not:
+
+- hand-edit a setting of the deployment file other than the pin;
+- replace or re-link the deployment file or the path that `--config` names;
+- swap a bind mount;
+- move, restore or replace the image state directory.
+
+A hand edit of the pin itself follows the pause rule above: pause any scheduler of
+image runs and wait until no `image run --apply` is running before you make one.
+
+Setting `enabled = false` to stop the image path is the one edit you may make while
+a command runs. It does not stop that command: follow
+[Rolling back an image](#rolling-back-an-image) and wait until no `image run --apply` runs.
+
+ci-burst still makes these checks. The text above and the reason codes below give
+the detail:
+
+- A command that reads the deployment file to resolve a journal row, to promote or
+  to roll back refuses with `PROMOTE_FILE_STALE` when the open file has no name
+  left. When the deletion rule reads the file through a stale view, it deletes
+  nothing (`IMAGE_DELETION_UNSAFE`).
+- `promote` refuses with `PROMOTE_FILE_CHANGED` when the file changed after it was
+  read. It refuses with `PROMOTE_STATE_CHANGED` when the file names another
+  `[image].state_directory` or `deployment` than the one the command opened at its
+  start. The command compares the two values as written and follows no link on the
+  path.
+- `promote --write` commits a journal row before the rename. The next resolving
+  command settles the row from the hash of the file. A hash that matches neither
+  value refuses with `PROMOTION_JOURNAL_DIVERGED` and changes nothing.
+- The writer lock of the state file (`IMAGE_STATE_LOCKED`) and the lock file of the
+  TOML (`PROMOTE_BUSY`) keep two ci-burst commands from writing at once.
+
+ci-burst does not promise more than these checks. They run at fixed points of a
+command, and the product does not lock an operator's editor. A race with an edit of
+a file, a link, a mount or the state directory during one command is outside the
+contract, and the product makes no promise about it. Findings of that class are
+tracked in [#226](https://github.com/mikomiel/ci-burst/issues/226). They are not
+fixed one by one. Changing `aws.region` or `aws.launch_template_name`, or replacing
+the launch template under the same name, while the image state holds an unfinished
+build, candidates or promotion journal rows is outside the contract too. The record
+names the template by name and Region only: `promote` refuses a candidate recorded
+from another name or Region (`PIN_MOVED`) but cannot tell a template replaced under
+the same name, and a build pass, rollback, `status --refresh` and image deletion read
+under the Region and the name the TOML gives now. Make such a change only when no
+promotion journal row is pending: with one pending, the edit leaves the TOML matching
+neither recorded hash (`PROMOTION_JOURNAL_DIVERGED`), and there is no resolve path
+yet ([#205](https://github.com/mikomiel/ci-burst/issues/205)). After the change, run
+a new build.
+
 #### Promote reason codes
 
 A refusal names the item and the recorded value, never a secret.
@@ -901,7 +1124,7 @@ plan when the file is a stale view or the journal cannot be read.
 | `PROMOTE_DRIFT_NOT_CLEAN` | the record shows a drift result other than `clean` | do not promote this candidate; find what differs, then rebuild |
 | `PROMOTE_GATE_NOT_PASSED` | the build did not pass a configured gate, or it ran with no gate and `allow_no_gate` is `false` | configure a gate and rebuild, or set `allow_no_gate` on purpose |
 | `IMAGE_VERIFICATION_STALE` | the record has no verification time, lies in the future, or is older than `promote_max_age_seconds` | `image status --refresh`, then promote again |
-| `PIN_MOVED` | the TOML pins a version other than the one this candidate was copied from | run a new build; its candidate is copied from the current pin |
+| `PIN_MOVED` | the TOML pins a version, names a launch template or sets a Region other than the one this candidate was copied from, or the record does not say which launch template, Region and pin it was copied from | run a new build; its candidate is copied from the current pin |
 | `PROMOTE_ZONE_PIN` | a zone entry carries its own `launch_template_version` | edit the file by hand and keep every pin consistent |
 | `PROMOTE_PIN_LINE_AMBIGUOUS` | the edit did not find exactly one plain `launch_template_version = <digits>` line inside `[aws]` | edit the file by hand |
 | `PROMOTE_REPARSE_FAILED` | the strict loader refused the new text, or it differs from the old in more than the pin | edit the file by hand; nothing was written |
@@ -989,7 +1212,7 @@ query string and a literal match of the recorded archive key are replaced by
 | `image_created` | `CreateImage` returned an id, or the pass found the image by its tags while creating it (an image that reconcile adopts writes `image_reconciled` instead) | `build_id`, `builder_id`, `image_id` |
 | `image_candidate_ready` | the candidate version was created and compared `clean` | `build_id`, `image_id`, `template_version`, `digest`, `duration_seconds` |
 | `image_build_failed` | a build failed and the failure was counted. A refused start or restage that ends its row `failed` (such as `IMAGE_INPUTS_CHANGED`) writes none and shows in `image_check` with `decision: refused`; a recorded orphan that is ended `failed` writes none either | `build_id`, `reason`, `image_id`, `digest`, `duration_seconds`, `drift_fields`, `framed_tail` |
-| `image_reconciled` | reconcile ended a builder, deleted an archive, recorded an image or adopted a leftover | `builders_terminated`, `archives_deleted`, `images_recorded`, `builder_adopted`, `image_adopted`, `build_id` |
+| `image_reconciled` | reconcile ended a builder, deleted a stray archive, recorded an image or adopted a leftover | `builders_terminated`, `archives_deleted`, `images_recorded`, `builder_adopted`, `image_adopted`, `build_id` |
 | `image_pruned` | the deletion rule deregistered an image, deleted a snapshot or failed to | `deregistered`, `snapshots_deleted`, `failed`, `skipped` |
 | `image_blocked` | the failure that set `blocked` | `consecutive_failures`, `build_id` |
 | `image_promoted` | `promote --write` completed a promotion or a rollback | `old_pin`, `new_pin`, `build_id`, `image_id`, `rollback`, `file_digest` |
@@ -1129,9 +1352,10 @@ never started has no timer, and terminate-on-shutdown does not start a shutdown.
 To find such a builder, filter on both `ci-burst:image-build = true` and `ci-burst:deployment = <your deployment>`, then terminate the exact instance id.
 
 When passes do run, every applying pass reconciles before it does anything else.
-It terminates every tagged builder that is not the active build's, and the active
-build's own once its deadline has passed. It deletes any object under the archive
-prefix that is not the active archive and is older than one hour; it checks neither
+It terminates the active build's builder once its deadline has passed. It then
+terminates every tagged builder that is not the active build's. It deletes any object under the archive
+prefix that is older than one hour and that no build row names with no recorded deletion, but starts no delete once the
+pass is 30 seconds old (see below); it checks neither
 the key name nor the writer of the object, so the prefix must belong to this
 deployment alone
 ([deployment.md](deployment.md#the-image-tables-optional)). It adopts a builder or
@@ -1142,11 +1366,81 @@ unverified candidate that is never pinned. Such a row has the reason
 `promote` cannot select it. Removals of leaked resources add to
 `ci_burst_image_leaked_resources_total`; the termination of an overdue builder of an
 active build does not, so do not use the counter to account for those. The bucket lifecycle rule on the staging
-prefix is a backstop only: when a build ends, ci-burst makes one delete call for
-the archive key that its row records. A refused call is noted
-`archive:delete_failed` and leaves the deletion unconfirmed; the row keeps its
-end state. An upload that finished before its key was recorded leaves no key, and
-the reconcile sweep or the lifecycle rule removes that object.
+prefix is a backstop only. The row of a build records the bucket and the key of its
+archive (`archive_bucket`, `archive_key`) before the upload starts, and a stage
+done again uses the recorded pair, not the configured bucket and prefix of the
+day. When a build ends, ci-burst deletes that object once and records the time in
+`archive_deleted_at`. S3 answers a delete of a key that was never written
+as done, so a row whose upload never happened is recorded as deleted.
+`archive_deleted_at` is therefore the time of a successful delete, not proof that the
+key stays empty. If the process stops, or the answer is lost, after it sent
+`CompleteMultipartUpload` and before S3 published the object, a build that ends
+without another stage can be recorded as deleted first and the object can appear
+afterwards. The stray sweep removes it while the configured bucket and prefix still
+cover the key; after either changes, only the lifecycle rule does
+([#224](https://github.com/mikomiel/ci-burst/issues/224), to settle before
+`[image]` is enabled).
+
+A refused deletion is not retried. The pass notes `archive:delete_failed`, the row keeps
+its end state and no `archive_deleted_at`, and no later pass deletes the archive: the
+sweep leaves it alone too. The same holds, without the note, when the process stops between
+the end of the build and the delete. The archive stays until you remove it, or until a
+lifecycle rule that you put on the bucket does. ci-burst ships no such rule; the
+[pilot checklist](pilot-checklist.md) asks for one of 7 days on the staging prefix.
+
+To find these archives, open `image-state.sqlite` in `[image].state_directory` on the host
+with the `sqlite3` program of the host and its `-readonly` option (the container image does
+not install the program; `image status` shows the id of the last build, but no bucket and no
+key), and run:
+
+```sql
+SELECT id, archive_bucket, archive_key, archive_owner FROM image_builds
+WHERE archive_key IS NOT NULL AND archive_deleted_at IS NULL
+  AND state NOT IN ('building', 'imaging');
+```
+
+Delete each object only while its bucket and prefix still belong to this deployment alone,
+by its exact recorded key (a key can hold spaces and shell characters), and name the
+recorded owner as the expected bucket owner, so that S3 refuses a bucket of another account.
+
+Skip a row with no `archive_owner`, and a row whose location something else has used since:
+the key can hold another object. Do not edit the state file: a row stays in the list after
+you remove its object.
+
+The row also records the account that owned its bucket when the archive was first staged
+(`archive_owner`). Every delete and every stage done again names it as the bucket's expected
+owner. When the role of the pass is in another account, or the row records no owner, no S3 call
+is made about that archive: the pass notes `archive:delete_failed` and
+`archive:owner_changed`, and the row is never marked deleted.
+
+A pass that starts with an active build makes no sweep and does not list the prefix: the
+listing and its owner lookup would delay or stop the pass that has to settle that build. The
+sweep of the other passes has a bound of its own, in time. It runs in reconcile, before the work of the pass, so it
+takes a fixed early share of the pass: no stray delete starts once the pass is 30 seconds old
+(`STRAY_SWEEP_SECONDS`). Two clocks measure that age, and the first to reach it stops the sweep:
+the wall clock, and elapsed time on a monotonic clock. The pass reads the monotonic clock before
+each delete, as an early stop, and the AWS client evaluates both where the delete starts
+([When a build starts](#when-a-build-starts)). A wall clock
+that is stepped back (a time correction, a host that resumed) cannot stretch the bound, because the
+monotonic clock still reaches it. A backlog of slow or refused deletes, or a listing that
+returns after that time, starts no delete after it. The sweep stops, the pass notes
+`archive:sweep_deferred`, and a later pass sweeps the strays that it left. Elapsed time measures this
+bound only: the pass deadline and the build deadline are times on
+the wall clock, as every stored time is, and a wall clock that is stepped back stretches them.
+The bound is on when a delete starts, not on when the last one ends: that one can run for the
+timeouts of the AWS client, and a credential refresh inside the SDK, which ci-burst sets no
+timeout for, can add to them. Three limits remain:
+
+1. The listing reads every page before the first delete, and only the pass deadline bounds it. A
+   listing that returns after the 30 second cutoff is followed by no delete, and a listing that runs
+   to the pass deadline leaves nothing for the work.
+2. A pass whose reads before the sweep take 30 seconds or longer sweeps nothing and, when a stray is
+   due, notes `archive:sweep_deferred`.
+3. The sweep keeps no record of its attempts and the listing is in key order, so a stray at the
+   front whose delete times out in every pass can keep the strays behind it from being swept.
+
+Each limit costs storage only: a lifecycle rule on the prefix removes the objects in the
+end ([deployment.md](deployment.md#the-image-tables-optional)).
 
 A builder that outlives its lifetime is a defect. To remove it, filter on both `ci-burst:image-build = true` and `ci-burst:deployment = <your deployment>`, then terminate the exact instance id: the
 image-build tag alone can match the builder of another deployment in the same
@@ -1202,7 +1496,7 @@ A build that ends `failed` carries one of the reasons below, in its
 `image_build_failed` event and in `reason`; the failure counts, sets the cooldown
 and moves the count toward `blocked`. A refusal that ends the stage of the archive
 or the launch of the builder ends the build in this way, whatever its code. The
-exceptions are a pass deadline, which leaves the row for the next pass; a launch
+exceptions are a pass deadline before the build deadline, which leaves the row for the next pass; a launch
 whose outcome is uncertain, which leaves the row `building` with the note
 `run_builder:uncertain` (the next pass adopts the builder, or ends the build
 `IMAGE_BUILDER_GONE` when it finds none); and the two start refusals of
@@ -1217,20 +1511,25 @@ passing plan does not rule these out.
 | `WARM_FAILED` | the builder printed a failure marker: the script failed, for example in the archive fetch, a warm command or the gate. Read the cause in the framed tail of the event or the console |
 | `IMAGE_MARKER_DIGEST_MISMATCH` | the builder reports another archive digest than the staged one |
 | `MARKER_TIMEOUT` | no ready marker by the build deadline, or the marker was first read at or after it while the builder was still running |
-| `CONSOLE_BLIND` | the console returned no text by the deadline, the provider refused the console read in a pass at or after the deadline (`notes` holds `console_read:<reason>`), or the launch fell at or after it. A console read refused before the deadline makes the pass raise, and the next pass reads again |
+| `CONSOLE_BLIND` | the console returned no text by the deadline, the provider refused the console read in a pass at or after the deadline (`notes` holds `console_read:<reason>`), or the launch fell at or after it. A stage in which a call returns at or after the build deadline ends this way too, in that pass, whichever call it is (the read of the template, the lookup of the credential, the listing of the builders when it shows none, the upload, the presign), and whether the call answered or refused: a short session, an unsafe template, a refused bucket or a listing that the provider refused does not end the row first. No later call of the stage starts after a call that returned at or after the build deadline. A console read refused before the deadline makes the pass raise, and the next pass reads again |
 | `IMAGE_BUILDER_GONE` | a pass did not see the builder as active, or no builder was recorded, while the build had no recorded image. It is not proof that the builder ended. A later applying pass asks the provider to terminate a tagged builder that it lists and that is not the active build's, and does not check the result: verify the final state yourself. Find the instance by the failed row's `builder_id` or its `ci-burst:build-id` tag, not by the deployment tags alone, which also match a newer builder ([Leaked builders and the backstop](#leaked-builders-and-the-backstop)). An image may still exist; the deletion rule handles it as the image of a failed build |
 | `IMAGE_NOT_AVAILABLE` | the image failed, or was not `available` by the deadline |
 | `TEMPLATE_DRIFT` | the candidate version differs from the pin in a field other than `ImageId`, or does not carry the build's image; `drift_fields` names them |
 | `FORGEJO_ARCHIVE_TOO_LARGE` | the forge stream of the archive passed `max_archive_bytes` while it was staged. A passing `image plan` does not rule it out, because the plan reads only the first chunk |
 | `IMAGE_ARCHIVE_TOO_LARGE`, `IMAGE_ARCHIVE_UPLOAD_FAILED` | the upload counted more than `max_archive_bytes`, or the upload failed |
+| `IMAGE_STAGING_BUCKET_DENIED` | S3 answered `AccessDenied` to the upload of a first stage. A stage done again ends as a refusal instead (second table). An answer that arrives at or after the pass deadline is not counted: the deadline decides, the row stays `building`, and the next pass stages it again |
+| `IMAGE_STAGING_BUCKET_MISSING` | S3 answered `NoSuchBucket` to the upload of a first stage: the configured bucket went away after the sweep at the start of the pass listed it. A stage done again ends as a refusal instead (second table) |
 | `IMAGE_USERDATA_TOO_LARGE` | the user data, rendered with the real presigned URL, is 16384 bytes or more. `image plan` sizes it with a synthetic URL, so a plan can pass where the run fails |
 | `IMAGE_SOURCE_FORBIDDEN` | the forge answered `401` or `403` to the archive request |
 | a forge or provider code | any other refusal that ended the build as described above, such as `FORGEJO_UNAVAILABLE` or `AWS_REFUSED` |
 
 Cleanup after an oversize or failed upload is best-effort: once it has an upload
 id, ci-burst tries to abort it and delete the object, and either call can fail without
-changing the reason code. Do not assume that nothing is left. The reconcile sweep
+changing the reason code. Do not assume that nothing is left. The row names the key
+before the upload, so when the build ends the pass tries to delete it once more (see
+[Leaked builders and the backstop](#leaked-builders-and-the-backstop)); the reconcile sweep
 deletes stray objects under the prefix only once they are older than one hour, and
+starts no delete once the pass is 30 seconds old, and
 an incomplete multipart upload is not an object: give the staging prefix a
 lifecycle rule that aborts incomplete multipart uploads
 ([deployment.md](deployment.md#the-image-tables-optional)).
@@ -1244,16 +1543,19 @@ and the codes of `promote` in [Promote reason codes](#promote-reason-codes).
 | --- | --- |
 | `IMAGE_UNTIL_DONE_NEEDS_APPLY` | `--until-done` without `--apply` |
 | `IMAGE_GATE_REQUIRED` | `[image.warm].gate_command` is empty and `allow_no_gate` is `false`. Raised before any client is built by `image plan` and a run without `--apply`, and by an applying pass when no build is in flight; a pass that settles a build in flight answers it `refused` for the launch it would make, and a stage done again of a row inserted under `allow_no_gate` ends its row `failed` with it (a row inserted with a gate command ends as `IMAGE_INPUTS_CHANGED`) |
-| `IMAGE_INPUTS_CHANGED` | a stage done again found that the basis files at the row's commit, the warm or gate commands, `strip_components` or the script no longer give the row's digest. Answered `refused`; the row ends `failed`, the delete of its archive is attempted when it recorded one, and no failure is counted |
+| `IMAGE_INPUTS_CHANGED` | a stage done again found that the recorded hashes of the basis files, the warm or gate commands, `strip_components` or the script no longer give the row's digest, or that `basis_paths` is no longer the recorded set. No basis file is read. Answered `refused`; the row ends `failed`, the delete of its archive is attempted when it recorded one, and no failure is counted. A recorded path that `basis_paths` could never hold is damage and not this code: it is `IMAGE_STATE_UNREADABLE`, and the row stays |
 | `IMAGE_SOURCE_FORBIDDEN` | the forge answered `401` or `403` to the image token while the branch or a basis file was read, or, in `image plan`, the first chunk of the archive. The same answer to the archive request of a staging run ends the build `failed` (first table) |
 | `IMAGE_BRANCH_UNPROTECTED` | the configured branch is not protected on the forge |
-| `IMAGE_BASIS_PATH_MISSING` | the forge answered `404` for a `basis_paths` file, or the path escapes the repository, at the commit read (the branch head; the row's own commit on a stage done again) |
-| `IMAGE_BUILD_TEMPLATE_UNSAFE` | the build launch template or its version is missing or fails a safety check; the detail names the properties, never a value. On a stage done again the row ends `failed`, uncounted, and the pass answers `refused`. A read of the template that the provider refuses, such as a version that EC2 reports as not found, is the provider's own refusal instead: it is raised (exit `1`), and on a stage done again it leaves the row for the next pass |
+| `IMAGE_BASIS_PATH_MISSING` | the forge answered `404` for a `basis_paths` file, or the path escapes the repository, at the branch head that a decision reads |
+| `IMAGE_BUILD_TEMPLATE_UNSAFE` | the build launch template or its version is missing or fails a safety check; the detail names the properties, never a value. On a stage done again the row ends `failed`, uncounted, and the pass answers `refused`, when neither deadline has passed as the read returns (a deadline decides first, see `CONSOLE_BLIND`). A read of the template that the provider refuses, such as a version that EC2 reports as not found, is the provider's own refusal instead: it is raised (exit `1`), and on a stage done again it leaves the row for the next pass, when neither deadline has passed as the read returns. A read that returns at or after a deadline is decided by the deadline, whatever it showed or refused: a new start ends with `pass_deadline_exceeded`, a stage done again ends `CONSOLE_BLIND` at or after the build deadline, and its row stays `building` at or after the pass deadline only |
 | `IMAGE_USERDATA_TOO_LARGE` | in `image plan`: the user data, rendered with a synthetic URL, is 16384 bytes or more. In an applying run it ends the build `failed` instead (first table) |
+| `IMAGE_STAGING_BUCKET_DENIED` | S3 answered `AccessDenied` to a staging call. Every one names the account of the image role as the bucket's owner, so the bucket now belongs to another account (a released name that was reassigned), or the role may not use it. The refused call wrote and deleted nothing, and no call is made without the owner. A stage done again at the bucket that its row recorded ends the row `failed` with this code, counts no failure and answers `refused`, when neither deadline has passed as the answer returns (a deadline decides first, see `CONSOLE_BLIND`); the next pass stages under the configured bucket. As the row ends, the pass makes one delete of its archive, and does not retry it. When S3 refuses it too (a bucket of another account, or a role that lost `s3:DeleteObject` as well), the pass notes `archive:delete_failed` and the row is not marked deleted. When the delete succeeds, the row records `archive_deleted_at` and the pass notes no `archive:delete_failed`. It succeeds for a role that may no longer put at the old prefix but may still delete there, for example after a rotation that removed `s3:PutObject` and kept `s3:DeleteObject`. A first stage ends the build as a failure (first table), and a refused listing of the sweep refuses the pass |
+| `IMAGE_STAGING_BUCKET_MISSING` | S3 answered `NoSuchBucket` to the upload of a stage done again: the bucket that the row recorded does not exist, for example because it was removed after the earlier stage. The row ends `failed` with this code, counts no failure and the pass answers `refused`, when neither deadline has passed as the answer returns (a deadline decides first, see `CONSOLE_BLIND`); the next pass stages under the configured bucket. The row keeps its archive fields. As the row ends, the pass makes one delete of its archive, and does not retry it. When S3 refuses it, as it does while the bucket stays missing, the pass notes `archive:delete_failed` and the row is not marked deleted. When the delete succeeds, which needs a bucket of that name again, the row records `archive_deleted_at`. A first stage ends the build as a failure (first table). The sweep lists the configured bucket first, and a listing of a missing bucket refuses the pass with the provider's own reason |
+| `IMAGE_STAGING_OWNER_CHANGED` | a stage done again found that the account that owned the row's bucket when the archive was first staged (`archive_owner`) is not the account of this pass's role, or that the row records none. No S3 call is made. The row ends `failed` with this code, counts no failure and the pass answers `refused`; its delete is noted `archive:delete_failed` and `archive:owner_changed` (see [Leaked builders and the backstop](#leaked-builders-and-the-backstop)). The next pass stages under the configured bucket |
 | `IMAGE_SCRIPT_MISSING` | the container image does not hold the shipped warm script |
 | `pass_deadline_exceeded` | the 240-second budget of a pass ran out. It is raised in `image plan` and before a decision. Elsewhere it is a `notes` entry, alone (the row waits for the next pass) or after the name of a lookup that the pass then goes without (such as `image_lookup:` or `base_image:`), or the `refused` code of the `retention` or `deletion` part |
 | `IMAGE_STATE_LOCKED` | another pass, refresh or `promote --write` holds the writer lock of the state file; an applying run also meets it when it resolves a pending journal row |
-| `IMAGE_STATE_VERSION_UNSUPPORTED`, `IMAGE_STATE_UNREADABLE` | the state file has a schema this version does not know, or cannot be opened as the state file; keep the file and do not edit it |
+| `IMAGE_STATE_VERSION_UNSUPPORTED`, `IMAGE_STATE_UNREADABLE` | the state file has a schema this version does not know, or cannot be opened as the state file, or a build row holds damage that a pass reads (the recorded `basis_file_hashes` of a row that a stage done again checks: text that is not a JSON object of hashes, a path that `basis_paths` could never hold or that is no text in UTF-8, or a path named twice); the error names the row and never the value, and the row stays as it is. Keep the file and do not edit it. Schema 2 added `archive_bucket`, `archive_owner`, `archive_deleted_at`, `basis_file_hashes`, `source_template` and `source_region` to `image_builds` and has no migration: remove a schema 1 state file from a pre-release run, since no deployment holds one with `[image]` enabled |
 | `IMAGE_STATE_RECOVERY_NEEDED` | a process stopped inside a commit and left a rollback journal (`image-state.sqlite-journal`) that a read-only open cannot roll back; `status`, `plan`, the previews and `run` without `--apply` refuse and leave it. A writing command rolls it back: `image run --apply`, `image promote --write` (with or without `--rollback`) or `image status --refresh` takes the writer lock before its writable open, which rolls the journal back, and then does what it always does (a run resolves a pending row and runs its pass; a promotion also writes the pin). Another holder of the lock gives `IMAGE_STATE_LOCKED` with the journal left as it is. Do not delete the journal file: it holds the pages that make the file consistent |
 | `IMAGE_PROFILE_INVALID` | the image role profile is missing or breaks the profile rules of [deployment.md](deployment.md#image-build-role-and-source-identity-optional); a provider failure, exit `1` |
 | `IMAGE_DELETION_UNSAFE` | the deletion rule could not resolve the images it must protect, or read the deployment file through a stale view, so it deleted nothing. It appears inside the `retention` part of a pass result (`deletion` in a plan) and does not fail the command; that part can carry another refusal code, such as a provider code, in the same way |
@@ -1538,7 +1840,8 @@ launches = min(max(0, waiting jobs - recent launches), free slots, affordable wo
 
 A zero bound is not an error. No free slot waits with `slot_busy`, no demand waits
 with `no_runnable_demand`, demand that recent launches already cover waits with
-`awaiting_claim`, and no affordable worker refuses with
+`awaiting_claim`, repeated futile launches refuse with `recent_launches_futile`
+(§ Futile launch hold), and no affordable worker refuses with
 `budget_allowance_exhausted`. When the allowance allows fewer launches than both
 the uncovered demand and the free slots, the batch is capped and the decision
 carries the `budget_capped_batch` note. `plan` reports the same `demand`,
@@ -1616,7 +1919,9 @@ bootstrap; range `60..1800`; there is no off value).
   deadline deferral that holds no decision, need not carry one.
 - After the grace, a job that is still waiting can get a new worker. That is the
   recovery path for a worker that failed its bootstrap or never registered; the
-  replacement stays inside the slot limit and the allowance.
+  replacement stays inside the slot limit and the allowance. When the three most
+  recent finished workers all ended that way, the futile launch hold stops the
+  replacement until their evidence ages out (§ Futile launch hold).
 
 The grace does not change the slot limit, the allowance or the price checks, and it
 matters only when `controller.max_instances` is above `1`: one slot already stops a
@@ -1635,6 +1940,186 @@ launch for a job that `apply` holds back while an operation has no instance, and
 it counts a stored `starting` or `running` operation that reconciliation would
 turn into `terminating`, until the next `apply` reconciles the row.
 
+### Futile launch hold
+
+A persistent worker fault, such as a registration parameter the worker cannot
+read or an image that lacks a command the bootstrap needs, makes every worker end
+before it registers. The slot frees, the job still waits, and the claim grace no
+longer covers it, so each pass would launch again. The hold thins that loop.
+
+`apply` and `plan` read the record that `export` writes, at
+`<ledger directory>/export/observed.json`. They never write it. Only `export` writes
+it: a hand edit, or a record that lost some of its fields, is outside what the
+brake promises, and it can hold launches until the window passes or count a
+worker twice. The read makes no
+provider or queue call, and the reader makes no ledger call: it needs only the
+file and the operations of this deployment that the pass reads from its open
+ledger (see below). They open the file without blocking
+and read it only when it is a regular file that is not a link, so a FIFO at the
+path cannot stall a pass.
+They take the type, the age and the size from the open file and decide before
+they read a byte: a file that is not regular is `unreadable`, a file past the
+freshness bound is `stale` whatever its size, and a file above 16 MiB is
+`malformed`. They then read the open file itself, with no buffered stream in
+between, and stop at 16 MiB plus one byte. A file that grows past 16 MiB after
+they took its size is `malformed`, and they fetch no more than 16 MiB plus one
+byte from it.
+`--state-file` moves only the export run: the controller reads the default path
+and does not look anywhere else.
+
+A worker is classified only when its record shows that the instance ended
+(`terminated` or `stopped`), it carries an operation identifier of the shape that
+this deployment generates, and the ledger holds that operation for this
+deployment (see below). It is:
+
+- registered when the record shows the registration step, a later step
+  (`job` or `claim-timeout`), a one-job process outcome or a Spot interruption
+  notice, whether or not the record shows the exit marker;
+- futile when the record shows the exit marker (`bootstrap exiting rc=<n>`) and
+  none of that registration evidence.
+
+Any other record is no evidence and is never counted: an ended worker with no
+exit marker and no registration evidence (an empty console, a hard kill before
+registration, a power-off), a worker that has not ended, a record with no
+operation identifier of this deployment, and a record whose operation the ledger
+does not hold for this deployment. A registered worker that ended without an exit
+marker, for example after a hard kill, is counted and can clear a hold. A worker
+that still runs is never counted, even when it registered.
+
+A worker counts only when the ledger holds its operation for this deployment. The
+pass reads the operation rows from the ledger that it has open. `plan` reads them
+beside its state block. `apply` reads them at the end of reconciliation, inside
+the transaction that has settled its rows and read the slot. The hold adds one
+read of the open connection, no provider call and no schema change. A row counts
+when its frozen request does not name another deployment and it holds the
+configured Region and, in `apply`, the account that the pass resolved. The deployment is the
+one that the scope check reads, the `ci-burst:deployment` tag of the frozen
+request. A row with no readable tag is unbound, as in that check, and it counts.
+`export` writes the operation tag of any owned instance that the provider lists,
+and reconciliation ignores a terminated instance that no ledger operation names.
+The hold ignores it as well. When the ledger names an
+instance for the operation, the record must be filed under that instance. When
+the ledger names none, the operation alone is enough. A record that fails this
+check is not counted, and it takes no place among the newest three. A ledger that
+is empty, or absent for `plan`, leaves no evidence, and the hold stays open.
+
+A rename does not carry the hold over. The procedure to change the deployment
+name leaves the old rows in the ledger as history (§ Durable state and
+ownership; [Change the deployment name](deployment.md#change-the-deployment-name)),
+and `export` keeps the records of their workers until its seven-day retention
+drops them. The hold leaves those rows out, so those workers are no evidence for
+the new name, and `plan` and `apply` admit under it as under any new deployment.
+A drained move to another Region or account does not carry the hold over either;
+`plan` resolves no account and compares the Region only.
+
+The rule uses three fixed values. They are not configuration and there is no off
+switch.
+
+| Value | Meaning |
+| --- | --- |
+| 3 | workers that must be considered, all futile, for a hold |
+| 3600 seconds | the window: a worker is inside while the controller clock minus its record's `seen` is at most this |
+| 600 seconds | the record is evidence while its modification time is at most this old |
+
+The considered workers are the three classified workers inside the window with
+the newest `seen`, plus any other that ties the third. When at least three are
+considered and every one is futile, the decision is `refused` with the single
+reason `recent_launches_futile` and a `launch_count` of `0`. No template, price
+or budget is read for that decision, and no intent, reservation or instance is
+created. The command exits 2, as it does for any refusal. `slot_busy`,
+`no_runnable_demand`, `awaiting_claim` and an owned-state discrepancy keep
+precedence.
+
+Every decision that reaches the hold reports `launch_evidence` with the evidence
+`state` and the `considered` and `futile` counts. The counts are `0` unless the
+state is `fresh`. The states, in the order they are tested:
+
+| State | Meaning |
+| --- | --- |
+| `missing` | no file at the path |
+| `unreadable` | the file cannot be opened or read, is not a regular file (a FIFO, a directory) or is a link, or the reader failed in a way it did not foresee |
+| `stale` | the modification time is more than 600 seconds old, or after the controller clock. The reader reads the clock after it has taken the file's status from the open descriptor, so a heartbeat that `export` refreshes while the pass reads is not after the clock; the age, the record dates and the window all use that one reading |
+| `malformed` | larger than 16 MiB, not UTF-8 JSON (a `NaN`, `Infinity` or `-Infinity` constant counts as not JSON), a JSON object that names a member twice at any level (a decoder keeps only the last value, and `export` never writes one; `export` refuses a constant and a repeat in the same way when it loads its own record, § Worker evidence), another record version, or one record with a bad field the hold reads (a `seen` after the controller clock is one), an instance key that `export` rejects, or a registration marker (`job_process`, `spot_interruption`) of a shape that `export` does not write. The hold drops the whole file. When `export` loads its own record, it repairs or drops one bad record, and not the file (§ Worker evidence) |
+| `fresh` | the hold is evaluated |
+
+Only `fresh` evidence can hold. Every other state admits as if the hold did not
+exist, and every other admission check still applies to a launch the hold lets
+through. `export` stays optional: where it is absent, stopped or failing, the
+record turns `missing` or `stale` and admission behaves as before. The record's
+modification time is the heartbeat of the command's own work. `export` saves the
+record before it replaces the textfile, under the modification time that the
+record had, and advances that time as its last step, after the event file (when
+the run has events to add or the file exists) and the textfile, so only a run
+that completed those writes refreshes it. A refused run, or a run that fails
+before it gets there (the textfile cannot be written, for example), lets it age:
+a run that cannot replace the textfile keeps the record that it saved under the
+modification time of the record that it read, or the epoch when it read none.
+Until that time is 600 seconds old, a hold can rest on the evidence that the
+failed run read. The heartbeat does not cover publication. The shipped unit publishes the textfile
+into the collector's directory afterwards, from `ExecStartPost`, and a failure
+there leaves the record fresh: a hold still rests on the record, because the
+evidence in it was read, while the collector's copy of the textfile is not
+replaced. A run that fails earlier does not reach that step, so the collector's
+last-run timestamp does not advance either (§ The metrics textfile). `export`
+creates the record owner-only, so a `plan` run as another user than the export
+unit reads `unreadable` and plans as if the hold were open.
+
+A hold ends on its own when a registered worker joins the newest three, when the
+oldest of the three leaves the window, or when the record stops being fresh. It
+lasts at most 3600 seconds after the newest futile worker was read. A hold
+launches nothing, so a fix to the fault produces no new evidence, and admission
+still waits for the window after the fix. Evidence lags the end of a worker by
+about one export interval, so the first burst of futile launches is not
+prevented.
+
+Under a persistent fault the hold thins the waste and does not end it. At one
+slot, about three workers launch per hour: each time the oldest record ages out,
+one launch is admitted, fails, and renews the hold. With more free slots, a whole
+batch can launch each time the hold opens. The hold is not a cap on wasted
+launches and not a spend control. The configured allowance remains the only
+spend control.
+
+Known residual cases:
+
+- A worker that registered, flooded its console so the registration line
+  scrolled out, and then ended through the exit path before any later marker
+  reads as futile. Three such workers hold admission for at most one window.
+- A registered worker that still runs does not clear a hold.
+- A damaged record whose only registration marker is lost, with its published
+  marker, is no evidence and takes no place among the newest three. Three other futile workers can hold,
+  because lost evidence cannot be recovered. When its worker had not ended, the
+  run reads the console again, and the first case above applies to it: a
+  registration line that has scrolled out of the console reads as futile.
+- A ledger operation that names no instance counts every record that carries its
+  tag. The controller launches one instance for each operation, so two such
+  records need a tag that the controller did not write.
+- Records carry no deployment name, so the hold takes the deployment from the
+  ledger row of the operation, and a rename does not mix their evidence. A row with no readable
+  deployment tag is unbound and counts for every name; the controller never
+  writes such a row.
+- `export` reads at most 16 consoles per run, so heavy turnover defers some
+  records to later runs.
+- Only the shipped first-boot script prints the markers. Workers of another
+  script are no evidence, and the hold never trips for them.
+- `export` bounds the record by its seven-day retention and not by size. The
+  reader accepts at most 16 MiB, which holds about 13,000 to 23,000 instances.
+  A fleet that launches more than about 77 to 138 workers per hour for seven
+  days passes that bound, and then every decision reports `malformed` and the
+  hold stays off.
+
+There is no acknowledgement command, and `status` does not report the hold,
+because it builds no admission decision. For a pass that reaches new admission,
+`plan` reports the same hold as `apply`, unless the ledger holds rows of another
+account, which only `apply` leaves out. A pass with an unresolved launch intent
+differs: `apply` retries that intent before it reaches the gate, so a hold does
+not stop the retry, while `plan` does not resume and, with a free slot, can
+report the hold (§ Claim grace). Two levers exist, and neither is a clean resume:
+
+| Lever | Effect |
+| --- | --- |
+| Delete the record | The next pass reads `missing` and admits. The next export run rebuilds records from the consoles that it reads within its per-run budget (`MAX_CONSOLE_READS`, 16, live workers first) among the instances the provider still lists, about the last hour of ended workers, and stamps them with its own time. A surplus of ended workers waits for later runs while the provider still lists them. The hold can return for a full window. |
+| Stop the export timer | The record ages past 600 seconds and the hold opens. Worker observation stops too. This is the one blunt lever. |
+
 ## Launch decision and capacity fallback
 
 `plan` reports every configured candidate in order, each with the zone, subnet,
@@ -1649,6 +2134,10 @@ dropping a configured candidate; only an answered quote that is absent from the
 requested scope marks that candidate skipped. A configured template version that
 cannot be read or is unusable refuses the plan with `template_unusable` and
 `template_error` rather than dropping that candidate.
+
+A futile launch hold (§ Futile launch hold) is decided before the first template
+read. A held decision therefore carries no candidates, no `selected` candidate
+and no budget.
 
 `apply` admits a batch of at most `controller.max_instances` workers, sized by
 the waiting demand that no recent launch covers, free slots and affordable

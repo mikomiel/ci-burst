@@ -321,6 +321,14 @@ already planned its deletions does not read the pin again, and can remove the
 image you are about to pin. Do not widen the mount to `/etc/ci-burst`, which holds
 the credential directories.
 
+While any image command runs, do not edit a setting of the file other than the pin,
+replace or re-link the file, swap a mount or move the state directory. The one
+exception is `enabled = false`, which stops the image path. It does not stop a
+running command: follow [Rolling back an image](operations.md#rolling-back-an-image)
+and wait until no `image run --apply` runs.
+[Operator contract while an image command runs](operations.md#operator-contract-while-an-image-command-runs)
+says what ci-burst checks and what it does not promise.
+
 To promote a candidate, or to roll back, run the promotion line. Before the final
 preview, pause any scheduler of image runs and wait until no `image run --apply`
 of any kind is running, and keep it so through the write. Name the candidate with
@@ -384,7 +392,10 @@ systemctl enable --now ci-burst-apply.timer
 systemctl list-timers 'ci-burst-*'
 ```
 
-The observation unit is optional and independent of admission. It runs the same
+The observation unit is optional and launches nothing. Where it runs, `apply`
+reads its record in the shared state directory as a brake that can withhold a
+launch after repeated futile launches; where it does not run, admission behaves
+as before ([operations.md](operations.md#futile-launch-hold)). It runs the same
 image with no token env-file, writes its textfile into the state directory, and
 publishes that file into the collector's directory from `ExecStartPost`:
 

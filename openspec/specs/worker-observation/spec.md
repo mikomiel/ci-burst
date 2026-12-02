@@ -169,6 +169,11 @@ on every run.
 - **AND** the worker is never counted as unregistered
 - **AND** the record is finished
 
+#### Scenario: A damaged record of an ended worker is not read again
+- **WHEN** the loader clears the exit code of an ended worker's record whose exit marker was published
+- **THEN** the published exit marker counts as one the record holds
+- **AND** the record is finished, no run reads its console again, and it stays no evidence
+
 #### Scenario: A repeated read finds nothing new
 - **WHEN** an ended worker without an exit marker is read again and the console is still empty
 - **THEN** the run publishes no event for it and only the read time of its record changes

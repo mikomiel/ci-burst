@@ -394,7 +394,9 @@ the record holds an exit marker. Neither fact is sufficient alone: the bootstrap
 can finish while the instance and its console carry on, and EC2 publishes the
 console of a worker some minutes after its end. An ended worker without an exit
 marker (its console is late, or it was reclaimed) is read in each run while the
-provider lists it. Such a read publishes only new markers.
+provider lists it. Such a read publishes only new markers. A published exit
+marker counts too, so a damaged or future-dated record whose exit code the loader
+cleared is finished: its console is not read again and it stays no evidence.
 Live workers are read first, so the growing consoles are never the ones deferred.
 Ended workers follow: never-read workers first, then the oldest read first, so
 that no ended worker takes the place of another one in each run. A `stopped`

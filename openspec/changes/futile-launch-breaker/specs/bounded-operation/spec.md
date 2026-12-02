@@ -144,14 +144,19 @@ A classified worker MUST be registered when its record shows registration eviden
 - **AND** it neither counts toward the gate nor clears a hold
 
 ### Requirement: The considered workers are the newest within a fixed window
-The controller MUST order classified workers by the record's `seen` time and MUST NOT use another clock. It MUST measure age as the controller clock minus `seen`, and a worker is inside the window when its age is at most 3600 seconds. The considered workers MUST be the three inside the window with the newest `seen`, and every other worker inside the window whose `seen` equals the third's.
+The controller MUST order classified workers by the record's end time, `ended`, or `seen` for a record without it, and MUST NOT use another clock. A worker is inside the window when the controller clock minus its end time is at most 3600 seconds. The considered workers MUST be the three inside the window with the newest end time, and every other one whose end time equals the third's.
 
-#### Scenario: The age is measured from the last read
-- **WHEN** a record has a `first_seen` 7200 seconds before the controller clock and a `seen` 100 seconds before it
+#### Scenario: The age is measured from the end
+- **WHEN** a record has a `first_seen` 7200 seconds before the controller clock and an `ended` 100 seconds before it
 - **THEN** the age of that worker is 100 seconds
 
+#### Scenario: A later read of an ended worker is no newer launch
+- **WHEN** `export` reads an older registered worker again for a late console while three newer futile workers hold
+- **THEN** its `seen` moves and its `ended` does not
+- **AND** the hold stays
+
 #### Scenario: A tie at the third place
-- **WHEN** four classified workers share one `seen`, three are futile and one registered
+- **WHEN** four classified workers share one end time, three are futile and one registered
 - **THEN** all four are considered
 - **AND** the gate is open
 
@@ -220,7 +225,7 @@ The controller MUST read the evidence only from `observed.json` in the `export` 
 - **AND** the gate is open
 
 #### Scenario: One record is invalid
-- **WHEN** the file's modification time is fresh and one record has a field that the gate reads with the wrong type, or a `seen` that is not a finite number or is after the controller clock
+- **WHEN** the file's modification time is fresh and one record has a field that the gate reads with the wrong type, a `seen` that is not a finite number or is after the controller clock, or an `ended` that is not null, not a finite number or is after `seen`
 - **THEN** the evidence state is `malformed` for the whole file
 - **AND** no record from that file is used
 

@@ -174,6 +174,11 @@ on every run.
 - **THEN** the published exit marker counts as one the record holds
 - **AND** the record is finished, no run reads its console again, and it stays no evidence
 
+#### Scenario: The end of a worker is dated once
+- **WHEN** a read first observes a worker `terminated` or `stopped`, and later runs read it again
+- **THEN** the record's `ended` holds the time of that first read and only `seen` moves
+- **AND** a record written without `ended` takes its `seen` as `ended` when it is loaded
+
 #### Scenario: A repeated read finds nothing new
 - **WHEN** an ended worker without an exit marker is read again and the console is still empty
 - **THEN** the run publishes no event for it and only the read time of its record changes
@@ -231,19 +236,13 @@ cannot be covered in one run.
 
 Termination history is each candidate that the provider reports `terminated`, and each
 `stopped` candidate that an earlier read observed in a final state. Every other candidate
-is a non-terminal candidate. The run MUST read termination history with unregistered workers
-before registered ones, and within each group never-read workers first and then the oldest
-read first.
+is a non-terminal candidate. The run MUST read termination history with never-read workers
+first and then the oldest read first.
 
 #### Scenario: More ended workers than the remaining budget
 - **WHEN** ended workers without an exit marker exceed the budget that the live workers leave, over several runs
 - **THEN** each run reads those with no read or with the oldest last read
 - **AND** no ended worker is deferred on every run
-
-#### Scenario: A late read of a registered worker
-- **WHEN** an ended registered worker without an exit marker is read again for a late Spot notice while newer futile workers hold admission
-- **THEN** its read time stays as it was, because the futile-launch brake ranks ended workers by it
-- **AND** the hold stays
 
 #### Scenario: A stopped worker was read
 - **WHEN** a worker that an earlier read observed `stopped` has no exit marker and live workers are candidates

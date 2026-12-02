@@ -278,6 +278,9 @@ def futile_record(seen, /, index=1, **overrides):
     if "emitted" not in overrides and record["exit_code"] is not None:
         # The run that reads an exit marker always publishes it.
         record["emitted"] = [f"exit:{record['exit_code']}"]
+    if "ended" not in overrides:
+        # The first read that saw a final state dates the end.
+        record["ended"] = record["seen"] if record["state"] in ("terminated", "stopped") else None
     return record
 
 

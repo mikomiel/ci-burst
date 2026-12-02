@@ -398,12 +398,8 @@ provider lists it. Such a read publishes only new markers. A published exit
 marker counts too, so a damaged or future-dated record whose exit code the loader
 cleared is finished: its console is not read again and it stays no evidence.
 Live workers are read first, so the growing consoles are never the ones deferred.
-Ended workers follow: unregistered ones before registered ones, and in each
-group never-read workers first, then the oldest read first, so that no open
-count waits behind another worker in each run. A registered ended worker is read
-again only for a late Spot notice, and that read keeps its date: the futile-launch
-brake ranks ended workers by it, so a later date would open a hold without a new
-launch. A `stopped`
+Ended workers follow: never-read workers first, then the oldest read first, so
+that no ended worker takes the place of another one in each run. A `stopped`
 worker counts as live for its first read in that state and as ended after it.
 
 A run whose unfinished non-terminal candidates fit within the budget but whose
@@ -2072,11 +2068,14 @@ switch.
 | Value | Meaning |
 | --- | --- |
 | 3 | workers that must be considered, all futile, for a hold |
-| 3600 seconds | the window: a worker is inside while the controller clock minus its record's `seen` is at most this |
+| 3600 seconds | the window: a worker is inside while the controller clock minus its record's end time is at most this |
 | 600 seconds | the record is evidence while its modification time is at most this old |
 
-The considered workers are the three classified workers inside the window with
-the newest `seen`, plus any other that ties the third. When at least three are
+The end time is `ended`, the first read that observed the worker ended, or
+`seen` for a record written without it. A later read of an ended worker for a
+late console moves `seen` and not `ended`. The considered workers are the three
+classified workers inside the window with the newest end time, plus any other
+that ties the third. When at least three are
 considered and every one is futile, the decision is `refused` with the single
 reason `recent_launches_futile` and a `launch_count` of `0`. No template, price
 or budget is read for that decision, and no intent, reservation or instance is
@@ -2120,7 +2119,7 @@ unit reads `unreadable` and plans as if the hold were open.
 
 A hold ends on its own when a registered worker joins the newest three, when the
 oldest of the three leaves the window, or when the record stops being fresh. It
-lasts at most 3600 seconds after the newest futile worker was read. A hold
+lasts at most 3600 seconds after the newest futile worker was seen ended. A hold
 launches nothing, so a fix to the fault produces no new evidence, and admission
 still waits for the window after the fix. Evidence lags the end of a worker by
 about one export interval, so the first burst of futile launches is not

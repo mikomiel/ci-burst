@@ -768,9 +768,14 @@ def _sanitize_record(record):
     zone = _match(ZONE_PATTERN, record.get("zone"))
     instance_type = _instance_type(record.get("instance_type"))
     operation = _match(OPERATION_PATTERN, record.get("operation"))
+    seen = _number(record.get("seen"))
+    ended = _ended_value(record.get("ended"), seen, state)
+    if "ended" in record and ended != record["ended"]:
+        changed = True
     sanitized = {
         "first_seen": _number(record.get("first_seen")),
-        "seen": _number(record.get("seen")),
+        "seen": seen,
+        "ended": ended,
         "state": state,
         "zone": zone,
         "instance_type": instance_type,
@@ -793,6 +798,19 @@ def _sanitize_record(record):
         sanitized["exit_code"] = None
         changed = True
     return sanitized, changed
+
+
+def _ended_value(value, seen, state):
+    """Return the time of the first read that observed a final state, or ``None``.
+
+    The first such read of a record written before this field existed was its last
+    read, because an ended record was never read again: ``seen`` dates it. A value
+    after ``seen`` or one that is not a timestamp is replaced the same way.
+    """
+    ended = _number(value)
+    if ended is not None and seen is not None and ended <= seen:
+        return ended
+    return seen if state in CONSOLE_FINAL_STATES else None
 
 
 def prune_state(state, now):
@@ -912,12 +930,9 @@ class Exporter:
         candidates = [item for item in instances if not _read_finished(state, item)]
         # Live workers first: their consoles are the ones still growing, so every
         # live worker fits whenever the live candidates fit the whole budget.
-        # Termination history waits for the remaining capacity: workers whose count
-        # is still open before registered ones, which keep their date, then
-        # never-read workers and the oldest read first, so no open count starves.
-        candidates.sort(
-            key=lambda item: (_is_history(state, item), _is_registered(state, item), _last_read(state, item))
-        )
+        # Termination history waits for the remaining capacity, never-read workers
+        # first and then the oldest read first, so no ended worker starves another.
+        candidates.sort(key=lambda item: (_is_history(state, item), _last_read(state, item)))
         # The one condition worth refusing: more unfinished live candidates than
         # the whole budget means live evidence cannot be covered in one run.
         unread_live = [item for item in candidates if not _is_history(state, item)]
@@ -1045,6 +1060,7 @@ def _record_for(state, instance_id, now):
     if record is None:
         record = {
             "first_seen": now,
+            "ended": None,
             "emitted": [],
             "steps": [],
             "errors": [],
@@ -1069,13 +1085,10 @@ def _merge_record(record, instance, facts, now, provider_state):
     A console buffer scrolls, an instance ages out, and a provider read can come
     back empty. Evidence that was observed once stays observed: absence now is
     not proof that the marker never existed.
-
-    A registered worker that an earlier read saw ended keeps its date. The
-    futile-launch brake ranks ended workers by it, and a later read of such a
-    worker, for a late Spot notice, is no newer launch.
     """
-    if not (record.get("registered") and record.get("state") in CONSOLE_FINAL_STATES):
-        record["seen"] = now
+    record["seen"] = now
+    if provider_state in CONSOLE_FINAL_STATES and record.get("ended") is None:
+        record["ended"] = now
     record["state"] = provider_state
     record["zone"] = _match(ZONE_PATTERN, instance.availability_zone)
     record["instance_type"] = _instance_type(instance.instance_type)
@@ -1150,11 +1163,6 @@ def _is_history(state, instance):
     return provider_state == "terminated" or (
         provider_state in CONSOLE_FINAL_STATES and _ended_record(state, instance) is not None
     )
-
-
-def _is_registered(state, instance):
-    record = state["instances"].get(instance.instance_id)
-    return record is not None and record["registered"]
 
 
 def _last_read(state, instance):

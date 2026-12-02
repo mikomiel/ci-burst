@@ -2199,7 +2199,7 @@ class LaunchEvidenceContractTests(ExportCase):
             self.owned(worker, index + 2) for index, worker in enumerate(ids[1:])
         ]
         self.run_export(self.build(listed, {}), now=NOW + 60)
-        self.assertEqual(self.records()[ids[0]]["state"], "shutting-down")
+        self.assertEqual(self.records()[ids[0]]["state"], "stopped")
         os.utime(self.state_file, (NOW + 60, NOW + 60))
         after = read_launch_evidence(self.state_file, NOW + 60, ledger_holding(self.state_file))
         self.assertEqual(after.as_dict(), before.as_dict())

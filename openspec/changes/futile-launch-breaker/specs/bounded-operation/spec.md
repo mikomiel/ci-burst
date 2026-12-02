@@ -152,7 +152,7 @@ The controller MUST order classified workers by the record's end time, `ended`, 
 
 #### Scenario: A stopped worker is later read in another state
 - **WHEN** a registered worker that a read observed `stopped` is read `shutting-down` by a later run
-- **THEN** its record keeps its `ended` and it is still classified as registered
+- **THEN** its record keeps the state `stopped` and its `ended`, and it is still classified as registered
 
 #### Scenario: A later read of an ended worker is no newer launch
 - **WHEN** `export` reads an older registered worker again for a late console while three newer futile workers hold

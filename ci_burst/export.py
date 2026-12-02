@@ -805,12 +805,8 @@ def _ended_value(value, seen, state):
 
     The first such read of a record written before this field existed was its last
     read, because an ended record was never read again: ``seen`` dates it. A value
-    after ``seen`` or one that is not a timestamp is replaced the same way. A
-    record that lost its state keeps no end either: the reader needs the state,
-    and a kept end must not make that record evidence.
+    after ``seen`` or one that is not a timestamp is replaced the same way.
     """
-    if state is None:
-        return None
     ended = _number(value)
     if ended is not None and seen is not None and ended <= seen:
         return ended
@@ -1096,7 +1092,10 @@ def _merge_record(record, instance, facts, now, provider_state):
     elif record.get("ended") is not None and record["ended"] > now:
         # The clock stepped back after the first final read: the end is not after this read.
         record["ended"] = now
-    record["state"] = provider_state
+    # A worker that a read saw ended stays ended: a `stopped` one can later be read
+    # `shutting-down`, and the brake classifies only an ended state.
+    if record.get("ended") is None or provider_state in CONSOLE_FINAL_STATES:
+        record["state"] = provider_state
     record["zone"] = _match(ZONE_PATTERN, instance.availability_zone)
     record["instance_type"] = _instance_type(instance.instance_type)
     record["operation"] = _operation_of(instance)

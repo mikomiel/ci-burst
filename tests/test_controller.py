@@ -23,6 +23,7 @@ from ci_burst.errors import (
 )
 from ci_burst.aws import Aws, DEPLOYMENT_TAG, MANAGED_TAG, OPERATION_TAG, SpotQuote
 from ci_burst.export import Exporter
+from ci_burst.forgejo import ForgejoObserver
 from ci_burst.launch_evidence import read_launch_evidence
 from ci_burst.ledger import Ledger, current_window
 from ci_burst.money import format_money
@@ -43,6 +44,9 @@ from support import (
     write_config,
     write_observed,
 )
+
+#: A registration list with active, idle and offline rows, ephemeral and persistent.
+RUNNERS_ALL_STATUSES = Path(__file__).parent / "fixtures" / "forgejo-runners-all-statuses.json"
 
 #: A version-2 ledger row seeded before the writable run upgrades it to version 4.
 _V2_SCHEMA = """
@@ -548,6 +552,27 @@ class ApplyTests(ControllerCase):
         result = controller.apply()
         self.assertEqual(result["fleet"]["running_attempts"], 2)
         self.assertEqual(result["fleet"]["idle_registrations"], 1)
+
+    def test_idle_registrations_count_as_active_in_the_fleet_estimate(self):
+        # The real observer parses the list: the ephemeral rows are one `active`, two
+        # `idle` and one `offline`, so three are connected. With two running attempts
+        # the estimate is one, and the stored active count is the connected one.
+        observation = replace(observation_demand(), running=2)
+        runners = ForgejoObserver(
+            self.config,
+            transport=SimpleNamespace(get=lambda url, headers: RUNNERS_ALL_STATUSES.read_bytes()),
+            environ={"CI_BURST_TEST_TOKEN": "secret-token"},
+        )
+        observer = FakeObserver(observation)
+        observer.runners = runners.runners
+        controller = self.build(observation=observation, observer=observer)
+        result = controller.apply()
+        self.assertTrue(result["fleet"]["available"])
+        self.assertEqual(result["fleet"]["running_attempts"], 2)
+        self.assertEqual(result["fleet"]["active_registrations"], 3)
+        self.assertEqual(result["fleet"]["offline_registrations"], 1)
+        self.assertEqual(result["fleet"]["idle_registrations"], 1)
+        self.assertEqual(self.reopened().latest_fleet_observation()["active_registrations"], 3)
 
     def test_fleet_read_failure_does_not_refuse_the_pass(self):
         observer = FakeObserver(

@@ -1107,13 +1107,13 @@ def render_metrics(summary, now, console_reads_total):
             emit(
                 "ci_burst_fleet_active_registrations",
                 "gauge",
-                "Active ephemeral runner registrations in the newest fleet snapshot.",
+                "Active or idle ephemeral runner registrations in the newest fleet snapshot.",
                 [({}, active)],
             )
             emit(
                 "ci_burst_fleet_idle_registrations",
                 "gauge",
-                "Active ephemeral registrations with no running attempt to account for; the endpoints are not atomic, so this is an estimate.",
+                "Active or idle ephemeral registrations with no running attempt to account for; the endpoints are not atomic, so this is an estimate.",
                 [({}, max(0, active - running))],
             )
     emit(

@@ -1,0 +1,50 @@
+[
+  {
+    "id": 1,
+    "name": "burst-worker-1",
+    "status": "active",
+    "labels": ["cloud-ci", "strong-ci"],
+    "ephemeral": true,
+    "version": "v13.2.1"
+  },
+  {
+    "id": 2,
+    "name": "burst-worker-2",
+    "status": "idle",
+    "labels": ["cloud-ci", "strong-ci"],
+    "ephemeral": true,
+    "version": "v13.2.1"
+  },
+  {
+    "id": 3,
+    "name": "burst-worker-3",
+    "status": "idle",
+    "labels": ["cloud-ci", "strong-ci"],
+    "ephemeral": true,
+    "version": "v13.2.1"
+  },
+  {
+    "id": 4,
+    "name": "burst-worker-4",
+    "status": "offline",
+    "labels": ["cloud-ci", "strong-ci"],
+    "ephemeral": true,
+    "version": "v13.2.1"
+  },
+  {
+    "id": 5,
+    "name": "steady-runner",
+    "status": "idle",
+    "labels": ["homelab"],
+    "ephemeral": false,
+    "version": "v13.2.1"
+  },
+  {
+    "id": 6,
+    "name": "spare-runner",
+    "status": "offline",
+    "labels": ["homelab"],
+    "ephemeral": false,
+    "version": "v13.2.1"
+  }
+]

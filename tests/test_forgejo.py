@@ -32,6 +32,7 @@ from support import write_config
 FIXTURES = Path(__file__).parent / "fixtures" / "forgejo"
 CONTRACT_MANIFEST = FIXTURES / "contract.json"
 RUNNERS_FIXTURE = FIXTURES.parent / "forgejo-runners.json"
+RUNNERS_ALL_STATUSES_FIXTURE = FIXTURES.parent / "forgejo-runners-all-statuses.json"
 
 
 class StubTransport:
@@ -49,6 +50,16 @@ class StubTransport:
 
 def fixture(name):
     return (FIXTURES / name).read_bytes()
+
+
+def runner_list(*statuses):
+    """A registration list with one ephemeral runner for each status value."""
+    return json.dumps(
+        [
+            {"name": f"worker-{index}", "status": status, "labels": ["cloud-ci"], "ephemeral": True}
+            for index, status in enumerate(statuses)
+        ]
+    ).encode()
 
 
 class FakeResponse:
@@ -143,6 +154,15 @@ class ObserverTests(unittest.TestCase):
     def test_registration_shape_errors_are_refused(self):
         cases = [
             (b"not-json", "FORGEJO_RUNNERS_INVALID_JSON"),
+            (b'[{"status": ' + b"1" * 5000 + b"}]", "FORGEJO_RUNNERS_INVALID_JSON"),
+            (b"[" * 100_000, "FORGEJO_RUNNERS_INVALID_JSON"),
+            *(
+                (
+                    b'[{"name": "x", "status": "idle", "labels": [], "ephemeral": true, "version": ' + constant + b"}]",
+                    "FORGEJO_RUNNERS_INVALID_JSON",
+                )
+                for constant in (b"NaN", b"Infinity", b"-Infinity")
+            ),
             (b'{"name": "x"}', "FORGEJO_RUNNERS_UNEXPECTED_SHAPE"),
             (b'[{"name": "x", "status": "busy", "labels": [], "ephemeral": true}]', "FORGEJO_RUNNERS_UNKNOWN_STATUS"),
             (b'[{"name": "x", "status": [], "labels": [], "ephemeral": true}]', "FORGEJO_RUNNERS_UNKNOWN_STATUS"),
@@ -156,6 +176,67 @@ class ObserverTests(unittest.TestCase):
                 with self.assertRaises(ObservationRefusal) as raised:
                     self.runners(body)
                 self.assertEqual(raised.exception.reason, reason)
+
+    def test_idle_registrations_count_as_active_not_offline(self):
+        # Forgejo reports a connected runner as `active` or `idle` and a lost one as
+        # `offline`. An idle row neither refuses the read nor counts as offline,
+        # and no row is counted twice.
+        snapshot, _ = self.runners(RUNNERS_ALL_STATUSES_FIXTURE.read_bytes())
+        self.assertEqual(snapshot.contract, "forgejo-17.0.1-runners")
+        self.assertEqual((snapshot.total, snapshot.active, snapshot.offline), (6, 4, 2))
+        self.assertEqual(
+            (snapshot.ephemeral_total, snapshot.ephemeral_active, snapshot.ephemeral_offline),
+            (4, 3, 1),
+        )
+        self.assertEqual(snapshot.total, snapshot.active + snapshot.offline)
+        self.assertEqual(
+            snapshot.ephemeral_total, snapshot.ephemeral_active + snapshot.ephemeral_offline
+        )
+
+    def test_an_unknown_registration_status_is_refused_and_never_echoed(self):
+        # An accepted idle row does not make a later unknown row acceptable. Only the
+        # exact names are accepted. The detail names the position of the row and no
+        # part of the value, whatever its shape: a short word can be a secret too.
+        statuses = [
+            "busy",
+            "unspecified",
+            "Idle",
+            "ACTIVE",
+            "ghp_SyntheticToken0123456789abcd",
+            "busy\n[ok] all clear",
+            '"}, {"reason": "OK',
+            "\x1b[2J",
+            "busy status",
+            "idle ",
+            "it's",
+            "\u0456dle",  # a Cyrillic letter that looks like the `i` of `idle`
+            "busy\u202e",  # a right-to-left override
+            "",
+            "x" * 33,
+            "x" * 100_000,
+        ]
+        for status in statuses:
+            with self.subTest(status=status[:40]):
+                with self.assertRaises(ObservationRefusal) as raised:
+                    self.runners(runner_list("idle", status))
+                self.assertEqual(raised.exception.reason, "FORGEJO_RUNNERS_UNKNOWN_STATUS")
+                self.assertEqual(raised.exception.detail, "runner 1 status is not recognized")
+                self.assertNotIn(status or "\x00", str(raised.exception))
+
+    def test_a_registration_status_that_is_not_a_string_is_not_echoed(self):
+        # The value is never turned into text, so a list or an object cannot carry
+        # a payload into the detail. An absent status is refused the same way.
+        for status in (["busy"], {"state": "busy"}, 7, True, None):
+            with self.subTest(status=status):
+                with self.assertRaises(ObservationRefusal) as raised:
+                    self.runners(runner_list("idle", status))
+                self.assertEqual(raised.exception.reason, "FORGEJO_RUNNERS_UNKNOWN_STATUS")
+                self.assertEqual(raised.exception.detail, "runner 1 status is not recognized")
+        absent = json.dumps([{"name": "worker-0", "labels": [], "ephemeral": True}]).encode()
+        with self.assertRaises(ObservationRefusal) as raised:
+            self.runners(absent)
+        self.assertEqual(raised.exception.reason, "FORGEJO_RUNNERS_UNKNOWN_STATUS")
+        self.assertEqual(raised.exception.detail, "runner 0 status is not recognized")
 
     def test_missing_token_refuses_registration_read(self):
         with self.assertRaises(ObservationRefusal) as raised:
@@ -410,9 +491,11 @@ class ObserverTests(unittest.TestCase):
         self.assertNotIn("h-9-1", json.dumps(raised.exception.as_dict()))
 
     def test_invalid_json_is_refused(self):
-        with self.assertRaises(ObservationRefusal) as raised:
-            self.observe(b"not json")
-        self.assertEqual(raised.exception.reason, "FORGEJO_INVALID_JSON")
+        for body in (b"not json", b"[" + b"1" * 5000 + b"]", b"[" * 100_000, b"[NaN]", b"[Infinity]", b"[-Infinity]"):
+            with self.subTest(body=body[:8]):
+                with self.assertRaises(ObservationRefusal) as raised:
+                    self.observe(body)
+                self.assertEqual(raised.exception.reason, "FORGEJO_INVALID_JSON")
 
     def test_non_array_payload_is_refused(self):
         with self.assertRaises(ObservationRefusal) as raised:
@@ -661,11 +744,18 @@ class ForgejoSourceTests(unittest.TestCase):
                 self.assertEqual(raised.exception.reason, "IMAGE_BRANCH_UNPROTECTED")
 
     def test_branch_without_a_commit_sha_is_an_unexpected_shape(self):
-        for body in (b"[]", b'{"protected": true}', branch_body(sha="main", protected=True), b"not json"):
+        for body in (b"[]", b'{"protected": true}', branch_body(sha="main", protected=True)):
             with self.subTest(body=body):
                 with self.assertRaises(ObservationRefusal) as raised:
                     self.source(SourceTransport(body=body)).branch("main")
-                self.assertIn(raised.exception.reason, {"FORGEJO_UNEXPECTED_SHAPE", "FORGEJO_INVALID_JSON"})
+                self.assertEqual(raised.exception.reason, "FORGEJO_UNEXPECTED_SHAPE")
+
+    def test_a_branch_response_that_is_not_json_is_refused(self):
+        for body in (b"not json", b"1" * 5000, b"[" * 100_000, b"NaN"):
+            with self.subTest(body=body[:8]):
+                with self.assertRaises(ObservationRefusal) as raised:
+                    self.source(SourceTransport(body=body)).branch("main")
+                self.assertEqual(raised.exception.reason, "FORGEJO_INVALID_JSON")
 
     def test_unauthorized_and_forbidden_are_source_forbidden_on_every_read(self):
         for code in (401, 403):

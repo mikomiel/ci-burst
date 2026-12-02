@@ -40,6 +40,7 @@ from test_image_pipeline import (
     NOW,
     PIN,
     READY,
+    REGION,
     SCRIPT,
     WAITING,
     WORKER,
@@ -215,7 +216,7 @@ class CliCase(PipelineCase):
         """A verified candidate row and the version and image it names in the account.
 
         The version is a copy of ``source_pin`` with the new image, so it is clean unless ``drift``
-        changes a field of its data.
+        changes a field of its data. The row records the worker template, the Region and the pin, as a pass does.
         """
         image_id = ami(image_number)
         data = copy.deepcopy(self.world.versions[(WORKER, source_pin)]["LaunchTemplateData"])
@@ -234,6 +235,8 @@ class CliCase(PipelineCase):
             template_version_exists=1,
             drift_result="clean",
             verified_at=NOW - age + 60,
+            source_template=WORKER,
+            source_region=REGION,
             source_pin=source_pin,
             script_sha256="c" * 64,
         )
@@ -1360,6 +1363,35 @@ class RefreshTests(CliCase):
         self.assertEqual((code, payload["decision"]), (0, "promoted"))
         self.assertEqual(self.pin_in_file(), 5)
         self.assertEqual(len(self.sessions), built + 1, "only the refresh built a client")
+
+    def test_refresh_rolls_a_hot_journal_back_and_leaves_the_pending_row_and_the_deployment_file_alone(self):
+        # The recovery that the refusal names first. It changes neither the pin nor the account, so the row of a
+        # crashed promotion stays pending for the command that resolves it. The helpers are imported here because
+        # test_image_promote imports this module.
+        from test_image_promote import EditTests
+
+        # The promotion died after the rename: the file already pins the candidate, and the pending row names the
+        # hash of the file before the rename and the hash of the file now.
+        self.add_world_candidate("build-b", 5, 0xB1, age=600)
+        before = self.file_sha()
+        EditTests.edit_file(self, f"launch_template_version = {PIN}".encode(), b"launch_template_version = 5")
+        self.add_pending(old_sha=before, new_sha=self.file_sha(), candidate_id="build-b")
+        rows = self.journal_rows()
+        EditTests.leave_a_hot_journal(self)
+        deployment = self.config_path.read_bytes()
+        code, payload = self.invoke("image", "status")
+        refusal = payload.get("error", {})
+        self.assertEqual((code, refusal.get("reason")), (2, "IMAGE_STATE_RECOVERY_NEEDED"), payload)
+        self.assertIn("image status --refresh", refusal.get("detail", ""))
+        code, payload = self.invoke("image", "status", "--refresh")
+        self.assertEqual((code, payload.get("decision")), (0, "refreshed"), payload)
+        self.assertIsNone(EditTests.hot_files(self)[1], "the journal is gone")
+        tables = {row["name"] for row in self.table("sqlite_master")}
+        self.assertNotIn("spill", tables, "the interrupted transaction is rolled back, not committed")
+        after = self.journal_rows()
+        self.assertEqual([row["status"] for row in after], ["pending"])
+        self.assertEqual(after, rows)
+        self.assertEqual(self.config_path.read_bytes(), deployment)
 
 
 # -- 6.7: the previous pin's image state is recorded ---------------------------------------

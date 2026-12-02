@@ -41,18 +41,12 @@ The controller MUST refuse a registration list that it cannot decode as JSON wit
 - **AND** the pass keeps its result
 
 ### Requirement: Unknown registration status is refused
-In a decoded registration list, the controller MUST refuse the whole read with `FORGEJO_RUNNERS_UNKNOWN_STATUS` when a registration status is any other value, is not a string, or is absent. The refusal detail MUST name the rejected status only when it has 1 to 32 characters and each character is an ASCII letter, a digit, `_` or `-`. Otherwise the detail MUST say that the status is not printable and MUST NOT carry any part of the value.
+In a decoded registration list, the controller MUST refuse the whole read with `FORGEJO_RUNNERS_UNKNOWN_STATUS` when a registration status is any other value, is not a string, or is absent. The refusal detail MUST name the position of the registration and MUST NOT carry any part of the value.
 
 #### Scenario: Unknown status
 - **WHEN** a registration has the status `busy`
 - **THEN** the read is refused with `FORGEJO_RUNNERS_UNKNOWN_STATUS` and the snapshot is reported as unavailable
-- **AND** the refusal detail names the position of the registration and the status `busy`
-
-#### Scenario: Status that cannot be shown
-- **WHEN** a registration status is empty, is longer than 32 characters, holds a character other than an ASCII letter, a digit, `_` or `-`, or is not a string
-- **THEN** the read is refused with `FORGEJO_RUNNERS_UNKNOWN_STATUS` and the snapshot is reported as unavailable
-- **AND** the refusal detail says that the status is not printable
-- **AND** the refusal detail carries no part of the value
+- **AND** the refusal detail names the position of the registration and carries no part of the value
 
 ### Requirement: Counts are not an association
 The snapshot MUST NOT state or imply that a registration belongs to a job attempt, and MUST NOT present the idle estimate as proof that a worker is idle. Running attempts MUST be counted from the queue response only, and only when their complete label set is supported by the configured worker.

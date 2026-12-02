@@ -193,19 +193,16 @@ class ObserverTests(unittest.TestCase):
             snapshot.ephemeral_total, snapshot.ephemeral_active + snapshot.ephemeral_offline
         )
 
-    def test_an_unknown_registration_status_is_refused_and_named(self):
-        # An accepted idle row does not make a later unknown row acceptable, and the
-        # refusal names the position of the row and the rejected value. Only the
-        # exact names are accepted. 32 characters is the longest value that is named.
-        for status in ("busy", "unspecified", "Idle", "ACTIVE", "x" * 32):
-            with self.subTest(status=status):
-                with self.assertRaises(ObservationRefusal) as raised:
-                    self.runners(runner_list("idle", status))
-                self.assertEqual(raised.exception.reason, "FORGEJO_RUNNERS_UNKNOWN_STATUS")
-                self.assertEqual(raised.exception.detail, f"runner 1 status '{status}'")
-
-    def test_a_hostile_registration_status_is_not_echoed(self):
-        hostile = [
+    def test_an_unknown_registration_status_is_refused_and_never_echoed(self):
+        # An accepted idle row does not make a later unknown row acceptable. Only the
+        # exact names are accepted. The detail names the position of the row and no
+        # part of the value, whatever its shape: a short word can be a secret too.
+        statuses = [
+            "busy",
+            "unspecified",
+            "Idle",
+            "ACTIVE",
+            "ghp_SyntheticToken0123456789abcd",
             "busy\n[ok] all clear",
             '"}, {"reason": "OK',
             "\x1b[2J",
@@ -218,14 +215,13 @@ class ObserverTests(unittest.TestCase):
             "x" * 33,
             "x" * 100_000,
         ]
-        for status in hostile:
+        for status in statuses:
             with self.subTest(status=status[:40]):
                 with self.assertRaises(ObservationRefusal) as raised:
                     self.runners(runner_list("idle", status))
                 self.assertEqual(raised.exception.reason, "FORGEJO_RUNNERS_UNKNOWN_STATUS")
-                self.assertEqual(raised.exception.detail, "runner 1 status is not printable")
-                if status:
-                    self.assertNotIn(status, raised.exception.detail)
+                self.assertEqual(raised.exception.detail, "runner 1 status is not recognized")
+                self.assertNotIn(status or "\x00", str(raised.exception))
 
     def test_a_registration_status_that_is_not_a_string_is_not_echoed(self):
         # The value is never turned into text, so a list or an object cannot carry
@@ -235,12 +231,12 @@ class ObserverTests(unittest.TestCase):
                 with self.assertRaises(ObservationRefusal) as raised:
                     self.runners(runner_list("idle", status))
                 self.assertEqual(raised.exception.reason, "FORGEJO_RUNNERS_UNKNOWN_STATUS")
-                self.assertEqual(raised.exception.detail, "runner 1 status is not printable")
+                self.assertEqual(raised.exception.detail, "runner 1 status is not recognized")
         absent = json.dumps([{"name": "worker-0", "labels": [], "ephemeral": True}]).encode()
         with self.assertRaises(ObservationRefusal) as raised:
             self.runners(absent)
         self.assertEqual(raised.exception.reason, "FORGEJO_RUNNERS_UNKNOWN_STATUS")
-        self.assertEqual(raised.exception.detail, "runner 0 status is not printable")
+        self.assertEqual(raised.exception.detail, "runner 0 status is not recognized")
 
     def test_missing_token_refuses_registration_read(self):
         with self.assertRaises(ObservationRefusal) as raised:

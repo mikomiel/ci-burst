@@ -750,20 +750,6 @@ def _parse_runners(body):
     return payload
 
 
-#: A rejected runner status is an enum name, so the refusal names it only when it is
-#: a plain ASCII word of at most 32 characters. Any other value is reported as not
-#: printable: a hostile response cannot put its own text, control characters or an
-#: unbounded string into the result or a log. The class is explicit ASCII, and the
-#: match must cover the whole value.
-_RUNNER_STATUS_NAME = re.compile(r"[A-Za-z0-9_-]{1,32}")
-
-
-def _unknown_runner_status(where, status):
-    if isinstance(status, str) and _RUNNER_STATUS_NAME.fullmatch(status):
-        return f"{where} status '{status}'"
-    return f"{where} status is not printable"
-
-
 def _runner_record(record, index):
     where = f"runner {index}"
     if not isinstance(record, dict):
@@ -773,7 +759,8 @@ def _runner_record(record, index):
         raise ObservationRefusal("FORGEJO_RUNNERS_UNEXPECTED_SHAPE", f"{where}.name must be a non-empty string")
     status = record.get("status")
     if not isinstance(status, str) or status not in RUNNER_STATUSES:
-        raise ObservationRefusal("FORGEJO_RUNNERS_UNKNOWN_STATUS", _unknown_runner_status(where, status))
+        # The value is never echoed: a response field can hold any text, a secret included.
+        raise ObservationRefusal("FORGEJO_RUNNERS_UNKNOWN_STATUS", f"{where} status is not recognized")
     labels = record.get("labels")
     if not isinstance(labels, list) or any(not isinstance(label, str) or not label for label in labels):
         raise ObservationRefusal("FORGEJO_RUNNERS_UNEXPECTED_SHAPE", f"{where}.labels must be an array of labels")

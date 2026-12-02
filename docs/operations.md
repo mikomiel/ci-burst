@@ -384,12 +384,9 @@ Any status other than these three refuses the whole read with
 status, are refused the same way. A response that is not JSON, or that the JSON
 decoder cannot read, is refused with `FORGEJO_RUNNERS_INVALID_JSON`.
 The snapshot is then unavailable for that pass, as for any refused read, and is
-never a zero count. The detail gives the zero-based position of the registration
-in the list and its status when that is a word of at most 32 characters made
-only of ASCII letters, digits, `_` and `-`, for example
-`runner 2 status 'busy'`. The match is exact, so `Idle` is refused. For any
-other value the detail is `runner 2 status is not printable`, and no part of the
-value is echoed.
+never a zero count. The detail gives only the zero-based position of the
+registration in the list, for example `runner 2 status is not recognized`; no
+part of the value is echoed. The match is exact, so `Idle` is refused.
 
 The two endpoints are read separately and are not atomic: the snapshot can show
 more running attempts than active registrations, and the result then carries a

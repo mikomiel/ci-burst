@@ -53,11 +53,17 @@ from .ledger import NONTERMINAL, TERMINAL, Ledger, current_window
 #: live evidence itself cannot be covered in one run.
 MAX_CONSOLE_READS = 16
 
-#: A console never changes again once a read observes the provider in one of
-#: these states. ``shutting-down``, ``stopping`` and ``stopped`` are termination
-#: in progress for the controller and their consoles are still read; only a
-#: ``terminated`` instance frees its slot.
+#: A worker that a read observed in one of these states prints no further console
+#: line. The provider can publish the console several minutes later, so a record
+#: without an exit marker is read again (``_read_finished``). ``shutting-down``,
+#: ``stopping`` and ``stopped`` are termination in progress for the controller;
+#: only a ``terminated`` instance frees its slot.
 CONSOLE_FINAL_STATES = frozenset({"terminated", "stopped"})
+
+#: The provider lists a terminated instance for at most about this long. Its
+#: inventory is eventually consistent, so one list without an ended worker is not
+#: proof: the worker is gone only when its last read is older than this.
+LISTED_AFTER_END_SECONDS = 3600
 
 MAX_ERROR_KINDS = 3
 MAX_EVENTS_BYTES = 4 * 1024 * 1024
@@ -69,9 +75,6 @@ STATE_VERSION = 2
 #: unbounded counter read from disk could fail the write that persists it. No real
 #: deployment approaches this bound.
 MAX_COUNTER = 10**9
-
-#: Instance states in which no further console line can arrive.
-TERMINAL_STATES = frozenset({"terminated", "shutting-down", "stopping", "stopped"})
 
 #: A fleet snapshot older than this is not published as current: the count
 #: gauges are omitted and the run says so, while the timestamp series stays
@@ -623,22 +626,23 @@ class Exporter:
         state, note = load_state(state_file)
         if note is not None:
             summary.notes.append(note)
+        # Before retention, so that an expired record is still counted. A run that
+        # refuses or fails later persists none of this.
+        _count_vanished(state, {item.instance_id for item in instances}, current)
         prune_state(state, current)
 
-        # A console carries evidence only while it can still change: a live
-        # worker's buffer grows, and a terminal one is finished after the first
-        # read that shows it left the live states. Finished records are never
-        # read again, so normal turnover cannot spend the per-run budget.
+        # A console carries evidence while it can still change: a live worker's
+        # buffer grows, and the provider can publish an ended worker's console
+        # minutes late. Finished records are never read again.
         candidates = [item for item in instances if not _read_finished(state, item)]
         # Live workers first: their consoles are the ones still growing, so every
         # live worker fits whenever the live candidates fit the whole budget.
-        # Termination history waits for the remaining capacity.
-        candidates.sort(key=lambda item: _normalize_state(item.state) == "terminated")
+        # Termination history waits for the remaining capacity, never-read workers
+        # first and then the oldest read first, so no ended worker starves another.
+        candidates.sort(key=lambda item: (_is_history(state, item), _last_read(state, item)))
         # The one condition worth refusing: more unfinished live candidates than
         # the whole budget means live evidence cannot be covered in one run.
-        unread_live = [
-            item for item in candidates if _normalize_state(item.state) != "terminated"
-        ]
+        unread_live = [item for item in candidates if not _is_history(state, item)]
         if len(unread_live) > MAX_CONSOLE_READS:
             raise ProviderRefusal(
                 "console_read_cap_exceeded",
@@ -668,9 +672,9 @@ class Exporter:
             if record["registered"] and not record.get("counted_registered"):
                 record["counted_registered"] = True
                 state["totals"]["registered"] = _increment(state["totals"]["registered"])
-            if not record["registered"] and _ended(record) and not record.get("counted_unregistered"):
-                record["counted_unregistered"] = True
-                state["totals"]["unregistered"] = _increment(state["totals"]["unregistered"])
+            # Not at the first final read: an empty console may only be late.
+            if not record["registered"] and record["exit_code"] is not None:
+                _count_unregistered(state, record)
             for event in _events_for(instance, record, current, self.config.deployment):
                 events.append(event)
             summary.console_reads += 1
@@ -805,21 +809,62 @@ def _merge_record(record, instance, facts, now, provider_state):
     record["registered"] = bool(record.get("registered")) or facts.registered
 
 
-def _ended(record):
-    return record.get("state") in TERMINAL_STATES or record.get("exit_code") is not None
+def _count_unregistered(state, record):
+    if not record.get("counted_unregistered"):
+        record["counted_unregistered"] = True
+        state["totals"]["unregistered"] = _increment(state["totals"]["unregistered"])
+
+
+def _count_vanished(state, listed, now):
+    """Count ended workers without a registration that the provider dropped.
+
+    No read of such a worker can come any more. ``listed`` holds every instance
+    the provider returned, so a worker whose read is deferred is not counted.
+    """
+    for instance_id, record in state["instances"].items():
+        if (
+            instance_id not in listed
+            and record["state"] in CONSOLE_FINAL_STATES
+            and not record["registered"]
+            and now - record["seen"] > LISTED_AFTER_END_SECONDS
+        ):
+            _count_unregistered(state, record)
+
+
+def _ended_record(state, instance):
+    """Return the record when an earlier read observed a final state, else ``None``."""
+    record = state["instances"].get(instance.instance_id)
+    return record if record is not None and record["state"] in CONSOLE_FINAL_STATES else None
 
 
 def _read_finished(state, instance):
     """True when this instance's console can no longer carry new evidence.
 
-    Completion is a provider state, not a console marker: an exit line means the
-    bootstrap finished, while the console and the lifecycle carry on and the
-    instance may still be running. A record is finished only after a read that
-    observed the provider in ``CONSOLE_FINAL_STATES``; a record this run has never
-    seen is unfinished by definition.
+    It takes both facts. An exit marker alone means that the bootstrap finished,
+    while the instance may still be running. A final provider state alone means
+    that the worker ended, while the provider may not have published its console.
     """
+    record = _ended_record(state, instance)
+    return record is not None and record["exit_code"] is not None
+
+
+def _is_history(state, instance):
+    """True when this read may wait for a later run.
+
+    The first read of a ``stopped`` worker counts as live, because it still holds
+    a slot. A repeated read does not: the provider lists a stopped worker without
+    a time limit, so it must not take the budget of a live worker on every run.
+    """
+    provider_state = _normalize_state(instance.state)
+    return provider_state == "terminated" or (
+        provider_state in CONSOLE_FINAL_STATES and _ended_record(state, instance) is not None
+    )
+
+
+def _last_read(state, instance):
+    """Return the time of the last read; a worker without one comes first."""
     record = state["instances"].get(instance.instance_id)
-    return record is not None and record.get("state") in CONSOLE_FINAL_STATES
+    return -math.inf if record is None else record["seen"]
 
 
 def _events_for(instance, record, now, deployment):
@@ -1054,7 +1099,7 @@ def render_metrics(summary, now, console_reads_total):
     emit(
         "ci_burst_worker_unregistered_total",
         "counter",
-        "Workers that ended without ever showing the registration step.",
+        "Workers without the registration step that showed an exit marker, or that ended and that the provider no longer lists.",
         [({}, total("unregistered"))],
     )
     if summary.spend_micros is not None:

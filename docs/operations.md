@@ -243,7 +243,8 @@ and no `job-process` event follow it, because no job attempt happened, and the
 not a registration failure and not a job result. A worker that printed
 `register` and then `claim-timeout` counts as registered once and never as
 unregistered. The marker does not finish the record: the instance stays a
-candidate until the provider reports it `terminated` or `stopped`. A runner can
+candidate until a read observed it `terminated` or `stopped` and the record holds
+an exit marker, or until the provider no longer lists it. A runner can
 also exit 0 after a job that failed, so tell an idle worker from a finished one
 by this step and the missing `job-process` event, never by `rc=0` alone.
 
@@ -293,9 +294,17 @@ Every series carries the deployment label. `ci_burst_worker_launches_total`,
 `ci_burst_worker_registered_total` and `ci_burst_worker_unregistered_total` are
 cumulative counters kept separately from the expiring per-instance records, so
 they do not fall when an instance ages out of the provider's record window or
-when a record is pruned. `ci_burst_worker_unregistered_total` counts workers
-that ended without ever showing the registration marker; evidence observed once
-is never un-learned by a later empty console. `ci_burst_spend_micros`, `ci_burst_committed_micros`,
+when a record is pruned. `ci_burst_worker_unregistered_total` counts a worker
+without the registration marker in two cases: its console showed an exit marker,
+or a read observed it `terminated` or `stopped`, the provider no longer lists it
+and its last read is more than one hour old. The second case is late by design:
+EC2 can publish a console several minutes after the end of the worker, it lists a
+terminated instance for up to about one hour, and its inventory is eventually
+consistent. Evidence observed once is never un-learned by a later empty console.
+A worker that was already counted as unregistered and then shows a registration
+is counted as registered as well, because a counter cannot go down.
+A worker that vanished before a read observed a final state or an exit marker is
+in neither counter, if it showed no registration. `ci_burst_spend_micros`, `ci_burst_committed_micros`,
 `ci_burst_allowance_micros` and `ci_burst_remaining_micros` come from the
 read-only ledger, are gauges in micro-units, and are omitted — with a
 `ledger_omitted` note in the JSON result — when it cannot be read.
@@ -325,15 +334,21 @@ it. § Scheduler, cleanup and rollback owns the full relation.
 
 A terminated worker keeps its ownership tags for about an hour after termination,
 so a busy fleet legitimately shows many terminal records at once. A record is
-read again only while its console can still change: every run while the provider
-reports the instance live or terminating, and finished after the read that
-observed it `terminated` or `stopped`. An exit line on the console is not that
-signal — the bootstrap can finish while the instance and its console carry on.
+read again only while its console can still change. A record is finished, and
+never read again, when a read observed the worker `terminated` or `stopped` and
+the record holds an exit marker. Neither fact is sufficient alone: the bootstrap
+can finish while the instance and its console carry on, and EC2 publishes the
+console of a worker some minutes after its end. An ended worker without an exit
+marker (its console is late, or it was reclaimed) is read in each run while the
+provider lists it. Such a read publishes only new markers.
 Live workers are read first, so the growing consoles are never the ones deferred.
+Ended workers follow: never-read workers first, then the oldest read first, so
+that no ended worker takes the place of another one in each run. A `stopped`
+worker counts as live for its first read in that state and as ended after it.
 
 A run whose unfinished non-terminal candidates fit within the budget but whose
 candidate list exceeds it defers the surplus terminal history with the note
-`console_read_deferred`, and the next run picks it up while it is still visible.
+`console_read_deferred`, and a later run picks it up while it is still visible.
 Above that budget the run refuses instead, because live evidence cannot be
 covered in one run. A deferred run is partial observation: the note is the
 signal, and the run must not be read as complete evidence.

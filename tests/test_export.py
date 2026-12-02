@@ -1714,6 +1714,215 @@ class ObservationRefusesOnlyWhenOwnedInstancesExceedTheLimitTests(ExportCase):
         self.assertEqual(read & {item.instance_id for item in live}, {item.instance_id for item in live})
 
 
+class EndedWorkerConsoleTests(ExportCase):
+    """The provider publishes the console of a short worker minutes after its end."""
+
+    WORKER = "i-0123456789abcdef0"
+    MINUTE = 60.0
+
+    def run_worker(self, state, console="", minute=0):
+        """One run that lists the worker in `state`, or lists nothing for None."""
+        owned = [] if state is None else [instance(self.WORKER, state=state)]
+        return self.run_export(self.build(owned, {self.WORKER: console}), now=NOW + minute * self.MINUTE)
+
+    def record(self):
+        return json.loads(self.state_file.read_text())["instances"][self.WORKER]
+
+    def run_many(self, owned, consoles, minute):
+        exporter = self.build(owned, consoles, max_instances=12)
+        result = self.run_export(exporter, now=NOW + minute * self.MINUTE)
+        calls = self.console_read_calls(exporter)
+        return result, (calls[0] if calls else [])
+
+    def test_a_console_published_after_the_end_is_read_and_counted_registered(self):
+        for minute in range(7):
+            result = self.run_worker("terminated", minute=minute)
+            self.assertEqual(result["console_reads"], 1)
+            self.assertEqual(result["events_emitted"], 0)
+            self.assertEqual(result["totals"], {"launches": 1, "registered": 0, "unregistered": 0})
+        late = CLEAN_BOOT + ONE_JOB_COMPLETED
+        result = self.run_worker("terminated", late, minute=7)
+        self.assertEqual(result["totals"], {"launches": 1, "registered": 1, "unregistered": 0})
+        self.assertEqual(
+            sorted(event["id"].partition(":")[2] for event in self.events_read()),
+            ["exit:0", "job-process:completed:0", "step:job", "step:mount-options", "step:register"],
+        )
+        # The exit marker finishes the record: no further read, event or count,
+        # also after the provider stops listing the worker.
+        for minute, state in ((8, "terminated"), (9, "terminated"), (70, None), (71, None)):
+            result = self.run_worker(state, late, minute=minute)
+            self.assertEqual(result["console_reads"], 0)
+            self.assertEqual(result["events_emitted"], 0)
+            self.assertEqual(result["totals"], {"launches": 1, "registered": 1, "unregistered": 0})
+        self.assertEqual(len(self.events_read()), 5)
+
+    def test_an_empty_reread_changes_only_the_read_time(self):
+        self.run_worker("running", "STEP mount-options\n")
+        self.run_worker("terminated", minute=1)
+        before = self.record()
+        events = self.events.read_text()
+        self.run_worker("terminated", minute=2)
+        result = self.run_worker("terminated", minute=3)
+        self.assertEqual(result["console_reads"], 1)
+        self.assertNotIn("state_rebuilt", result["notes"])
+        self.assertEqual(result["events_emitted"], 0)
+        self.assertEqual(self.events.read_text(), events)
+        self.assertEqual(self.record(), dict(before, seen=NOW + 3 * self.MINUTE))
+        self.assertEqual(result["totals"], {"launches": 1, "registered": 0, "unregistered": 0})
+
+    def test_a_console_that_never_appears_is_counted_once_after_the_provider_drops_it(self):
+        for minute, state in enumerate(("running", "shutting-down", "terminated", "terminated")):
+            result = self.run_worker(state, minute=minute)
+            self.assertEqual(result["totals"]["unregistered"], 0)
+        # The last read is at minute 3: no count until the provider's hour is over.
+        for minute, counted in ((4, 0), (63, 0), (64, 1), (65, 1), (500, 1)):
+            result = self.run_worker(None, minute=minute)
+            self.assertEqual(result["totals"], {"launches": 1, "registered": 0, "unregistered": counted})
+        # The count stays when the record expires, seven days after the last read.
+        result = self.run_worker(None, minute=8 * 24 * 60)
+        self.assertEqual(result["totals"]["unregistered"], 1)
+        self.assertEqual(json.loads(self.state_file.read_text())["instances"], {})
+
+    def test_an_expired_record_is_counted_before_it_is_pruned(self):
+        self.assertEqual(self.run_worker("terminated")["totals"]["unregistered"], 0)
+        self.assertEqual(self.run_worker(None, minute=8 * 24 * 60)["totals"]["unregistered"], 1)
+        self.assertEqual(json.loads(self.state_file.read_text())["instances"], {})
+
+    def test_an_exit_marker_without_a_registration_is_counted_at_once(self):
+        result = self.run_worker("terminated", minute=0)
+        self.assertEqual(result["totals"]["unregistered"], 0)
+        result = self.run_worker("terminated", FAILED_PING, minute=1)
+        self.assertEqual(result["totals"]["unregistered"], 1)
+        for minute, state in ((2, "terminated"), (70, None)):
+            result = self.run_worker(state, FAILED_PING, minute=minute)
+            self.assertEqual(result["console_reads"], 0)
+            self.assertEqual(result["totals"]["unregistered"], 1)
+
+    def test_a_registered_worker_without_an_exit_marker_is_never_unregistered(self):
+        # A reclaimed worker prints no exit marker: it stays a candidate while
+        # the provider lists it, and its disappearance is not a failure.
+        for minute in range(3):
+            result = self.run_worker("terminated", "STEP register\nSTEP job\n", minute=minute)
+            self.assertEqual(result["console_reads"], 1)
+        result = self.run_worker(None, minute=70)
+        self.assertEqual(result["totals"], {"launches": 1, "registered": 1, "unregistered": 0})
+
+    def test_a_spot_marker_that_appears_late_is_published_once(self):
+        # A live read already showed the registration; only the notice is late.
+        self.run_worker("running", "STEP register\nSTEP job\n")
+        for minute in (1, 2, 3):
+            self.run_worker("terminated", "STEP register\nSTEP job\n", minute=minute)
+        for minute in (4, 5):
+            self.run_worker("terminated", SPOT_NOTICE, minute=minute)
+        notices = [event for event in self.events_read() if event["event"] == "spot-interruption"]
+        self.assertEqual(len(notices), 1)
+        self.assertEqual(self.record()["spot_interruption"][0], "terminate")
+
+    def test_a_worker_that_vanished_in_a_live_state_is_not_counted(self):
+        for state in ("running", "shutting-down"):
+            with self.subTest(state=state):
+                self.setUp()
+                self.run_worker(state)
+                self.assertEqual(self.run_worker(None, minute=70)["totals"]["unregistered"], 0)
+
+    def test_a_failed_or_refused_run_counts_nothing_as_vanished(self):
+        self.assertEqual(self.run_worker("terminated")["totals"]["unregistered"], 0)
+        before = self.state_file.read_bytes()
+        failure = ProviderRefusal("AWS_UNCERTAIN", "synthetic", uncertain=True)
+        unlisted = self.build([], {})
+        unlisted.aws.owned_instances_error = failure
+        unread = self.build([instance("i-0123456789abcdef1")], {})
+        unread.aws.console_output = mock.Mock(side_effect=failure)
+        refused = self.build([instance(f"i-0123456789abc0{index:02x}") for index in range(17)], {})
+        for exporter in (unlisted, unread, refused):
+            with self.assertRaises(ProviderRefusal):
+                self.run_export(exporter, now=NOW + 70 * self.MINUTE)
+            self.assertEqual(self.state_file.read_bytes(), before)
+        self.assertEqual(self.run_worker(None, minute=71)["totals"]["unregistered"], 1)
+
+    def test_a_worker_missing_from_one_list_is_not_counted_as_unregistered(self):
+        # The provider inventory is eventually consistent: an empty list is a
+        # valid answer, and the console can still appear after it.
+        self.run_worker("terminated")
+        for minute, state in ((1, None), (2, "terminated"), (3, None), (4, "terminated"), (5, None)):
+            result = self.run_worker(state, minute=minute)
+            self.assertEqual(result["totals"], {"launches": 1, "registered": 0, "unregistered": 0})
+        for minute, state in ((6, "terminated"), (7, "terminated"), (8, None), (90, None)):
+            result = self.run_worker(state, CLEAN_BOOT, minute=minute)
+            self.assertEqual(result["totals"], {"launches": 1, "registered": 1, "unregistered": 0})
+
+    def test_a_vanished_worker_that_is_listed_again_is_not_counted_twice(self):
+        self.assertEqual(self.run_worker("terminated")["totals"]["unregistered"], 0)
+        for minute, state in ((70, None), (71, "terminated"), (140, None), (141, "terminated"), (250, None)):
+            result = self.run_worker(state, minute=minute)
+            self.assertEqual(result["totals"], {"launches": 1, "registered": 0, "unregistered": 1})
+
+    def test_a_record_an_older_version_counted_is_read_again(self):
+        self.state_file.parent.mkdir(parents=True, exist_ok=True)
+        self.run_worker("terminated")
+        state = json.loads(self.state_file.read_text())
+        state["instances"][self.WORKER]["counted_unregistered"] = True
+        state["totals"]["unregistered"] = 1
+        self.state_file.write_text(json.dumps(state))
+        result = self.run_worker("terminated", CLEAN_BOOT, minute=1)
+        self.assertNotIn("state_rebuilt", result["notes"])
+        # A counter cannot go down; the registration is counted as well, once.
+        self.assertEqual(result["totals"], {"launches": 1, "registered": 1, "unregistered": 1})
+        self.assertEqual(self.run_worker(None, minute=70)["totals"], result["totals"])
+
+    def test_terminal_candidates_do_not_starve_each_other(self):
+        live = [instance(f"i-0123456789abc0{index:02x}") for index in range(12)]
+        ended = [instance(f"i-0123456789abc1{index:02x}", state="terminated") for index in range(8)]
+        live_ids = {item.instance_id for item in live}
+        ended_ids = [item.instance_id for item in ended]
+        read = []
+        for minute in range(4):
+            result, calls = self.run_many(live + ended, {}, minute)
+            self.assertEqual(len(calls), MAX_CONSOLE_READS)
+            self.assertLessEqual(live_ids, set(calls))
+            self.assertIn("console_read_deferred", result["notes"])
+            read.extend(identifier for identifier in calls if identifier not in live_ids)
+        # Four reads per run: two full rounds, the oldest read first.
+        self.assertEqual(read, ended_ids + ended_ids)
+        # A worker that no run has read yet goes before every repeated read.
+        fresh = instance("i-0123456789abc2ff", state="terminated")
+        _, calls = self.run_many(live + ended + [fresh], {}, 4)
+        self.assertEqual(
+            [identifier for identifier in calls if identifier not in live_ids],
+            [fresh.instance_id] + ended_ids[:3],
+        )
+
+    def test_a_deferred_worker_is_listed_and_not_counted_as_vanished(self):
+        ended = [
+            instance(f"i-0123456789abc1{index:02x}", state="terminated")
+            for index in range(MAX_CONSOLE_READS + 4)
+        ]
+        for minute in range(6):
+            result, calls = self.run_many(ended, {}, minute)
+            self.assertEqual(len(calls), MAX_CONSOLE_READS)
+            self.assertIn("console_read_deferred", result["notes"])
+            self.assertEqual(result["totals"]["unregistered"], 0)
+        for minute in (70, 71):
+            result, _ = self.run_many([], {}, minute)
+            self.assertEqual(result["totals"], {"launches": 20, "registered": 0, "unregistered": 20})
+
+    def test_a_stopped_worker_that_was_read_waits_behind_live_workers(self):
+        # The provider lists a stopped worker without a time limit. A repeated
+        # read of one must not take a live worker's place or refuse the run.
+        stopped = [instance(f"i-0123456789abc1{index:02x}", state="stopped") for index in range(8)]
+        live = [instance(f"i-0123456789abc0{index:02x}") for index in range(12)]
+        self.run_many(stopped, {}, 0)
+        result, calls = self.run_many(stopped + live, {}, 1)
+        self.assertEqual(result["decision"], "reported")
+        self.assertIn("console_read_deferred", result["notes"])
+        self.assertLessEqual({item.instance_id for item in live}, set(calls))
+        self.assertEqual(len(calls), MAX_CONSOLE_READS)
+        self.assertEqual(result["totals"]["unregistered"], 0)
+        # A listed worker has not vanished, also when its last read is hours old.
+        result, _ = self.run_many(stopped, {}, 500)
+        self.assertEqual(result["totals"]["unregistered"], 0)
+
+
 class ConsoleReadTests(unittest.TestCase):
     def setUp(self):
         self._directory = tempfile.TemporaryDirectory()

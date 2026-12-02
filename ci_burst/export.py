@@ -1089,8 +1089,8 @@ def _merge_record(record, instance, facts, now, provider_state):
     not proof that the marker never existed.
     """
     record["seen"] = now
-    # After a backward clock step ``ended`` can be after ``seen``. It is kept: the
-    # reader refuses such a file, so the hold is open until the clock passes it,
+    # Only the first final read writes ``ended``. After a backward clock step it can
+    # be after the clock; the reader refuses such a file until the clock passes it,
     # as for a record dated after the clock. A changed end could reorder workers.
     if provider_state in CONSOLE_FINAL_STATES and record.get("ended") is None:
         record["ended"] = now

@@ -19,6 +19,7 @@ from ci_burst.aws import MAX_CONSOLE_BYTES, Aws
 from ci_burst.config import load
 from ci_burst.errors import ProviderRefusal
 from ci_burst.export import (
+    CONSOLE_FINAL_STATES,
     EVENT_SCHEMA,
     MAX_CONSOLE_READS,
     MAX_EVENTS_BYTES,
@@ -1925,6 +1926,32 @@ class EndedWorkerConsoleTests(ExportCase):
         self.assertEqual(self.events.read_text(), events)
         self.assertEqual(self.record(), dict(before, seen=NOW + 3 * self.MINUTE))
         self.assertEqual(result["totals"], {"launches": 1, "registered": 0, "unregistered": 0})
+
+    def test_the_end_is_set_once_and_the_record_stays_ended(self):
+        # The invariant that keeps the brake's ranking and classification equal to
+        # the earlier release, where ``seen`` froze at the first final read: only that
+        # read writes ``ended``, and a record with ``ended`` keeps a final state.
+        # Re-reads, a backward and a forward clock step, an inventory gap and the
+        # stopped, shutting-down, terminated sequence must not change either.
+        self.run_worker("running", "STEP mount-options\n", minute=0)
+        self.assertIsNone(self.record()["ended"])
+        first_end = NOW + 2 * self.MINUTE
+        steps = (
+            (2, "stopped", ""),
+            (3, "stopped", ""),
+            (4, "shutting-down", ""),
+            (1, "terminated", ""),
+            (5, None, ""),
+            (90, "terminated", ""),
+            (91, "terminated", FAILED_PING),
+        )
+        for minute, state, console in steps:
+            with self.subTest(minute=minute, state=state):
+                self.run_worker(state, console, minute=minute)
+                record = self.record()
+                self.assertEqual(record["ended"], first_end)
+                self.assertIn(record["state"], CONSOLE_FINAL_STATES)
+        self.assertEqual(self.record()["exit_code"], 1)
 
     def test_a_clock_step_back_keeps_the_end_and_opens_the_hold_until_the_clock_passes_it(self):
         self.run_worker("terminated", minute=60)

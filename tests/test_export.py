@@ -2365,10 +2365,10 @@ class LaunchEvidenceContractTests(ExportCase):
                     # The removal of an element that is not text is not noted by itself.
                     self.assertEqual(note, None if repaired == ["register"] else "state_rebuilt")
                     self.assertEqual(sorted(state["instances"]), sorted(self.WORKER_IDS))
-                    self.assertEqual(
-                        state["instances"][first],
-                        {**stored, field: repaired, "exit_code": 1 if verdict else None},
-                    )
+                    expected = {**stored, field: repaired, "exit_code": 1 if verdict else None}
+                    # A kept ``register`` step is the flag's own evidence.
+                    expected["registered"] = expected["registered"] or "register" in expected["steps"]
+                    self.assertEqual(state["instances"][first], expected)
                     owned = [self.owned(first, 1)] if listed else []
                     result = self.run_export(self.build(owned, {first: FAILED_PING}))
                     self.assertEqual((result["console_reads"], result["events_emitted"]), (0, 0))
@@ -2683,6 +2683,28 @@ class LaunchEvidenceContractTests(ExportCase):
         self.run_export(self.build([], {}))
         kept = self.records()[self.WORKER_IDS[0]]
         self.assertEqual((kept["registered"], classify(kept)), (False, None))
+
+    def test_an_invalid_published_marker_is_damage(self):
+        # A job outcome was the only registration evidence, and its published marker
+        # was changed to an identity that the command never produces.
+        record = futile_record(NOW - 60, index=1, emitted=["job-process:completed:1", "exit:1"])
+        self.write_workers([record])
+        evidence = read_launch_evidence(self.state_file, NOW, ledger_holding(self.state_file))
+        self.assertEqual(evidence.state, "malformed")
+        self.run_export(self.build([], {}))
+        self.assertIsNone(classify(self.records()[self.WORKER_IDS[0]]))
+
+    def test_a_kept_register_step_is_not_counted_unregistered(self):
+        # The flag and the published markers are lost, the step and the counted flag stay,
+        # and the next read sees the worker ended with an empty console.
+        worker = self.WORKER_IDS[0]
+        self.run_export(self.build([self.owned(worker, 1, state="running")], {worker: CLEAN_BOOT}))
+        payload = json.loads(self.state_file.read_text())
+        for key in ("registered", "emitted"):
+            del payload["instances"][worker][key]
+        write_observed(self.state_file, mtime=NOW, payload=payload)
+        self.run_export(self.build([self.owned(worker, 1)], {worker: ""}))
+        self.assertEqual(self.totals(), payload["totals"])
 
     def test_lost_evidence_is_not_recovered(self):
         # The limit: the damaged value was the only registration marker, so the record is

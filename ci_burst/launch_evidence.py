@@ -67,6 +67,7 @@ from .export import (
     INSTANCE_PATTERN,
     OPERATION_PATTERN,
     STATE_VERSION,
+    _is_marker_list,
     _is_text_list,
     _job_process_value,
     _match,
@@ -289,7 +290,7 @@ def _record_is_valid(record, now):
     ):
         if record[key] is not None and stored(record[key]) != record[key]:
             return False
-    if not _is_text_list(record["steps"]) or not _is_text_list(record["emitted"]):
+    if not _is_text_list(record["steps"]) or not _is_marker_list(record["emitted"]):
         return False
     return isinstance(record["registered"], bool)
 

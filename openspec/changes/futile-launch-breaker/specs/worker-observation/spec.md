@@ -10,6 +10,10 @@ A deployment MUST give each set of export files (the record, the event file, the
 - **WHEN** an operator wants an export of the unit's set of export files
 - **THEN** they run `systemctl start ci-burst-export.service`, and systemd does not start a second instance while one runs
 
+#### Scenario: A record changed by anything other than the command is outside the operator contract
+- **WHEN** an operator or another tool edits the record, or a record loses some of its fields
+- **THEN** the change is outside the operator contract, and the command and the brake make no promise about it beyond the checks that this specification already requires
+
 ## MODIFIED Requirements
 
 ### Requirement: Rebuildable dedupe state

@@ -1746,7 +1746,10 @@ before it registers. The slot frees, the job still waits, and the claim grace no
 longer covers it, so each pass would launch again. The hold thins that loop.
 
 `apply` and `plan` read the record that `export` writes, at
-`<ledger directory>/export/observed.json`. They never write it. The read makes no
+`<ledger directory>/export/observed.json`. They never write it. Only `export` writes
+it: a hand edit, or a record that lost some of its fields, is outside what the
+brake promises, and it can hold launches until the window passes or count a
+worker twice. The read makes no
 provider or queue call, and the reader makes no ledger call: it needs only the
 file and the operations of this deployment that the pass reads from its open
 ledger (see below). They open the file without blocking

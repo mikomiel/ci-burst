@@ -667,6 +667,11 @@ def _is_text_list(value):
     return isinstance(value, list) and all(isinstance(name, str) for name in value)
 
 
+def _is_marker_list(value):
+    """Return True for an ``emitted`` list that holds only identities this command could have produced."""
+    return isinstance(value, list) and all(_marker_key_is_valid(key) for key in value)
+
+
 def _is_registration_marker(key):
     """Return True for the identity of a published marker that only a registered worker prints."""
     if not _marker_key_is_valid(key):
@@ -704,7 +709,7 @@ def _registration_evidence_is_damaged(record):
     return (
         not isinstance(record.get("registered"), bool)
         or not _is_text_list(record.get("steps"))
-        or not _is_text_list(record.get("emitted"))
+        or not _is_marker_list(record.get("emitted"))
         or any(
             key not in record or (record[key] is not None and stored(record[key]) is None)
             for key, stored in (
@@ -772,7 +777,7 @@ def _sanitize_record(record):
         "exit_code": exit_code,
         "job_process": job_process,
         "spot_interruption": spot_interruption,
-        "registered": bool(registered) or published,
+        "registered": bool(registered) or published or "register" in kept_steps,
         "emitted": emitted,
         "counted_registered": bool(record.get("counted_registered")) or published,
         "counted_unregistered": bool(record.get("counted_unregistered")),

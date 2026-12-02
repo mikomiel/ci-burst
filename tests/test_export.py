@@ -2237,6 +2237,35 @@ class LaunchEvidenceContractTests(ExportCase):
         self.assertEqual(after.as_dict(), before.as_dict())
         self.assertFalse(after.holds)
 
+    def test_repeated_reads_never_defer_the_first_read_of_an_end(self):
+        # Live workers and five older repeated reads fill the budget. A registered
+        # worker last read running is now terminated: its first final read must not
+        # wait behind them, or three older futile workers keep the hold.
+        retry_count = 5
+        ids = [f"i-0123456789abcf{index:03x}" for index in range(4 + retry_count)]
+        registered = registered_record(
+            NOW - 200, index=1, state="running", exit_code=None, job_process=None,
+            emitted=["step:mount-options", "step:register"],
+        )
+        futile = [futile_record(NOW - 600 + index, index=index + 2) for index in range(3)]
+        retries = [
+            futile_record(NOW - 4000, index=index + 5, exit_code=None, emitted=[])
+            for index in range(retry_count)
+        ]
+        self.write_workers([registered, *futile, *retries], ids=ids)
+        before = read_launch_evidence(self.state_file, NOW, ledger_holding(self.state_file))
+        self.assertTrue(before.holds)
+        live = [
+            self.owned(f"i-0123456789abce{index:03x}", index + 20, state="running")
+            for index in range(MAX_CONSOLE_READS - retry_count)
+        ]
+        listed = live + [self.owned(worker, index + 1) for index, worker in enumerate(ids)]
+        self.run_export(self.build(listed, {}), now=NOW + 60)
+        self.assertEqual(self.records()[ids[0]]["ended"], NOW + 60)
+        os.utime(self.state_file, (NOW + 60, NOW + 60))
+        after = read_launch_evidence(self.state_file, NOW + 60, ledger_holding(self.state_file))
+        self.assertFalse(after.holds)
+
     def test_a_late_console_holds_only_once_the_provider_publishes_it(self):
         # Three short workers ended before the provider published their consoles. The
         # empty reads are no evidence; the later reads show the exit marker without a

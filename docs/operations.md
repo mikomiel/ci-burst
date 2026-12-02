@@ -399,8 +399,10 @@ publishes only new markers. A published exit
 marker counts too, so a damaged or future-dated record whose exit code the loader
 cleared is finished: its console is not read again and it stays no evidence.
 Live workers are read first, so the growing consoles are never the ones deferred.
-Ended workers follow: never-read workers first, then the oldest read first, so
-that no ended worker takes the place of another one in each run. A steady inflow
+Ended workers follow: workers that no read has seen ended go first, then
+repeated reads of ended workers, each group oldest read first. A repeated read
+therefore only takes capacity that the first reads of an end leave, and no ended
+worker takes the place of another one in each run. A steady inflow
 of newly ended workers can still defer an already-read one until the provider
 drops it, and it is then counted under the one-hour rule. A `stopped`
 worker counts as live for its first read in that state and as ended after it.

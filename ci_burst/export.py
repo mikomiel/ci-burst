@@ -932,9 +932,17 @@ class Exporter:
         candidates = [item for item in instances if not _read_finished(state, item)]
         # Live workers first: their consoles are the ones still growing, so every
         # live worker fits whenever the live candidates fit the whole budget.
-        # Termination history waits for the remaining capacity, never-read workers
-        # first and then the oldest read first, so no ended worker starves another.
-        candidates.sort(key=lambda item: (_is_history(state, item), _last_read(state, item)))
+        # Termination history waits for the remaining capacity. Workers that no read
+        # has seen ended go first, as on the release that finished a record on that
+        # read: a repeated read of an ended worker only takes capacity they leave.
+        # Within each group the oldest read goes first, so no worker starves another.
+        candidates.sort(
+            key=lambda item: (
+                _is_history(state, item),
+                _ended_record(state, item) is not None,
+                _last_read(state, item),
+            )
+        )
         # The one condition worth refusing: more unfinished live candidates than
         # the whole budget means live evidence cannot be covered in one run.
         unread_live = [item for item in candidates if not _is_history(state, item)]

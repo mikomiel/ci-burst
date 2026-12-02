@@ -1926,6 +1926,18 @@ class EndedWorkerConsoleTests(ExportCase):
         self.assertEqual(self.record(), dict(before, seen=NOW + 3 * self.MINUTE))
         self.assertEqual(result["totals"], {"launches": 1, "registered": 0, "unregistered": 0})
 
+    def test_a_clock_step_back_keeps_the_end_at_or_before_the_last_read(self):
+        self.run_worker("terminated", minute=60)
+        self.run_worker("terminated", minute=0)
+        record = self.record()
+        self.assertEqual((record["ended"], record["seen"]), (NOW, NOW))
+
+    def test_a_worker_read_stopped_then_shutting_down_is_counted_after_it_vanishes(self):
+        self.run_worker("stopped", minute=0)
+        self.run_worker("shutting-down", minute=1)
+        self.assertEqual(self.run_worker(None, minute=60)["totals"]["unregistered"], 0)
+        self.assertEqual(self.run_worker(None, minute=70)["totals"]["unregistered"], 1)
+
     def test_a_console_that_never_appears_is_counted_once_after_the_provider_drops_it(self):
         for minute, state in enumerate(("running", "shutting-down", "terminated", "terminated")):
             result = self.run_worker(state, minute=minute)

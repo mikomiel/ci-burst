@@ -1089,6 +1089,9 @@ def _merge_record(record, instance, facts, now, provider_state):
     record["seen"] = now
     if provider_state in CONSOLE_FINAL_STATES and record.get("ended") is None:
         record["ended"] = now
+    elif record.get("ended") is not None and record["ended"] > now:
+        # The clock stepped back after the first final read: the end is not after this read.
+        record["ended"] = now
     record["state"] = provider_state
     record["zone"] = _match(ZONE_PATTERN, instance.availability_zone)
     record["instance_type"] = _instance_type(instance.instance_type)
@@ -1123,7 +1126,7 @@ def _count_vanished(state, listed, now):
     for instance_id, record in state["instances"].items():
         if (
             instance_id not in listed
-            and record["state"] in CONSOLE_FINAL_STATES
+            and record["ended"] is not None
             and not record["registered"]
             and now - record["seen"] > LISTED_AFTER_END_SECONDS
         ):

@@ -242,7 +242,7 @@ first and then the oldest read first.
 #### Scenario: More ended workers than the remaining budget
 - **WHEN** ended workers without an exit marker exceed the budget that the live workers leave, over several runs
 - **THEN** each run reads those with no read or with the oldest last read
-- **AND** no ended worker is deferred on every run
+- **AND** while no new ended worker is listed, no ended worker is deferred on every run
 
 #### Scenario: A stopped worker was read
 - **WHEN** a worker that an earlier read observed `stopped` has no exit marker and live workers are candidates

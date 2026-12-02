@@ -150,6 +150,10 @@ The controller MUST order classified workers by the record's end time, `ended`, 
 - **WHEN** a record has a `first_seen` 7200 seconds before the controller clock and an `ended` 100 seconds before it
 - **THEN** the age of that worker is 100 seconds
 
+#### Scenario: A stopped worker is later read in another state
+- **WHEN** a registered worker that a read observed `stopped` is read `shutting-down` by a later run
+- **THEN** its record keeps its `ended` and it is still classified as registered
+
 #### Scenario: A later read of an ended worker is no newer launch
 - **WHEN** `export` reads an older registered worker again for a late console while three newer futile workers hold
 - **THEN** its `seen` moves and its `ended` does not

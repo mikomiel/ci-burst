@@ -215,7 +215,7 @@ that refuses MUST NOT count a worker. A record MUST add at most one to each coun
 
 A finished record MUST NOT be read again, and live workers MUST be read before
 termination history. Surplus candidates the run will not read MUST be deferred and
-reported, and MUST be read on a later run while the provider lists them. The deferral
+reported, and read on a later run when the budget allows. The deferral
 applies while the unfinished non-terminal candidates fit within the per-run read budget;
 above it the command MUST refuse under the refusal requirement, because live evidence
 cannot be covered in one run.
@@ -230,7 +230,7 @@ cannot be covered in one run.
   candidates fit within that budget
 - **THEN** the run reads up to the budget and reports the deferral
 - **AND** it publishes the events and metrics for the records it read
-- **AND** the deferred records are read on a later run
+- **AND** the deferred records are candidates on a later run
 
 ### Requirement: Termination history is read in a fair order
 

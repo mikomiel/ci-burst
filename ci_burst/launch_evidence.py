@@ -302,14 +302,16 @@ def _record_is_valid(record, now):
 def classify(record):
     """Return ``registered``, ``futile`` or ``None`` (no evidence) for one valid record.
 
-    Only a record that shows the instance ended and carries an operation of this
+    Only a record that shows the instance ended (``ended``, or a final state) and carries an operation of this
     deployment is classified. Registration evidence is the registration step, a
     step printed only after it, a one-job process outcome or a Spot interruption
     notice, in its own field or as a published marker in ``emitted``. Futile needs
     the exit marker, which shows the console was read after the script reached its
     end, and no registration evidence.
     """
-    if record["state"] not in CONSOLE_FINAL_STATES:
+    # ``ended`` keeps the end when a later read sees a `stopped` worker in another
+    # state; a record written without it has only its state.
+    if record.get("ended") is None and record["state"] not in CONSOLE_FINAL_STATES:
         return None
     operation = record["operation"]
     if not isinstance(operation, str) or OPERATION_PATTERN.fullmatch(operation) is None:

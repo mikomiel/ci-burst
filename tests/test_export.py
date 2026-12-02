@@ -2183,6 +2183,28 @@ class LaunchEvidenceContractTests(ExportCase):
                         evidence = read_launch_evidence(self.state_file, now, ledger_holding(self.state_file))
                         self.assertEqual(evidence.as_dict(), holding.as_dict())
 
+    def test_a_stopped_registered_worker_read_later_as_shutting_down_keeps_the_gate_open(self):
+        # Three older futile workers and a newer registered one that a read saw
+        # `stopped`; the next read sees it `shutting-down`. The registration still counts.
+        ids = [f"i-0123456789abcf{index:03x}" for index in range(4)]
+        futile = [futile_record(NOW - 600 + index, index=index + 2) for index in range(3)]
+        stopped = registered_record(
+            NOW - 300, index=1, state="stopped", exit_code=None, job_process=None,
+            emitted=["step:mount-options", "step:register"],
+        )
+        self.write_workers([stopped, *futile], ids=ids)
+        before = read_launch_evidence(self.state_file, NOW, ledger_holding(self.state_file))
+        self.assertFalse(before.holds)
+        listed = [self.owned(ids[0], 1, state="shutting-down")] + [
+            self.owned(worker, index + 2) for index, worker in enumerate(ids[1:])
+        ]
+        self.run_export(self.build(listed, {}), now=NOW + 60)
+        self.assertEqual(self.records()[ids[0]]["state"], "shutting-down")
+        os.utime(self.state_file, (NOW + 60, NOW + 60))
+        after = read_launch_evidence(self.state_file, NOW + 60, ledger_holding(self.state_file))
+        self.assertEqual(after.as_dict(), before.as_dict())
+        self.assertFalse(after.holds)
+
     def test_a_late_console_holds_only_once_the_provider_publishes_it(self):
         # Three short workers ended before the provider published their consoles. The
         # empty reads are no evidence; the later reads show the exit marker without a

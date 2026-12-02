@@ -805,10 +805,12 @@ def _ended_value(value, seen, state):
 
     The first such read of a record written before this field existed was its last
     read, because an ended record was never read again: ``seen`` dates it. A value
-    after ``seen`` or one that is not a timestamp is replaced the same way.
+    that is not a timestamp is replaced the same way. A value after ``seen`` is
+    kept: a read after a backward clock step leaves one, and the reader refuses it
+    only while it is after the clock.
     """
     ended = _number(value)
-    if ended is not None and seen is not None and ended <= seen:
+    if ended is not None:
         return ended
     return seen if state in CONSOLE_FINAL_STATES else None
 
@@ -1087,10 +1089,10 @@ def _merge_record(record, instance, facts, now, provider_state):
     not proof that the marker never existed.
     """
     record["seen"] = now
+    # After a backward clock step ``ended`` can be after ``seen``. It is kept: the
+    # reader refuses such a file, so the hold is open until the clock passes it,
+    # as for a record dated after the clock. A changed end could reorder workers.
     if provider_state in CONSOLE_FINAL_STATES and record.get("ended") is None:
-        record["ended"] = now
-    elif record.get("ended") is not None and record["ended"] > now:
-        # The clock stepped back after the first final read: the end is not after this read.
         record["ended"] = now
     # A worker that a read saw ended stays ended: a `stopped` one can later be read
     # `shutting-down`, and the brake classifies only an ended state.

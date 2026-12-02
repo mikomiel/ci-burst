@@ -277,7 +277,7 @@ def _record_is_valid(record, now):
         return False
     # Optional: a record written before the field existed has none.
     ended = record.get("ended")
-    if ended is not None and (_number(ended) is None or _number(ended) > seen):
+    if ended is not None and (_number(ended) is None or _number(ended) > now):
         return False
     for key in ("state", "operation"):
         if record[key] is not None and not isinstance(record[key], str):

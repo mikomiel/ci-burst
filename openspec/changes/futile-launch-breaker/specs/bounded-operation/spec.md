@@ -229,7 +229,7 @@ The controller MUST read the evidence only from `observed.json` in the `export` 
 - **AND** the gate is open
 
 #### Scenario: One record is invalid
-- **WHEN** the file's modification time is fresh and one record has a field that the gate reads with the wrong type, a `seen` that is not a finite number or is after the controller clock, or an `ended` that is not null, not a finite number or is after `seen`
+- **WHEN** the file's modification time is fresh and one record has a field that the gate reads with the wrong type, a `seen` that is not a finite number or is after the controller clock, or an `ended` that is not null, not a finite number or is after the controller clock
 - **THEN** the evidence state is `malformed` for the whole file
 - **AND** no record from that file is used
 

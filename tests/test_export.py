@@ -1926,11 +1926,16 @@ class EndedWorkerConsoleTests(ExportCase):
         self.assertEqual(self.record(), dict(before, seen=NOW + 3 * self.MINUTE))
         self.assertEqual(result["totals"], {"launches": 1, "registered": 0, "unregistered": 0})
 
-    def test_a_clock_step_back_keeps_the_end_at_or_before_the_last_read(self):
+    def test_a_clock_step_back_keeps_the_end_and_opens_the_hold_until_the_clock_passes_it(self):
         self.run_worker("terminated", minute=60)
         self.run_worker("terminated", minute=0)
         record = self.record()
-        self.assertEqual((record["ended"], record["seen"]), (NOW, NOW))
+        self.assertEqual((record["ended"], record["seen"]), (NOW + 3600, NOW))
+        # The worker is gone, so no later read moves ``seen``: the clock alone ends it.
+        self.run_worker(None, minute=1)
+        for now, state in ((NOW + 3599, "malformed"), (NOW + 3600, "fresh")):
+            os.utime(self.state_file, (now, now))
+            self.assertEqual(read_launch_evidence(self.state_file, now, {}).state, state)
 
     def test_a_worker_read_stopped_then_shutting_down_is_counted_after_it_vanishes(self):
         self.run_worker("stopped", minute=0)
@@ -2134,7 +2139,7 @@ class LaunchEvidenceContractTests(ExportCase):
         self.assertNotIn("register", POST_REGISTRATION_STEPS)
 
     def test_an_invalid_end_date_makes_the_file_malformed(self):
-        for ended in ("x", True, float("nan"), NOW - 50):
+        for ended in ("x", True, float("nan"), NOW + 50):
             with self.subTest(ended=ended):
                 self.write_workers([futile_record(NOW - 60 - index, index=index + 1, ended=ended) for index in range(3)])
                 evidence = read_launch_evidence(self.state_file, NOW, ledger_holding(self.state_file))

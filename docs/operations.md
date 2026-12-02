@@ -393,8 +393,9 @@ never read again, when a read observed the worker `terminated` or `stopped` and
 the record holds an exit marker. Neither fact is sufficient alone: the bootstrap
 can finish while the instance and its console carry on, and EC2 publishes the
 console of a worker some minutes after its end. An ended worker without an exit
-marker (its console is late, or it was reclaimed) is read in each run while the
-provider lists it. Such a read publishes only new markers. A published exit
+marker (its console is late, or it was reclaimed) is a candidate in each run
+while the provider lists it, and is read when the budget allows. Such a read
+publishes only new markers. A published exit
 marker counts too, so a damaged or future-dated record whose exit code the loader
 cleared is finished: its console is not read again and it stays no evidence.
 Live workers are read first, so the growing consoles are never the ones deferred.
@@ -489,7 +490,9 @@ record would otherwise outrank the workers that are read before the clock reache
 it. The hold reads that file as `malformed`, so it is open,
 until the clock reaches the date or a console read of a worker that has not
 finished dates the record again. After a backward clock step, the hold is open
-for at most the size of that step. Retention counts from the date, so a finished
+for at most the size of that step. The same holds for `ended`: a read after the
+step keeps it, and the hold reads the file as `malformed` until the clock passes
+it. Retention counts from the date, so a finished
 record that damage dated far ahead keeps the hold open until that date or until
 the file is deleted.
 

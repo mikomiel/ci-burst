@@ -251,8 +251,12 @@ first reads. A repeated read only adds evidence.
 - **THEN** the run makes every first read that the budget allows without repeated reads, in the same order
 
 #### Scenario: A repeated read fails
-- **WHEN** the provider refuses a repeated read after the first reads succeeded, or the run has used its time for repeated reads
-- **THEN** the run keeps the first reads and reports `console_retry_failed` and `console_read_deferred`
+- **WHEN** the provider refuses a repeated read after the first reads succeeded
+- **THEN** the run keeps every read made before it and reports `console_retry_failed` and `console_read_deferred`
+
+#### Scenario: Repeated reads run out of time
+- **WHEN** the run has used its time for repeated reads, measured on a monotonic clock
+- **THEN** the run starts no further repeated read, keeps every read made, and reports `console_read_deferred`
 
 #### Scenario: A stopped worker was read
 - **WHEN** a worker that an earlier read observed `stopped` has no exit marker and live workers are candidates

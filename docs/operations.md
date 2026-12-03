@@ -404,10 +404,10 @@ a repeated read, whatever its state now. First reads go first, as on the release
 that finished a record on its first final read: live workers, whose consoles
 still grow, then terminated ones, each in provider order. A `stopped` worker
 counts as live for its first read in that state. Repeated reads take only the
-capacity that first reads leave, oldest read first, in a separate request that
-starts no read once 60 seconds have passed since the run began: if the provider
-refuses it or the time is up, the run keeps its first reads and notes
-`console_retry_failed`. Without a new ended worker, no ended worker is deferred
+capacity that first reads leave, oldest read first, one at a time, and none
+starts once 60 seconds have passed since the run began (on a monotonic clock):
+the rest waits for a later run. If the provider refuses one, the run keeps every
+read made before it and notes `console_retry_failed`. Without a new ended worker, no ended worker is deferred
 on every run. A steady inflow of newly ended workers can still defer an
 already-read one until the provider drops it, and it is then counted under the
 one-hour rule.

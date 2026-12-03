@@ -70,7 +70,7 @@ from pathlib import Path
 from .aws import Aws
 from .config import INSTANCE_TYPE_PATTERN, MAX_INSTANCE_TYPE_LENGTH
 from .cost import CostModel
-from .errors import DeadlineRefusal, ProviderRefusal
+from .errors import ProviderRefusal
 from .ledger import NONTERMINAL, TERMINAL, Ledger, current_window
 
 #: One run reads at most this many consoles. The budget is spent on records that
@@ -80,10 +80,10 @@ from .ledger import NONTERMINAL, TERMINAL, Ledger, current_window
 #: live evidence itself cannot be covered in one run.
 MAX_CONSOLE_READS = 16
 
-#: Repeated reads stop once this many seconds have passed since the run began,
-#: counted before it waits for its locks. The export unit stops a run after 180
-#: seconds; this leaves time for the read in progress and for publication, so a
-#: repeated read never costs a run the first reads it made.
+#: No repeated read starts once this many seconds have passed since the run
+#: began, on a monotonic clock and counted before it waits for its locks. The
+#: export unit stops a run after 180 seconds; this leaves time for the read in
+#: progress and for publication, so a repeated read never costs a run its reads.
 REPEATED_READ_SECONDS = 60
 
 #: A worker that a read observed in one of these states prints no further console
@@ -888,13 +888,15 @@ class Exporter:
     def __init__(self, config, *, aws=None, ledger=None, clock=time.time):
         self.config = config
         self.clock = clock
+        # Elapsed time only: a step of the wall clock must not stretch a run.
+        self.monotonic = time.monotonic
         self.aws = aws if aws is not None else Aws(config, clock=clock)
         self._ledger = ledger
 
     def run(self, *, events_file, metrics_file, state_file, now=None):
         # The locks come before the clock, so a run that waited does not date its
         # reads before those of the run that it waited for.
-        begun = self.clock()
+        begun = self.monotonic()
         with _directory_locks(state_file, events_file, metrics_file):
             return self._run(events_file, metrics_file, state_file, now, begun)
 
@@ -958,19 +960,19 @@ class Exporter:
             )
         reading = first[:MAX_CONSOLE_READS]
         consoles = self.aws.console_output([item.instance_id for item in reading]) if reading else {}
-        retrying = repeated[: MAX_CONSOLE_READS - len(reading)]
-        if retrying:
-            # A failed or late repeated read must not discard the first reads of this run.
+        # Repeated reads go one at a time while the run has time left. A refused or
+        # unstarted one costs nothing that was read before it; the rest is deferred.
+        retried = []
+        for item in repeated[: MAX_CONSOLE_READS - len(reading)]:
+            if self.monotonic() - begun >= REPEATED_READ_SECONDS:
+                break
             try:
-                consoles.update(
-                    self.aws.console_output(
-                        [item.instance_id for item in retrying], deadline=begun + REPEATED_READ_SECONDS
-                    )
-                )
-            except (ProviderRefusal, DeadlineRefusal):
+                consoles.update(self.aws.console_output([item.instance_id]))
+            except ProviderRefusal:
                 summary.notes.append("console_retry_failed")
-                retrying = []
-        reading = reading + retrying
+                break
+            retried.append(item)
+        reading = reading + retried
         if len(candidates) > len(reading):
             # The run is partial: recording the deferral is what stops a consumer
             # from reading it as complete observation.

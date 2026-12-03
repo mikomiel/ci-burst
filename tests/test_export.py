@@ -2315,32 +2315,55 @@ class LaunchEvidenceContractTests(ExportCase):
         self.assertEqual(records[worker]["ended"], NOW + 60)
         self.assertEqual(records[retry]["seen"], NOW - 4000)
 
-    def retry_after(self, elapsed):
-        # One first read and one repeated read, `elapsed` seconds after the run began.
+    def retry_after(self, *elapsed, refuse=None):
+        # A first read, then one repeated read for each value: the monotonic seconds
+        # since the run began when that read would start. Returns each read time.
         worker, _, _ = self.first_read_case()
-        retry = "i-0123456789abcf001"
+        retries = [f"i-0123456789abcf{index + 1:03x}" for index in range(len(elapsed))]
         state = json.loads(self.state_file.read_text())
-        state["instances"][retry] = futile_record(NOW - 4000, index=2, exit_code=None, emitted=[])
+        for index, retry in enumerate(retries):
+            state["instances"][retry] = futile_record(NOW - 4000 + index, index=index + 2, exit_code=None, emitted=[])
         self.state_file.write_text(json.dumps(state))
-        exporter = self.build([self.owned(worker, 1), self.owned(retry, 2)], {})
-        exporter.aws.clock = lambda: NOW + elapsed
+        owned = [self.owned(worker, 1)] + [self.owned(retry, index + 2) for index, retry in enumerate(retries)]
+        exporter = self.build(owned, {})
+        ticks = [0.0, *elapsed]
+        exporter.monotonic = lambda: ticks.pop(0) if len(ticks) > 1 else ticks[0]
+        exporter.aws.on_console_output = refuse
         result = self.run_export(exporter, now=NOW + 60)
         records = self.records()
         self.assertEqual(records[worker]["ended"], NOW + 60)
-        return result, records[retry]
+        return result, [records[retry]["seen"] for retry in retries]
 
     def test_repeated_reads_stop_at_their_time_budget(self):
         # The first reads keep the time of the earlier release; a repeated read
         # starts only while the run has time left to publish them.
-        result, retried = self.retry_after(REPEATED_READ_SECONDS)
-        self.assertEqual(retried["seen"], NOW - 4000)
-        self.assertIn("console_retry_failed", result["notes"])
+        result, seen = self.retry_after(REPEATED_READ_SECONDS)
+        self.assertEqual(seen, [NOW - 4000])
+        self.assertNotIn("console_retry_failed", result["notes"])
         self.assertIn("console_read_deferred", result["notes"])
 
     def test_repeated_reads_run_within_their_time_budget(self):
-        result, retried = self.retry_after(REPEATED_READ_SECONDS - 1)
-        self.assertEqual(retried["seen"], NOW + 60)
-        self.assertNotIn("console_retry_failed", result["notes"])
+        result, seen = self.retry_after(REPEATED_READ_SECONDS - 1)
+        self.assertEqual(seen, [NOW + 60])
+        self.assertNotIn("console_read_deferred", result["notes"])
+
+    def test_a_refused_repeated_read_keeps_those_read_before_it(self):
+        calls = []
+
+        def refuse_the_second_repeated_read():
+            calls.append(1)
+            if len(calls) == 3:
+                raise ProviderRefusal("AWS_UNCERTAIN", "synthetic", uncertain=True)
+
+        result, seen = self.retry_after(0, 0, refuse=refuse_the_second_repeated_read)
+        self.assertEqual(seen, [NOW + 60, NOW - 3999])
+        self.assertIn("console_retry_failed", result["notes"])
+        self.assertIn("console_read_deferred", result["notes"])
+
+    def test_a_repeated_read_out_of_time_keeps_those_read_before_it(self):
+        result, seen = self.retry_after(0, REPEATED_READ_SECONDS)
+        self.assertEqual(seen, [NOW + 60, NOW - 3999])
+        self.assertIn("console_read_deferred", result["notes"])
 
     def test_repeated_reads_never_defer_the_first_read_of_an_end(self):
         # Live workers and five older repeated reads fill the budget. A registered

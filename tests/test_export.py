@@ -354,7 +354,9 @@ class ExportCase(unittest.TestCase):
         return Exporter(config, aws=aws, ledger=ledger, clock=lambda: NOW)
 
     def console_read_calls(self, exporter):
-        return [call[1] for call in exporter.aws.calls if call[0] == "console_output"]
+        """Return the run's console reads as one list: first reads, then repeated reads."""
+        reads = [identifier for call in exporter.aws.calls if call[0] == "console_output" for identifier in call[1]]
+        return [reads] if reads else []
 
     def run_export(self, exporter, now=NOW):
         return exporter.run(
@@ -2236,6 +2238,71 @@ class LaunchEvidenceContractTests(ExportCase):
         after = read_launch_evidence(self.state_file, NOW + 60, ledger_holding(self.state_file))
         self.assertEqual(after.as_dict(), before.as_dict())
         self.assertFalse(after.holds)
+
+    def first_read_case(self, registered_state="running", live_count=None, terminated_count=5):
+        """Write one registered worker and list it after the live workers and before never-read ended ones."""
+        worker = "i-0123456789abcf000"
+        registered = registered_record(
+            NOW - 200, index=1, state=registered_state, exit_code=None, job_process=None,
+            emitted=["step:mount-options", "step:register"],
+        )
+        self.write_workers([registered], ids=[worker])
+        live_count = MAX_CONSOLE_READS - terminated_count if live_count is None else live_count
+        live = [
+            self.owned(f"i-0123456789abce{index:03x}", index + 20, state="running")
+            for index in range(live_count)
+        ]
+        ended = [
+            self.owned(f"i-0123456789abcd{index:03x}", index + 40)
+            for index in range(terminated_count)
+        ]
+        return worker, live, ended
+
+    def test_first_reads_keep_the_provider_order_of_the_earlier_release(self):
+        # The earlier release read terminated first reads in provider order. A
+        # worker read while running and listed first is read, also when never-read
+        # workers follow it and the budget has room for only some of them.
+        worker, live, ended = self.first_read_case(terminated_count=6, live_count=MAX_CONSOLE_READS - 5)
+        exporter = self.build(live + [self.owned(worker, 1)] + ended, {})
+        self.run_export(exporter, now=NOW + 60)
+        self.assertEqual(self.records()[worker]["ended"], NOW + 60)
+        self.assertNotIn(ended[-1].instance_id, self.console_read_calls(exporter)[0])
+
+    def test_a_repeated_read_in_another_state_never_takes_a_first_read_slot(self):
+        # A worker read `stopped` is now `shutting-down`. Its repeated read waits
+        # behind every first read, as the earlier release did not read it at all.
+        worker, live, ended = self.first_read_case(
+            registered_state="stopped", live_count=MAX_CONSOLE_READS - 6, terminated_count=6
+        )
+        exporter = self.build([self.owned(worker, 1, state="shutting-down")] + live + ended, {})
+        result = self.run_export(exporter, now=NOW + 60)
+        read = self.console_read_calls(exporter)[0]
+        self.assertEqual(set(read), {item.instance_id for item in live + ended})
+        self.assertIn("console_read_deferred", result["notes"])
+        self.assertEqual(self.records()[worker]["seen"], NOW - 200)
+
+    def test_a_failed_repeated_read_keeps_the_first_reads(self):
+        worker, _, _ = self.first_read_case()
+        retry = "i-0123456789abcf001"
+        state = json.loads(self.state_file.read_text())
+        state["instances"][retry] = futile_record(NOW - 4000, index=2, exit_code=None, emitted=[])
+        self.state_file.write_text(json.dumps(state))
+        exporter = self.build([self.owned(worker, 1), self.owned(retry, 2)], {})
+        reads = []
+
+        def fail_the_repeated_read():
+            reads.append(1)
+            if len(reads) == 2:
+                raise ProviderRefusal("AWS_UNCERTAIN", "synthetic", uncertain=True)
+
+        exporter.aws.on_console_output = fail_the_repeated_read
+        result = self.run_export(exporter, now=NOW + 60)
+        self.assertEqual(len(reads), 2)
+        self.assertIn("console_retry_failed", result["notes"])
+        self.assertIn("console_read_deferred", result["notes"])
+        records = self.records()
+        self.assertEqual(records[worker]["ended"], NOW + 60)
+        self.assertEqual(records[retry]["seen"], NOW - 4000)
 
     def test_repeated_reads_never_defer_the_first_read_of_an_end(self):
         # Live workers and five older repeated reads fill the budget. A registered

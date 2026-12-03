@@ -234,20 +234,24 @@ cannot be covered in one run.
 
 ### Requirement: Termination history is read in a fair order
 
-Termination history is each candidate that the provider reports `terminated`, and each
-`stopped` candidate that an earlier read observed in a final state. Every other candidate
-is a non-terminal candidate. The run MUST read termination history that no read observed
-in a final state before a repeated read of an ended worker, and the oldest read first
-within each group.
+A first read is a candidate that no read observed in a final state; a repeated read is
+any other candidate, whatever its state now. The run MUST read first reads before
+repeated reads: non-terminated ones, then terminated ones, each in provider order.
+Repeated reads MUST take only the budget that first reads leave, oldest read first, and a
+failed repeated read MUST NOT discard the first reads.
 
 #### Scenario: More ended workers than the remaining budget
-- **WHEN** ended workers without an exit marker exceed the budget that the live workers leave, over several runs
-- **THEN** each run reads those with no read or with the oldest last read
+- **WHEN** repeated reads exceed the budget that the first reads leave, over several runs
+- **THEN** each run reads those with the oldest last read
 - **AND** while no new ended worker is listed, no ended worker is deferred on every run
 
-#### Scenario: A repeated read never defers the first read of an end
-- **WHEN** the budget that the live workers leave is filled by ended workers read before, and a worker read while running is now reported `terminated`
-- **THEN** the run reads that worker before any repeated read
+#### Scenario: A repeated read never defers a first read
+- **WHEN** repeated reads would fill the budget, or a worker read `stopped` is now `shutting-down`
+- **THEN** the run makes every first read that the budget allows without repeated reads, in the same order
+
+#### Scenario: A repeated read fails
+- **WHEN** the provider refuses a repeated read after the first reads succeeded
+- **THEN** the run keeps the first reads and reports `console_retry_failed` and `console_read_deferred`
 
 #### Scenario: A stopped worker was read
 - **WHEN** a worker that an earlier read observed `stopped` has no exit marker and live workers are candidates

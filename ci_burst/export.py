@@ -70,7 +70,7 @@ from pathlib import Path
 from .aws import Aws
 from .config import INSTANCE_TYPE_PATTERN, MAX_INSTANCE_TYPE_LENGTH
 from .cost import CostModel
-from .errors import ProviderRefusal
+from .errors import DeadlineRefusal, ProviderRefusal
 from .ledger import NONTERMINAL, TERMINAL, Ledger, current_window
 
 #: One run reads at most this many consoles. The budget is spent on records that
@@ -930,35 +930,41 @@ class Exporter:
         # buffer grows, and the provider can publish an ended worker's console
         # minutes late. Finished records are never read again.
         candidates = [item for item in instances if not _read_finished(state, item)]
-        # Live workers first: their consoles are the ones still growing, so every
-        # live worker fits whenever the live candidates fit the whole budget.
-        # Termination history waits for the remaining capacity. Workers that no read
-        # has seen ended go first, as on the release that finished a record on that
-        # read: a repeated read of an ended worker only takes capacity they leave.
-        # Within each group the oldest read goes first, so no worker starves another.
-        candidates.sort(
-            key=lambda item: (
-                _is_history(state, item),
-                _ended_record(state, item) is not None,
-                _last_read(state, item),
-            )
-        )
+        # First reads are the candidates that no read has seen ended. They are read
+        # exactly as on the release that finished a record on its first final
+        # read: live workers first, whose consoles still grow, then terminated ones,
+        # each in provider order. A repeated read of an ended worker, whatever its
+        # state now, takes only the capacity that the first reads leave, oldest
+        # read first, so it never changes which first reads a run makes.
+        first = [item for item in candidates if _ended_record(state, item) is None]
+        first.sort(key=lambda item: _normalize_state(item.state) == "terminated")
+        repeated = [item for item in candidates if _ended_record(state, item) is not None]
+        repeated.sort(key=lambda item: state["instances"][item.instance_id]["seen"])
         # The one condition worth refusing: more unfinished live candidates than
         # the whole budget means live evidence cannot be covered in one run.
-        unread_live = [item for item in candidates if not _is_history(state, item)]
+        unread_live = [item for item in first if _normalize_state(item.state) != "terminated"]
         if len(unread_live) > MAX_CONSOLE_READS:
             raise ProviderRefusal(
                 "console_read_cap_exceeded",
                 f"{len(unread_live)} unfinished non-terminal owned instances exceed the "
                 f"per-run console read budget of {MAX_CONSOLE_READS}",
             )
-        reading = candidates[:MAX_CONSOLE_READS]
+        reading = first[:MAX_CONSOLE_READS]
+        consoles = self.aws.console_output([item.instance_id for item in reading]) if reading else {}
+        retrying = repeated[: MAX_CONSOLE_READS - len(reading)]
+        if retrying:
+            # A failed repeated read must not discard the first reads of this run.
+            try:
+                consoles.update(self.aws.console_output([item.instance_id for item in retrying]))
+            except (ProviderRefusal, DeadlineRefusal):
+                summary.notes.append("console_retry_failed")
+                retrying = []
+        reading = reading + retrying
         if len(candidates) > len(reading):
             # The run is partial: recording the deferral is what stops a consumer
             # from reading it as complete observation.
             summary.notes.append("console_read_deferred")
         read_ids = {item.instance_id for item in reading}
-        consoles = self.aws.console_output([item.instance_id for item in reading]) if reading else {}
 
         events = []
         summary.observed = len(instances)
@@ -1166,25 +1172,6 @@ def _read_finished(state, instance):
     if record is None:
         return False
     return record["exit_code"] is not None or any(key.startswith("exit:") for key in record["emitted"])
-
-
-def _is_history(state, instance):
-    """True when this read may wait for a later run.
-
-    The first read of a ``stopped`` worker counts as live, because it still holds
-    a slot. A repeated read does not: the provider lists a stopped worker without
-    a time limit, so it must not take the budget of a live worker on every run.
-    """
-    provider_state = _normalize_state(instance.state)
-    return provider_state == "terminated" or (
-        provider_state in CONSOLE_FINAL_STATES and _ended_record(state, instance) is not None
-    )
-
-
-def _last_read(state, instance):
-    """Return the time of the last read; a worker without one comes first."""
-    record = state["instances"].get(instance.instance_id)
-    return -math.inf if record is None else record["seen"]
 
 
 def _events_for(instance, record, now, deployment):

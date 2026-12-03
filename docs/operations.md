@@ -398,14 +398,17 @@ while the provider lists it, and is read when the budget allows. Such a read
 publishes only new markers. A published exit
 marker counts too, so a damaged or future-dated record whose exit code the loader
 cleared is finished: its console is not read again and it stays no evidence.
-Live workers are read first, so the growing consoles are never the ones deferred.
-Ended workers follow: workers that no read has seen ended go first, then
-repeated reads of ended workers, each group oldest read first. A repeated read
-therefore only takes capacity that the first reads of an end leave, and no ended
-worker takes the place of another one in each run. A steady inflow
-of newly ended workers can still defer an already-read one until the provider
-drops it, and it is then counted under the one-hour rule. A `stopped`
-worker counts as live for its first read in that state and as ended after it.
+A first read is a worker that no read has seen ended; every other candidate is
+a repeated read, whatever its state now. First reads go first, as on the release
+that finished a record on its first final read: live workers, whose consoles
+still grow, then terminated ones, each in provider order. A `stopped` worker
+counts as live for its first read in that state. Repeated reads take only the
+capacity that first reads leave, oldest read first, in a separate request: if
+the provider refuses it, the run keeps its first reads and notes
+`console_retry_failed`. Without a new ended worker, no ended worker is deferred
+on every run. A steady inflow of newly ended workers can still defer an
+already-read one until the provider drops it, and it is then counted under the
+one-hour rule.
 
 A run whose unfinished non-terminal candidates fit within the budget but whose
 candidate list exceeds it defers the surplus terminal history with the note

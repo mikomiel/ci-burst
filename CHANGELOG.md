@@ -9,6 +9,21 @@ The version, this file and the release tag are maintained by
 conventional commits on `main`; [CONTRIBUTING.md](CONTRIBUTING.md#releases)
 owns the release boundary. Do not edit a released section by hand.
 
+## [0.13.0](https://github.com/mikomiel/ci-burst/compare/v0.12.1...v0.13.0) (2026-12-03)
+
+
+### Added
+
+* **controller:** hold admission after repeated futile launches ([#229](https://github.com/mikomiel/ci-burst/issues/229)) ([891a845](https://github.com/mikomiel/ci-burst/commit/891a845bc6d52f32e27254bc30ec69fcbc307d0b)), closes [#139](https://github.com/mikomiel/ci-burst/issues/139)
+
+
+### Fixed
+
+* **export:** read an ended worker console again until it is published ([#247](https://github.com/mikomiel/ci-burst/issues/247)) ([dd3ffe8](https://github.com/mikomiel/ci-burst/commit/dd3ffe899ffe73e439f3ffe4d3c40928f7d27e75))
+* **forgejo:** accept an idle runner registration as connected ([#242](https://github.com/mikomiel/ci-burst/issues/242)) ([73dcac5](https://github.com/mikomiel/ci-burst/commit/73dcac54370ae14d46cbb57ad798155b635d622c)), closes [#239](https://github.com/mikomiel/ci-burst/issues/239)
+* **image:** the build row owns its archive and its basis hashes ([#220](https://github.com/mikomiel/ci-burst/issues/220)) ([f2e797f](https://github.com/mikomiel/ci-burst/commit/f2e797fa3060843a4b8a706796774d25651e4b81)), closes [#200](https://github.com/mikomiel/ci-burst/issues/200) [#201](https://github.com/mikomiel/ci-burst/issues/201)
+* **image:** the deployment file stays authoritative for every image command ([#223](https://github.com/mikomiel/ci-burst/issues/223)) ([c61b07f](https://github.com/mikomiel/ci-burst/commit/c61b07f83581c4e4602678778c5b02022d8ae24b)), closes [#202](https://github.com/mikomiel/ci-burst/issues/202)
+
 ## [0.12.1](https://github.com/mikomiel/ci-burst/compare/v0.12.0...v0.12.1) (2026-11-25)
 
 

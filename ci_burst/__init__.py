@@ -6,4 +6,4 @@ instances. This controller only decides how many workers, up to the configured
 limit, should exist.
 """
 
-__version__ = "0.12.1"
+__version__ = "0.13.0"

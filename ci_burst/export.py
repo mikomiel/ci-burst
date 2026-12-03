@@ -1008,8 +1008,8 @@ class Exporter:
             def read(instance_id=item.instance_id, outcome=outcome):
                 try:
                     outcome["console"] = self.aws.console_output([instance_id])
-                except Refusal:
-                    outcome["refused"] = True
+                except Refusal as refusal:
+                    outcome["refused"] = refusal.reason
 
             # A daemon thread bounds the read by the wall clock: the transport
             # timeouts bound each socket operation, not the whole read.
@@ -1020,6 +1020,8 @@ class Exporter:
                 events = self._merge_reads(state, summary, instances, [item], outcome["console"], now)
                 unread -= 1
             else:
+                why = outcome.get("refused", "no answer in time")
+                print(f"export: repeated read of {item.instance_id} failed: {why}", file=sys.stderr)
                 state["instances"][item.instance_id]["seen"] = now
                 if "console_retry_failed" not in summary.notes:
                     summary.notes.append("console_retry_failed")

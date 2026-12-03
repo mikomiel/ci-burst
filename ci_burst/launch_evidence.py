@@ -82,8 +82,8 @@ from .export import (
 #: A hold needs at least this many considered workers, all futile.
 FUTILE_LAUNCH_COUNT = 3
 
-#: A worker is considered while the controller clock minus its ``seen`` is at
-#: most this many seconds.
+#: A worker is considered while the controller clock minus its ``ended`` (its
+#: ``seen`` for a record without one) is at most this many seconds.
 FUTILE_LAUNCH_WINDOW_SECONDS = 3600
 
 #: The record is evidence while its modification time is at most this many

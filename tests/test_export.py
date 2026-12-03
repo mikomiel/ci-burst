@@ -2322,7 +2322,7 @@ class LaunchEvidenceContractTests(ExportCase):
 
     def retry_after(self, *elapsed, hook=None, consoles=None, real_time=False):
         # A first read, then one repeated read for each value: the monotonic seconds
-        # since the run began when that read would start. Returns each read time.
+        # since the repeated reads began when that read would start. Returns each read time.
         worker, _, _ = self.first_read_case()
         retries = [f"i-0123456789abcf{index + 1:03x}" for index in range(len(elapsed))]
         state = json.loads(self.state_file.read_text())

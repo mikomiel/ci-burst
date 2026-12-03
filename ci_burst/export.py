@@ -70,7 +70,7 @@ from pathlib import Path
 from .aws import Aws
 from .config import INSTANCE_TYPE_PATTERN, MAX_INSTANCE_TYPE_LENGTH
 from .cost import CostModel
-from .errors import ProviderRefusal
+from .errors import ProviderRefusal, Refusal
 from .ledger import NONTERMINAL, TERMINAL, Ledger, current_window
 
 #: One run reads at most this many consoles. The budget is spent on records that
@@ -82,8 +82,9 @@ MAX_CONSOLE_READS = 16
 
 #: No repeated read starts once this many seconds have passed since the run
 #: began, on a monotonic clock and counted before it waits for its locks. The
-#: export unit stops a run after 180 seconds; this leaves time for the read in
-#: progress and for publication, so a repeated read never costs a run its reads.
+#: first reads are published before the repeated reads, so this bound protects
+#: only the repeated reads and the timer cadence: the export unit stops a run
+#: after 180 seconds, which leaves room for the read in progress and its save.
 REPEATED_READ_SECONDS = 60
 
 #: A worker that a read observed in one of these states prints no further console
@@ -960,67 +961,89 @@ class Exporter:
             )
         reading = first[:MAX_CONSOLE_READS]
         consoles = self.aws.console_output([item.instance_id for item in reading]) if reading else {}
-        # Repeated reads go one at a time while the run has time left. A refused or
-        # unstarted one costs nothing that was read before it; the rest is deferred.
-        retried = []
-        for item in repeated[: MAX_CONSOLE_READS - len(reading)]:
-            if self.monotonic() - begun >= REPEATED_READ_SECONDS:
-                break
-            try:
-                consoles.update(self.aws.console_output([item.instance_id]))
-            except ProviderRefusal:
-                summary.notes.append("console_retry_failed")
-                break
-            retried.append(item)
-        reading = reading + retried
-        if len(candidates) > len(reading):
-            # The run is partial: recording the deferral is what stops a consumer
-            # from reading it as complete observation.
-            summary.notes.append("console_read_deferred")
-        read_ids = {item.instance_id for item in reading}
-
-        events = []
         summary.observed = len(instances)
         for instance in instances:
             provider_state = _normalize_state(instance.state)
             summary.states[provider_state] = summary.states.get(provider_state, 0) + 1
+        self._read_ledger(summary, current)
+        reads_before = state.get("console_reads", 0)
+        paths = (events_file, metrics_file, state_file)
+        unread = len(candidates) - len(reading)
+        # The first reads are published before any repeated read, as on the release
+        # that made none: a repeated read that is refused or slow, or a run that the
+        # unit stops while it makes them, can cost only the repeated reads.
+        events = self._merge_reads(state, summary, instances, reading, consoles, current)
+        self._save(summary, state, events, unread, paths, times, current, started, reads_before)
+
+        for item in repeated[: MAX_CONSOLE_READS - len(reading)]:
+            # One at a time while the run has time left.
+            if self.monotonic() - begun >= REPEATED_READ_SECONDS:
+                break
+            try:
+                console = self.aws.console_output([item.instance_id])
+            except Refusal:
+                # A failed attempt never aborts the run, and it moves the worker to the
+                # back of the queue as a read would: a console that the provider keeps
+                # refusing, fast or slow, never starves the workers behind it.
+                state["instances"][item.instance_id]["seen"] = current
+                if "console_retry_failed" not in summary.notes:
+                    summary.notes.append("console_retry_failed")
+                events = []
+            else:
+                events = self._merge_reads(state, summary, instances, [item], console, current)
+                unread -= 1
+            # Each attempt is published at once, so a run that the unit stops loses
+            # at most the read in progress. The first save advanced the record time.
+            self._save(summary, state, events, unread, paths, None, current, started, reads_before)
+        result = summary.as_dict()
+        result["decision"] = "reported"
+        return result
+
+    def _merge_reads(self, state, summary, instances, reading, consoles, now):
+        """Merge the consoles read into their records and return the new event lines."""
+        read_ids = {item.instance_id for item in reading}
+        events = []
+        for instance in instances:
             if instance.instance_id not in read_ids:
                 continue
+            provider_state = _normalize_state(instance.state)
             facts = parse_console(consoles.get(instance.instance_id, ""))
-            record, created = _record_for(state, instance.instance_id, current)
+            record, created = _record_for(state, instance.instance_id, now)
             if created:
                 state["totals"]["launches"] = _increment(state["totals"]["launches"])
-            _merge_record(record, instance, facts, current, provider_state)
+            _merge_record(record, instance, facts, now, provider_state)
             if record["registered"] and not record.get("counted_registered"):
                 record["counted_registered"] = True
                 state["totals"]["registered"] = _increment(state["totals"]["registered"])
             # Not at the first final read: an empty console may only be late.
             if not record["registered"] and record["exit_code"] is not None:
                 _count_unregistered(state, record)
-            for event in _events_for(instance, record, current, self.config.deployment):
-                events.append(event)
+            events.extend(_events_for(instance, record, now, self.config.deployment))
             summary.console_reads += 1
+        return events
 
+    def _save(self, summary, state, events, unread, paths, times, now, started, reads_before):
+        """Publish the events, the record and the metrics of the reads merged so far."""
+        events_file, metrics_file, state_file = paths
+        # A partial run says so: the deferral is what stops a consumer from reading
+        # it as complete observation.
+        if unread and "console_read_deferred" not in summary.notes:
+            summary.notes.append("console_read_deferred")
+        if not unread and "console_read_deferred" in summary.notes:
+            summary.notes.remove("console_read_deferred")
         summary.totals = dict(state["totals"])
-        self._read_ledger(summary, current)
-
-        # Read on every run, with or without new events: an event file that
-        # exists and cannot be read fails the run before it replaces a file.
+        # Read on every save, with or without new events: an event file that exists
+        # and cannot be read fails the run before it replaces a file.
         dropped = _append_events(events_file, events, self.config.deployment)
-        if dropped:
+        if dropped and "events_pruned" not in summary.notes:
             summary.notes.append("events_pruned")
-        summary.new_events = len(events)
-
-        state["console_reads"] = min(state.get("console_reads", 0) + summary.console_reads, MAX_COUNTER)
+        summary.new_events += len(events)
+        state["console_reads"] = min(reads_before + summary.console_reads, MAX_COUNTER)
         record_text = json.dumps(state, sort_keys=True, indent=2)
-
         summary.duration = self.clock() - started
         # The record is saved before the textfile and its modification time
         # advances after it: ``_publish`` has the order and the reason for it.
-        _publish(state_file, record_text, times, metrics_file, render_metrics(summary, current, state["console_reads"]))
-        result = summary.as_dict()
-        result["decision"] = "reported"
-        return result
+        _publish(state_file, record_text, times, metrics_file, render_metrics(summary, now, state["console_reads"]))
 
     def _read_ledger(self, summary, now):
         """Attach budget series when the ledger can be read read-only."""
@@ -1483,6 +1506,9 @@ def _publish(state_file, record_text, times, metrics_file, metrics_text):
     none, because the modification time is the launch evidence heartbeat: a run
     that fails must not advance it, and the reader takes a file with the epoch for
     ``stale``. It is advanced last, after the textfile is replaced.
+
+    A later save of the same run passes no ``times``: the run's first save already
+    advanced the record's time, so its repeated reads keep it current.
 
     A run that cannot replace the textfile leaves the record as it saved it, under
     those times. Its events were published before the record was saved, so the

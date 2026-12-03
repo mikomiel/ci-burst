@@ -17,7 +17,7 @@ from unittest import mock
 
 from ci_burst.aws import MAX_CONSOLE_BYTES, Aws
 from ci_burst.config import load
-from ci_burst.errors import ProviderRefusal
+from ci_burst.errors import ConfigRefusal, ProviderRefusal
 from ci_burst.export import (
     CONSOLE_FINAL_STATES,
     EVENT_SCHEMA,
@@ -2313,9 +2313,9 @@ class LaunchEvidenceContractTests(ExportCase):
         self.assertIn("console_read_deferred", result["notes"])
         records = self.records()
         self.assertEqual(records[worker]["ended"], NOW + 60)
-        self.assertEqual(records[retry]["seen"], NOW - 4000)
+        self.assertEqual(records[retry]["seen"], NOW + 60)
 
-    def retry_after(self, *elapsed, refuse=None):
+    def retry_after(self, *elapsed, hook=None, consoles=None):
         # A first read, then one repeated read for each value: the monotonic seconds
         # since the run began when that read would start. Returns each read time.
         worker, _, _ = self.first_read_case()
@@ -2324,11 +2324,12 @@ class LaunchEvidenceContractTests(ExportCase):
         for index, retry in enumerate(retries):
             state["instances"][retry] = futile_record(NOW - 4000 + index, index=index + 2, exit_code=None, emitted=[])
         self.state_file.write_text(json.dumps(state))
+        self.reads_before = state.get("console_reads", 0)
         owned = [self.owned(worker, 1)] + [self.owned(retry, index + 2) for index, retry in enumerate(retries)]
-        exporter = self.build(owned, {})
+        exporter = self.build(owned, consoles or {})
         ticks = [0.0, *elapsed]
         exporter.monotonic = lambda: ticks.pop(0) if len(ticks) > 1 else ticks[0]
-        exporter.aws.on_console_output = refuse
+        exporter.aws.on_console_output = None if hook is None else (lambda: hook(exporter))
         result = self.run_export(exporter, now=NOW + 60)
         records = self.records()
         self.assertEqual(records[worker]["ended"], NOW + 60)
@@ -2350,15 +2351,73 @@ class LaunchEvidenceContractTests(ExportCase):
     def test_a_refused_repeated_read_keeps_those_read_before_it(self):
         calls = []
 
-        def refuse_the_second_repeated_read():
+        def refuse_the_second_repeated_read(_):
             calls.append(1)
             if len(calls) == 3:
                 raise ProviderRefusal("AWS_UNCERTAIN", "synthetic", uncertain=True)
 
-        result, seen = self.retry_after(0, 0, refuse=refuse_the_second_repeated_read)
+        result, seen = self.retry_after(0, 0, hook=refuse_the_second_repeated_read)
+        self.assertEqual(seen, [NOW + 60, NOW + 60])
+        self.assertIn("console_retry_failed", result["notes"])
+        self.assertIn("console_read_deferred", result["notes"])
+
+    def test_a_refused_repeated_read_never_starves_a_later_one(self):
+        # The provider refuses the console of the oldest ended worker on every run,
+        # slowly: the refusal uses the run's time for repeated reads. The worker goes
+        # to the back of the queue, so the next run reads the later one first.
+        oldest, later = "i-0123456789abcf001", "i-0123456789abcf002"
+
+        def refuse_the_oldest(exporter):
+            if exporter.aws.calls[-1][1] == [oldest]:
+                raise ProviderRefusal("AWS_UNCERTAIN", "synthetic", uncertain=True)
+
+        result, seen = self.retry_after(0, REPEATED_READ_SECONDS, hook=refuse_the_oldest)
         self.assertEqual(seen, [NOW + 60, NOW - 3999])
         self.assertIn("console_retry_failed", result["notes"])
         self.assertIn("console_read_deferred", result["notes"])
+        owned = [self.owned("i-0123456789abcf000", 1), self.owned(oldest, 2), self.owned(later, 3)]
+        exporter = self.build(owned, {})
+        ticks = [0.0, 0.0, REPEATED_READ_SECONDS]
+        exporter.monotonic = lambda: ticks.pop(0) if len(ticks) > 1 else ticks[0]
+        exporter.aws.on_console_output = lambda: refuse_the_oldest(exporter)
+        self.run_export(exporter, now=NOW + 120)
+        self.assertEqual(self.records()[later]["seen"], NOW + 120)
+
+    def test_each_read_is_saved_before_the_next_repeated_read(self):
+        # A run that the unit stops during its repeated reads has already published
+        # the first reads, as the release without repeated reads would have, and
+        # every repeated read made before the one in progress.
+        saved = []
+
+        def look_at_the_records(exporter):
+            requested = exporter.aws.calls[-1][1]
+            if requested == ["i-0123456789abcf001"]:
+                saved.append(self.records()["i-0123456789abcf000"].get("ended"))
+            if requested == ["i-0123456789abcf002"]:
+                saved.append(self.records()["i-0123456789abcf001"]["seen"])
+
+        self.retry_after(0, 0, hook=look_at_the_records)
+        self.assertEqual(saved, [NOW + 60, NOW + 60])
+
+    def test_a_repeated_read_never_aborts_the_run(self):
+        # Any refusal, also one of the client setup when no first read built the
+        # client, gives a note: the earlier release made no such call at all.
+        def refuse_the_setup(exporter):
+            if exporter.aws.calls[-1][1] == ["i-0123456789abcf001"]:
+                raise ConfigRefusal("AWS_SDK_MISSING", "synthetic")
+
+        result, seen = self.retry_after(0, hook=refuse_the_setup)
+        self.assertEqual(result["decision"], "reported")
+        self.assertIn("console_retry_failed", result["notes"])
+
+    def test_the_counters_add_up_over_the_saves_of_one_run(self):
+        consoles = {"i-0123456789abcf000": "STEP job\n", "i-0123456789abcf001": "STEP mount-options\n"}
+        result, _ = self.retry_after(0, consoles=consoles)
+        emitted = [event["id"] for event in self.events_read()]
+        self.assertIn("i-0123456789abcf000:step:job", emitted)
+        self.assertIn("i-0123456789abcf001:step:mount-options", emitted)
+        self.assertEqual((result["console_reads"], result["events_emitted"]), (2, len(emitted)))
+        self.assertEqual(json.loads(self.state_file.read_text())["console_reads"], self.reads_before + 2)
 
     def test_a_repeated_read_out_of_time_keeps_those_read_before_it(self):
         result, seen = self.retry_after(0, REPEATED_READ_SECONDS)

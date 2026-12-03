@@ -80,6 +80,12 @@ from .ledger import NONTERMINAL, TERMINAL, Ledger, current_window
 #: live evidence itself cannot be covered in one run.
 MAX_CONSOLE_READS = 16
 
+#: Repeated reads stop once this many seconds have passed since the run began,
+#: counted before it waits for its locks. The export unit stops a run after 180
+#: seconds; this leaves time for the read in progress and for publication, so a
+#: repeated read never costs a run the first reads it made.
+REPEATED_READ_SECONDS = 60
+
 #: A worker that a read observed in one of these states prints no further console
 #: line. The provider can publish the console several minutes later, so a record
 #: without an exit marker is read again (``_read_finished``). ``shutting-down``,
@@ -888,10 +894,11 @@ class Exporter:
     def run(self, *, events_file, metrics_file, state_file, now=None):
         # The locks come before the clock, so a run that waited does not date its
         # reads before those of the run that it waited for.
+        begun = self.clock()
         with _directory_locks(state_file, events_file, metrics_file):
-            return self._run(events_file, metrics_file, state_file, now)
+            return self._run(events_file, metrics_file, state_file, now, begun)
 
-    def _run(self, events_file, metrics_file, state_file, now):
+    def _run(self, events_file, metrics_file, state_file, now, begun):
         started = self.clock()
         current = self.clock() if now is None else now
         summary = RunSummary(deployment=self.config.deployment)
@@ -953,9 +960,13 @@ class Exporter:
         consoles = self.aws.console_output([item.instance_id for item in reading]) if reading else {}
         retrying = repeated[: MAX_CONSOLE_READS - len(reading)]
         if retrying:
-            # A failed repeated read must not discard the first reads of this run.
+            # A failed or late repeated read must not discard the first reads of this run.
             try:
-                consoles.update(self.aws.console_output([item.instance_id for item in retrying]))
+                consoles.update(
+                    self.aws.console_output(
+                        [item.instance_id for item in retrying], deadline=begun + REPEATED_READ_SECONDS
+                    )
+                )
             except (ProviderRefusal, DeadlineRefusal):
                 summary.notes.append("console_retry_failed")
                 retrying = []
@@ -1103,6 +1114,7 @@ def _merge_record(record, instance, facts, now, provider_state):
     not proof that the marker never existed.
     """
     record["seen"] = now
+    repeated = record.get("ended") is not None
     # Only the first final read writes ``ended``. After a backward clock step it can
     # be after the clock; the reader refuses such a file until the clock passes it,
     # as for a record dated after the clock. A changed end could reorder workers.
@@ -1112,9 +1124,13 @@ def _merge_record(record, instance, facts, now, provider_state):
     # `shutting-down`, and the brake classifies only an ended state.
     if record.get("ended") is None or provider_state in CONSOLE_FINAL_STATES:
         record["state"] = provider_state
-    record["zone"] = _match(ZONE_PATTERN, instance.availability_zone)
-    record["instance_type"] = _instance_type(instance.instance_type)
-    record["operation"] = _operation_of(instance)
+    # A repeated read only adds evidence. The worker's description stays as the
+    # first final read saw it, as on the release that never read it again: an
+    # inventory that lost a tag must not unlink a worker from its operation.
+    if not repeated:
+        record["zone"] = _match(ZONE_PATTERN, instance.availability_zone)
+        record["instance_type"] = _instance_type(instance.instance_type)
+        record["operation"] = _operation_of(instance)
     for step in facts.steps:
         if step not in record["steps"]:
             record["steps"].append(step)

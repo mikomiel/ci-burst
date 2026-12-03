@@ -237,8 +237,9 @@ cannot be covered in one run.
 A first read is a candidate that no read observed in a final state; a repeated read is
 any other candidate, whatever its state now. The run MUST read first reads before
 repeated reads: non-terminated ones, then terminated ones, each in provider order.
-Repeated reads MUST take only the budget that first reads leave, oldest read first, and a
-failed repeated read MUST NOT discard the first reads.
+Repeated reads MUST take only the budget that first reads leave, oldest read first, MUST
+stop when the run nears its time limit, and a failed repeated read MUST NOT discard the
+first reads. A repeated read only adds evidence.
 
 #### Scenario: More ended workers than the remaining budget
 - **WHEN** repeated reads exceed the budget that the first reads leave, over several runs
@@ -250,7 +251,7 @@ failed repeated read MUST NOT discard the first reads.
 - **THEN** the run makes every first read that the budget allows without repeated reads, in the same order
 
 #### Scenario: A repeated read fails
-- **WHEN** the provider refuses a repeated read after the first reads succeeded
+- **WHEN** the provider refuses a repeated read after the first reads succeeded, or the run has used its time for repeated reads
 - **THEN** the run keeps the first reads and reports `console_retry_failed` and `console_read_deferred`
 
 #### Scenario: A stopped worker was read

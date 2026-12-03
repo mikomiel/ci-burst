@@ -24,6 +24,7 @@ from ci_burst.export import (
     MAX_CONSOLE_READS,
     MAX_EVENTS_BYTES,
     POST_REGISTRATION_STEPS,
+    REPEATED_READ_SECONDS,
     STATE_VERSION,
     STEP_NAMES,
     UNREADABLE_RECORD,
@@ -1929,6 +1930,16 @@ class EndedWorkerConsoleTests(ExportCase):
         self.assertEqual(self.record(), dict(before, seen=NOW + 3 * self.MINUTE))
         self.assertEqual(result["totals"], {"launches": 1, "registered": 0, "unregistered": 0})
 
+    def test_a_repeated_read_never_rewrites_the_worker_description(self):
+        first = instance(self.WORKER, state="terminated", operation="a" * 32, zone="eu-west-1a")
+        self.run_export(self.build([first], {self.WORKER: ""}), now=NOW)
+        self.run_export(self.build([first], {self.WORKER: ""}), now=NOW + 1)
+        before = self.record()
+        self.assertEqual((before["operation"], before["zone"]), ("a" * 32, "eu-west-1a"))
+        relisted = instance(self.WORKER, state="terminated", operation=None, zone="eu-west-1b")
+        self.run_export(self.build([relisted], {self.WORKER: ""}), now=NOW + self.MINUTE)
+        self.assertEqual(self.record(), dict(before, seen=NOW + self.MINUTE))
+
     def test_the_end_is_set_once_and_the_record_stays_ended(self):
         # The invariant that keeps the brake's ranking and classification equal to
         # the earlier release, where ``seen`` froze at the first final read: only that
@@ -2303,6 +2314,33 @@ class LaunchEvidenceContractTests(ExportCase):
         records = self.records()
         self.assertEqual(records[worker]["ended"], NOW + 60)
         self.assertEqual(records[retry]["seen"], NOW - 4000)
+
+    def retry_after(self, elapsed):
+        # One first read and one repeated read, `elapsed` seconds after the run began.
+        worker, _, _ = self.first_read_case()
+        retry = "i-0123456789abcf001"
+        state = json.loads(self.state_file.read_text())
+        state["instances"][retry] = futile_record(NOW - 4000, index=2, exit_code=None, emitted=[])
+        self.state_file.write_text(json.dumps(state))
+        exporter = self.build([self.owned(worker, 1), self.owned(retry, 2)], {})
+        exporter.aws.clock = lambda: NOW + elapsed
+        result = self.run_export(exporter, now=NOW + 60)
+        records = self.records()
+        self.assertEqual(records[worker]["ended"], NOW + 60)
+        return result, records[retry]
+
+    def test_repeated_reads_stop_at_their_time_budget(self):
+        # The first reads keep the time of the earlier release; a repeated read
+        # starts only while the run has time left to publish them.
+        result, retried = self.retry_after(REPEATED_READ_SECONDS)
+        self.assertEqual(retried["seen"], NOW - 4000)
+        self.assertIn("console_retry_failed", result["notes"])
+        self.assertIn("console_read_deferred", result["notes"])
+
+    def test_repeated_reads_run_within_their_time_budget(self):
+        result, retried = self.retry_after(REPEATED_READ_SECONDS - 1)
+        self.assertEqual(retried["seen"], NOW + 60)
+        self.assertNotIn("console_retry_failed", result["notes"])
 
     def test_repeated_reads_never_defer_the_first_read_of_an_end(self):
         # Live workers and five older repeated reads fill the budget. A registered

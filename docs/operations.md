@@ -395,7 +395,8 @@ can finish while the instance and its console carry on, and EC2 publishes the
 console of a worker some minutes after its end. An ended worker without an exit
 marker (its console is late, or it was reclaimed) is a candidate in each run
 while the provider lists it, and is read when the budget allows. Such a read
-publishes only new markers. A published exit
+updates only the read time and the state, and publishes only new markers: the
+zone, type and operation stay as the first final read saw them. A published exit
 marker counts too, so a damaged or future-dated record whose exit code the loader
 cleared is finished: its console is not read again and it stays no evidence.
 A first read is a worker that no read has seen ended; every other candidate is
@@ -403,8 +404,9 @@ a repeated read, whatever its state now. First reads go first, as on the release
 that finished a record on its first final read: live workers, whose consoles
 still grow, then terminated ones, each in provider order. A `stopped` worker
 counts as live for its first read in that state. Repeated reads take only the
-capacity that first reads leave, oldest read first, in a separate request: if
-the provider refuses it, the run keeps its first reads and notes
+capacity that first reads leave, oldest read first, in a separate request that
+starts no read once 60 seconds have passed since the run began: if the provider
+refuses it or the time is up, the run keeps its first reads and notes
 `console_retry_failed`. Without a new ended worker, no ended worker is deferred
 on every run. A steady inflow of newly ended workers can still defer an
 already-read one until the provider drops it, and it is then counted under the

@@ -18,7 +18,7 @@ of console reads and a fixed number of bytes per console.
 #### Scenario: Owned instances are observed
 - **WHEN** the deployment owns instances and the command runs
 - **THEN** each owned instance contributes at most one console read
-- **AND** a record already observed in a terminal state contributes none
+- **AND** a finished record contributes none
 - **AND** no queue request is made and no resource is created, modified or terminated
 
 #### Scenario: The bound is exceeded
@@ -151,25 +151,74 @@ the console evidence MUST still be produced.
 
 ### Requirement: A record finishes only after observed termination
 
-The read budget MUST be spent only on records that can still carry new evidence: a worker
-the provider reports live or terminating is a candidate on every run, and a record is
-finished only after a read that observed the provider reporting it `terminated` or
-`stopped`. A console exit marker MUST NOT finish a record, because the bootstrap can
-finish while the instance and its console carry on.
+The read budget MUST be spent only on unfinished records. A record is finished only when
+it holds an exit marker and a read observed the worker `terminated` or `stopped`. An exit
+marker alone MUST NOT finish a record, because the bootstrap can finish while the instance
+and its console carry on. A final state alone MUST NOT finish a record, because the provider
+can publish the console minutes after the end. Each unfinished listed worker is a candidate
+on every run.
 
 #### Scenario: Console exit marker is not termination
 - **WHEN** a console read shows an exit marker while the provider still reports the instance live
 - **THEN** that record is not finished
 - **AND** the instance remains a candidate on the next run
 
+#### Scenario: The console is published after the end
+- **WHEN** a read of a `terminated` worker returns an empty console and a later run reads the full console
+- **THEN** the later run publishes each marker once and counts the worker as registered
+- **AND** the worker is never counted as unregistered
+- **AND** the record is finished
+
+#### Scenario: A damaged record of an ended worker is not read again
+- **WHEN** the loader clears the exit code of an ended worker's record whose exit marker was published
+- **THEN** the published exit marker counts as one the record holds
+- **AND** the record is finished, no run reads its console again, and it stays no evidence
+
+#### Scenario: The end of a worker is dated once
+- **WHEN** a read first observes a worker `terminated` or `stopped`, and later runs read it again
+- **THEN** the record's `ended` holds the time of that first read and only `seen` moves
+- **AND** a record written without `ended` takes its `seen` as `ended` when it is loaded
+
+#### Scenario: A repeated read finds nothing new
+- **WHEN** an ended worker without an exit marker is read again and the console is still empty
+- **THEN** the run publishes no event for it and only the read time of its record changes
+
+### Requirement: An unregistered worker is counted only on final evidence
+
+A worker that shows no registration MUST be counted as unregistered only when its record
+holds an exit marker, or when a read observed it `terminated` or `stopped`, the provider no
+longer lists it and its last read is more than one hour old. One inventory without the
+worker is not sufficient, because the provider inventory is eventually consistent. A run
+that refuses MUST NOT count a worker. A record MUST add at most one to each counter.
+
+#### Scenario: An exit marker without a registration
+- **WHEN** a console shows an exit marker and no registration step
+- **THEN** the worker is counted as unregistered in that run
+
+#### Scenario: The console never appears
+- **WHEN** a read observed a worker `terminated` without a registration, the provider no longer lists it, and its last read is more than one hour old
+- **THEN** the worker is counted as unregistered once
+
+#### Scenario: An ended worker is missing from one inventory
+- **WHEN** the provider omits an ended worker from one inventory, lists it again, and its console then shows the registration
+- **THEN** the worker is counted as registered and not as unregistered
+
+#### Scenario: A worker disappears before a final state was read
+- **WHEN** the provider no longer lists a worker whose record holds no exit marker and whose last read observed no final state
+- **THEN** the worker is not counted as unregistered
+
+#### Scenario: A record that was already counted shows a registration
+- **WHEN** a record that an earlier run counted as unregistered shows a registration
+- **THEN** the worker is counted as registered as well, because a counter cannot go down
+
 ### Requirement: Turnover defers surplus candidates rather than refusing
 
-A finished record MUST NOT be read again, so normal turnover cannot consume the
-budget, and live workers MUST be read before termination history. Surplus
-candidates the run will not read MUST be deferred and reported, and MUST be read
-on a later run. The deferral applies while the unfinished non-terminal candidates
-fit within the per-run read budget; above it the command MUST refuse under the
-refusal requirement, because live evidence cannot be covered in one run.
+A finished record MUST NOT be read again, and live workers MUST be read before
+termination history. Surplus candidates the run will not read MUST be deferred and
+reported, and read on a later run when the budget allows. The deferral
+applies while the unfinished non-terminal candidates fit within the per-run read budget;
+above it the command MUST refuse under the refusal requirement, because live evidence
+cannot be covered in one run.
 
 #### Scenario: Surplus terminal history is deferred
 - **WHEN** the unfinished non-terminal candidates fit within the per-run read budget and terminal owned instances push the candidate count above it
@@ -181,7 +230,41 @@ refusal requirement, because live evidence cannot be covered in one run.
   candidates fit within that budget
 - **THEN** the run reads up to the budget and reports the deferral
 - **AND** it publishes the events and metrics for the records it read
-- **AND** the deferred records are read on a later run
+- **AND** the deferred records are candidates on a later run
+
+### Requirement: Termination history is read in a fair order
+
+A first read is a candidate that no read observed in a final state; a repeated read is
+any other candidate, whatever its state now. The run MUST read first reads before
+repeated reads: non-terminated ones, then terminated ones, each in provider order, and
+MUST publish them before any repeated read. Repeated reads MUST use only the budget
+first reads leave, oldest read first, and MUST stop near the run's time limit; a refused
+one MUST NOT stop the others. A repeated read only adds evidence.
+
+#### Scenario: More ended workers than the remaining budget
+- **WHEN** repeated reads exceed the budget that the first reads leave, over several runs
+- **THEN** each run reads those with the oldest last read
+- **AND** while no new ended worker is listed, no ended worker is deferred on every run
+
+#### Scenario: A repeated read never defers a first read
+- **WHEN** repeated reads would fill the budget, or a worker read `stopped` is now `shutting-down`
+- **THEN** the run makes every first read that the budget allows without repeated reads, in the same order
+
+#### Scenario: A repeated read fails
+- **WHEN** the provider refuses a repeated read after the first reads succeeded
+- **THEN** the run dates that record as read, makes the later repeated reads, and reports `console_retry_failed` and `console_read_deferred`
+
+#### Scenario: The run is stopped during repeated reads
+- **WHEN** the unit stops the run while it makes repeated reads
+- **THEN** the first reads and the repeated reads made before the one in progress are already published
+
+#### Scenario: Repeated reads run out of time
+- **WHEN** the run has used its time for repeated reads, measured on a monotonic clock
+- **THEN** the run starts no further repeated read, keeps every read made, and reports `console_read_deferred`
+
+#### Scenario: A stopped worker was read
+- **WHEN** a worker that an earlier read observed `stopped` has no exit marker and live workers are candidates
+- **THEN** the live workers are read first
 
 ### Requirement: Observation refuses only when owned instances exceed the limit
 

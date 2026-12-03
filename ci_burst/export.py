@@ -62,7 +62,9 @@ import math
 import os
 import re
 import stat
+import sys
 import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -70,7 +72,7 @@ from pathlib import Path
 from .aws import Aws
 from .config import INSTANCE_TYPE_PATTERN, MAX_INSTANCE_TYPE_LENGTH
 from .cost import CostModel
-from .errors import ProviderRefusal
+from .errors import ProviderRefusal, Refusal
 from .ledger import NONTERMINAL, TERMINAL, Ledger, current_window
 
 #: One run reads at most this many consoles. The budget is spent on records that
@@ -80,11 +82,24 @@ from .ledger import NONTERMINAL, TERMINAL, Ledger, current_window
 #: live evidence itself cannot be covered in one run.
 MAX_CONSOLE_READS = 16
 
-#: A console never changes again once a read observes the provider in one of
-#: these states. ``shutting-down``, ``stopping`` and ``stopped`` are termination
-#: in progress for the controller and their consoles are still read; only a
-#: ``terminated`` instance frees its slot.
+#: The repeated reads of one run end within this many seconds of their start, on
+#: a monotonic clock: a read still in flight then is abandoned. A run therefore
+#: lasts at most this much longer than the release without repeated reads, so
+#: the export unit's start timeout and the export staleness alert keep their
+#: margin (``deploy/ci-burst-export.service``).
+REPEATED_READ_SECONDS = 20
+
+#: A worker that a read observed in one of these states prints no further console
+#: line. The provider can publish the console several minutes later, so a record
+#: without an exit marker is read again (``_read_finished``). ``shutting-down``,
+#: ``stopping`` and ``stopped`` are termination in progress for the controller;
+#: only a ``terminated`` instance frees its slot.
 CONSOLE_FINAL_STATES = frozenset({"terminated", "stopped"})
+
+#: The provider lists a terminated instance for at most about this long. Its
+#: inventory is eventually consistent, so one list without an ended worker is not
+#: proof: the worker is gone only when its last read is older than this.
+LISTED_AFTER_END_SECONDS = 3600
 
 MAX_ERROR_KINDS = 3
 MAX_EVENTS_BYTES = 4 * 1024 * 1024
@@ -96,9 +111,6 @@ STATE_VERSION = 2
 #: unbounded counter read from disk could fail the write that persists it. No real
 #: deployment approaches this bound.
 MAX_COUNTER = 10**9
-
-#: Instance states in which no further console line can arrive.
-TERMINAL_STATES = frozenset({"terminated", "shutting-down", "stopping", "stopped"})
 
 #: A fleet snapshot older than this is not published as current: the count
 #: gauges are omitted and the run says so, while the timestamp series stays
@@ -765,9 +777,14 @@ def _sanitize_record(record):
     zone = _match(ZONE_PATTERN, record.get("zone"))
     instance_type = _instance_type(record.get("instance_type"))
     operation = _match(OPERATION_PATTERN, record.get("operation"))
+    seen = _number(record.get("seen"))
+    ended = _ended_value(record.get("ended"), seen, state)
+    if "ended" in record and ended != record["ended"]:
+        changed = True
     sanitized = {
         "first_seen": _number(record.get("first_seen")),
-        "seen": _number(record.get("seen")),
+        "seen": seen,
+        "ended": ended,
         "state": state,
         "zone": zone,
         "instance_type": instance_type,
@@ -790,6 +807,21 @@ def _sanitize_record(record):
         sanitized["exit_code"] = None
         changed = True
     return sanitized, changed
+
+
+def _ended_value(value, seen, state):
+    """Return the time of the first read that observed a final state, or ``None``.
+
+    The first such read of a record written before this field existed was its last
+    read, because an ended record was never read again: ``seen`` dates it. A value
+    that is not a timestamp is replaced the same way. A value after ``seen`` is
+    kept: a read after a backward clock step leaves one, and the reader refuses it
+    only while it is after the clock.
+    """
+    ended = _number(value)
+    if ended is not None:
+        return ended
+    return seen if state in CONSOLE_FINAL_STATES else None
 
 
 def prune_state(state, now):
@@ -859,6 +891,8 @@ class Exporter:
     def __init__(self, config, *, aws=None, ledger=None, clock=time.time):
         self.config = config
         self.clock = clock
+        # Elapsed time only: a step of the wall clock must not stretch a run.
+        self.monotonic = time.monotonic
         self.aws = aws if aws is not None else Aws(config, clock=clock)
         self._ledger = ledger
 
@@ -893,82 +927,158 @@ class Exporter:
         state, note = _state_from(content)
         if note is not None:
             summary.notes.append(note)
+        # Before retention, so that an expired record is still counted. A run that
+        # refuses persists none of this; a run whose metrics write fails keeps it,
+        # because the record is saved before the textfile.
+        _count_vanished(state, {item.instance_id for item in instances}, current)
         prune_state(state, current)
         for record in state["instances"].values():
             # The date is wrong, so the record must not outrank the workers that are read before the clock reaches it.
             if record["seen"] > current:
                 record["exit_code"] = None
 
-        # A console carries evidence only while it can still change: a live
-        # worker's buffer grows, and a terminal one is finished after the first
-        # read that shows it left the live states. Finished records are never
-        # read again, so normal turnover cannot spend the per-run budget.
+        # A console carries evidence while it can still change: a live worker's
+        # buffer grows, and the provider can publish an ended worker's console
+        # minutes late. Finished records are never read again.
         candidates = [item for item in instances if not _read_finished(state, item)]
-        # Live workers first: their consoles are the ones still growing, so every
-        # live worker fits whenever the live candidates fit the whole budget.
-        # Termination history waits for the remaining capacity.
-        candidates.sort(key=lambda item: _normalize_state(item.state) == "terminated")
+        # First reads are the candidates that no read has seen ended. They are
+        # selected and ordered as on the release that finished a record on its
+        # first final read: live workers first, whose consoles still grow, then terminated ones,
+        # each in provider order. A repeated read of an ended worker, whatever its
+        # state now, takes only the capacity that the first reads leave, oldest
+        # read first, so it never changes which first reads a run makes.
+        first = [item for item in candidates if _ended_record(state, item) is None]
+        first.sort(key=lambda item: _normalize_state(item.state) == "terminated")
+        repeated = [item for item in candidates if _ended_record(state, item) is not None]
+        repeated.sort(key=lambda item: state["instances"][item.instance_id]["seen"])
         # The one condition worth refusing: more unfinished live candidates than
         # the whole budget means live evidence cannot be covered in one run.
-        unread_live = [
-            item for item in candidates if _normalize_state(item.state) != "terminated"
-        ]
+        unread_live = [item for item in first if _normalize_state(item.state) != "terminated"]
         if len(unread_live) > MAX_CONSOLE_READS:
             raise ProviderRefusal(
                 "console_read_cap_exceeded",
                 f"{len(unread_live)} unfinished non-terminal owned instances exceed the "
                 f"per-run console read budget of {MAX_CONSOLE_READS}",
             )
-        reading = candidates[:MAX_CONSOLE_READS]
-        if len(candidates) > len(reading):
-            # The run is partial: recording the deferral is what stops a consumer
-            # from reading it as complete observation.
-            summary.notes.append("console_read_deferred")
-        read_ids = {item.instance_id for item in reading}
+        reading = first[:MAX_CONSOLE_READS]
         consoles = self.aws.console_output([item.instance_id for item in reading]) if reading else {}
-
-        events = []
         summary.observed = len(instances)
         for instance in instances:
             provider_state = _normalize_state(instance.state)
             summary.states[provider_state] = summary.states.get(provider_state, 0) + 1
-            if instance.instance_id not in read_ids:
-                continue
-            facts = parse_console(consoles.get(instance.instance_id, ""))
-            record, created = _record_for(state, instance.instance_id, current)
-            if created:
-                state["totals"]["launches"] = _increment(state["totals"]["launches"])
-            _merge_record(record, instance, facts, current, provider_state)
-            if record["registered"] and not record.get("counted_registered"):
-                record["counted_registered"] = True
-                state["totals"]["registered"] = _increment(state["totals"]["registered"])
-            if not record["registered"] and _ended(record) and not record.get("counted_unregistered"):
-                record["counted_unregistered"] = True
-                state["totals"]["unregistered"] = _increment(state["totals"]["unregistered"])
-            for event in _events_for(instance, record, current, self.config.deployment):
-                events.append(event)
-            summary.console_reads += 1
-
-        summary.totals = dict(state["totals"])
         self._read_ledger(summary, current)
+        reads_before = state.get("console_reads", 0)
+        paths = (events_file, metrics_file, state_file)
+        unread = len(candidates) - len(reading)
+        # The first reads are published before any repeated read, as on the release
+        # that made none: a repeated read that is refused or slow, or a run that the
+        # unit stops while it makes them, can cost only the repeated reads.
+        events = self._merge_reads(state, summary, instances, reading, consoles, current)
+        times = self._save(summary, state, events, unread, paths, times, current, started, reads_before)
 
-        # Read on every run, with or without new events: an event file that
-        # exists and cannot be read fails the run before it replaces a file.
-        dropped = _append_events(events_file, events, self.config.deployment)
-        if dropped:
-            summary.notes.append("events_pruned")
-        summary.new_events = len(events)
-
-        state["console_reads"] = min(state.get("console_reads", 0) + summary.console_reads, MAX_COUNTER)
-        record_text = json.dumps(state, sort_keys=True, indent=2)
-
-        summary.duration = self.clock() - started
-        # The record is saved before the textfile and its modification time
-        # advances after it: ``_publish`` has the order and the reason for it.
-        _publish(state_file, record_text, times, metrics_file, render_metrics(summary, current, state["console_reads"]))
+        # Nothing after the first save changes the run's result: the repeated reads
+        # are optional, so a failure among them is reported and the run ends as the
+        # release without them would have ended.
+        try:
+            self._read_again(state, summary, instances, repeated[: MAX_CONSOLE_READS - len(reading)],
+                             unread, paths, times, current, started, reads_before)
+        except Exception as error:  # noqa: BLE001 - optional work after the published run
+            print(f"export: repeated reads stopped: {type(error).__name__}", file=sys.stderr)
+            if "console_retry_failed" not in summary.notes:
+                summary.notes.append("console_retry_failed")
         result = summary.as_dict()
         result["decision"] = "reported"
         return result
+
+    def _read_again(self, state, summary, instances, queue, unread, paths, times, now, started, reads_before):
+        """Read the queue one console at a time within ``REPEATED_READ_SECONDS``.
+
+        Each attempt is published at once. A refused or abandoned attempt dates the
+        record as a read would, so that worker goes to the back of the queue and a
+        console that the provider keeps refusing, fast or slow, never starves the
+        workers behind it.
+        """
+        phase_started = self.monotonic()
+        for item in queue:
+            left = REPEATED_READ_SECONDS - (self.monotonic() - phase_started)
+            if left <= 0:
+                break
+            outcome = {}
+
+            def read(instance_id=item.instance_id, outcome=outcome):
+                try:
+                    outcome["console"] = self.aws.console_output([instance_id])
+                except Refusal as refusal:
+                    outcome["refused"] = refusal.reason
+
+            # A daemon thread bounds the read by the wall clock: the transport
+            # timeouts bound each socket operation, not the whole read.
+            reader = threading.Thread(target=read, name="ci-burst-repeated-read", daemon=True)
+            reader.start()
+            reader.join(left)
+            if "console" in outcome:
+                events = self._merge_reads(state, summary, instances, [item], outcome["console"], now)
+                unread -= 1
+            else:
+                why = outcome.get("refused", "no answer in time")
+                print(f"export: repeated read of {item.instance_id} failed: {why}", file=sys.stderr)
+                state["instances"][item.instance_id]["seen"] = now
+                if "console_retry_failed" not in summary.notes:
+                    summary.notes.append("console_retry_failed")
+                events = []
+            times = self._save(summary, state, events, unread, paths, times, now, started, reads_before)
+            if reader.is_alive():
+                break
+
+    def _merge_reads(self, state, summary, instances, reading, consoles, now):
+        """Merge the consoles read into their records and return the new event lines."""
+        read_ids = {item.instance_id for item in reading}
+        events = []
+        for instance in instances:
+            if instance.instance_id not in read_ids:
+                continue
+            provider_state = _normalize_state(instance.state)
+            facts = parse_console(consoles.get(instance.instance_id, ""))
+            record, created = _record_for(state, instance.instance_id, now)
+            if created:
+                state["totals"]["launches"] = _increment(state["totals"]["launches"])
+            _merge_record(record, instance, facts, now, provider_state)
+            if record["registered"] and not record.get("counted_registered"):
+                record["counted_registered"] = True
+                state["totals"]["registered"] = _increment(state["totals"]["registered"])
+            # Not at the first final read: an empty console may only be late.
+            if not record["registered"] and record["exit_code"] is not None:
+                _count_unregistered(state, record)
+            events.extend(_events_for(instance, record, now, self.config.deployment))
+            summary.console_reads += 1
+        return events
+
+    def _save(self, summary, state, events, unread, paths, times, now, started, reads_before):
+        """Publish the events, the record and the metrics of the reads merged so far.
+
+        Returns the record's times after the save, which the next save of the run
+        keeps until it has replaced the textfile.
+        """
+        events_file, metrics_file, state_file = paths
+        # A partial run says so: the deferral is what stops a consumer from reading
+        # it as complete observation.
+        if unread and "console_read_deferred" not in summary.notes:
+            summary.notes.append("console_read_deferred")
+        if not unread and "console_read_deferred" in summary.notes:
+            summary.notes.remove("console_read_deferred")
+        summary.totals = dict(state["totals"])
+        # Read on every save, with or without new events: an event file that exists
+        # and cannot be read fails the run before it replaces a file.
+        dropped = _append_events(events_file, events, self.config.deployment)
+        if dropped and "events_pruned" not in summary.notes:
+            summary.notes.append("events_pruned")
+        summary.new_events += len(events)
+        state["console_reads"] = min(reads_before + summary.console_reads, MAX_COUNTER)
+        record_text = json.dumps(state, sort_keys=True, indent=2)
+        summary.duration = self.clock() - started
+        # The record is saved before the textfile and its modification time
+        # advances after it: ``_publish`` has the order and the reason for it.
+        return _publish(state_file, record_text, times, metrics_file, render_metrics(summary, now, state["console_reads"]))
 
     def _read_ledger(self, summary, now):
         """Attach budget series when the ledger can be read read-only."""
@@ -1037,6 +1147,7 @@ def _record_for(state, instance_id, now):
     if record is None:
         record = {
             "first_seen": now,
+            "ended": None,
             "emitted": [],
             "steps": [],
             "errors": [],
@@ -1063,10 +1174,23 @@ def _merge_record(record, instance, facts, now, provider_state):
     not proof that the marker never existed.
     """
     record["seen"] = now
-    record["state"] = provider_state
-    record["zone"] = _match(ZONE_PATTERN, instance.availability_zone)
-    record["instance_type"] = _instance_type(instance.instance_type)
-    record["operation"] = _operation_of(instance)
+    repeated = record.get("ended") is not None
+    # Only the first final read writes ``ended``. After a backward clock step it can
+    # be after the clock; the reader refuses such a file until the clock passes it,
+    # as for a record dated after the clock. A changed end could reorder workers.
+    if provider_state in CONSOLE_FINAL_STATES and record.get("ended") is None:
+        record["ended"] = now
+    # A worker that a read saw ended stays ended: a `stopped` one can later be read
+    # `shutting-down`, and the brake classifies only an ended state.
+    if record.get("ended") is None or provider_state in CONSOLE_FINAL_STATES:
+        record["state"] = provider_state
+    # A repeated read only adds evidence. The worker's description stays as the
+    # first final read saw it, as on the release that never read it again: an
+    # inventory that lost a tag must not unlink a worker from its operation.
+    if not repeated:
+        record["zone"] = _match(ZONE_PATTERN, instance.availability_zone)
+        record["instance_type"] = _instance_type(instance.instance_type)
+        record["operation"] = _operation_of(instance)
     for step in facts.steps:
         if step not in record["steps"]:
             record["steps"].append(step)
@@ -1082,21 +1206,48 @@ def _merge_record(record, instance, facts, now, provider_state):
     record["registered"] = bool(record.get("registered")) or facts.registered
 
 
-def _ended(record):
-    return record.get("state") in TERMINAL_STATES or record.get("exit_code") is not None
+def _count_unregistered(state, record):
+    if not record.get("counted_unregistered"):
+        record["counted_unregistered"] = True
+        state["totals"]["unregistered"] = _increment(state["totals"]["unregistered"])
+
+
+def _count_vanished(state, listed, now):
+    """Count ended workers without a registration that the provider dropped.
+
+    No read of such a worker can come any more. ``listed`` holds every instance
+    the provider returned, so a worker whose read is deferred is not counted.
+    """
+    for instance_id, record in state["instances"].items():
+        if (
+            instance_id not in listed
+            and record["ended"] is not None
+            and not record["registered"]
+            and now - record["seen"] > LISTED_AFTER_END_SECONDS
+        ):
+            _count_unregistered(state, record)
+
+
+def _ended_record(state, instance):
+    """Return the record when an earlier read observed a final state, else ``None``."""
+    record = state["instances"].get(instance.instance_id)
+    return record if record is not None and record["state"] in CONSOLE_FINAL_STATES else None
 
 
 def _read_finished(state, instance):
     """True when this instance's console can no longer carry new evidence.
 
-    Completion is a provider state, not a console marker: an exit line means the
-    bootstrap finished, while the console and the lifecycle carry on and the
-    instance may still be running. A record is finished only after a read that
-    observed the provider in ``CONSOLE_FINAL_STATES``; a record this run has never
-    seen is unfinished by definition.
+    It takes both facts. An exit marker alone means that the bootstrap finished,
+    while the instance may still be running. A final provider state alone means
+    that the worker ended, while the provider may not have published its console.
+    A published exit marker counts too: the loader clears ``exit_code`` of a
+    damaged or future-dated record, and such a record is no evidence, not a late
+    console to read again.
     """
-    record = state["instances"].get(instance.instance_id)
-    return record is not None and record.get("state") in CONSOLE_FINAL_STATES
+    record = _ended_record(state, instance)
+    if record is None:
+        return False
+    return record["exit_code"] is not None or any(key.startswith("exit:") for key in record["emitted"])
 
 
 def _events_for(instance, record, now, deployment):
@@ -1106,12 +1257,12 @@ def _events_for(instance, record, now, deployment):
         "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
         "deployment": deployment,
         "instance": instance.instance_id,
-        "zone": _match(ZONE_PATTERN, instance.availability_zone),
-        "operation": _operation_of(instance),
+        # The record's description: a repeated read keeps what the first final read saw.
+        "zone": record["zone"],
+        "operation": record["operation"],
     }
-    instance_type = _instance_type(instance.instance_type)
-    if instance_type is not None:
-        base["instance_type"] = instance_type
+    if record["instance_type"] is not None:
+        base["instance_type"] = record["instance_type"]
     emitted = record["emitted"]
 
     def publish(marker, payload):
@@ -1391,6 +1542,10 @@ def _publish(state_file, record_text, times, metrics_file, metrics_text):
     that fails must not advance it, and the reader takes a file with the epoch for
     ``stale``. It is advanced last, after the textfile is replaced.
 
+    Returns the record's times after it advanced them. A later save of the same
+    run passes those, so a save that fails never advances the time beyond the
+    last complete one.
+
     A run that cannot replace the textfile leaves the record as it saved it, under
     those times. Its events were published before the record was saved, so the
     next run does not emit them again.
@@ -1398,6 +1553,8 @@ def _publish(state_file, record_text, times, metrics_file, metrics_text):
     _write_atomic(state_file, record_text, times=times)
     _write_atomic(metrics_file, metrics_text)
     os.utime(state_file)
+    status = os.stat(state_file)
+    return (status.st_atime_ns, status.st_mtime_ns)
 
 
 def render_metrics(summary, now, console_reads_total):
@@ -1438,7 +1595,7 @@ def render_metrics(summary, now, console_reads_total):
     emit(
         "ci_burst_worker_unregistered_total",
         "counter",
-        "Workers that ended without ever showing the registration step.",
+        "Workers without the registration step that showed an exit marker, or that ended and that the provider no longer lists.",
         [({}, total("unregistered"))],
     )
     if summary.spend_micros is not None:

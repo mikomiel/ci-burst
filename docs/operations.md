@@ -260,7 +260,8 @@ and no `job-process` event follow it, because no job attempt happened, and the
 not a registration failure and not a job result. A worker that printed
 `register` and then `claim-timeout` counts as registered once and never as
 unregistered. The marker does not finish the record: the instance stays a
-candidate until the provider reports it `terminated` or `stopped`. A runner can
+candidate until a read observed it `terminated` or `stopped` and the record holds
+an exit marker, or until the provider no longer lists it. A runner can
 also exit 0 after a job that failed, so tell an idle worker from a finished one
 by this step and the missing `job-process` event, never by `rc=0` alone.
 
@@ -325,9 +326,17 @@ without following a link, and treats a read that fails, even for a moment, a
 link or a FIFO as a damaged record, which it replaces.
 After such a reset the textfile of an earlier run can hold higher totals until a
 run replaces it.
-`ci_burst_worker_unregistered_total` counts workers
-that ended without ever showing the registration marker; evidence observed once
-is never un-learned by a later empty console. `ci_burst_spend_micros`, `ci_burst_committed_micros`,
+`ci_burst_worker_unregistered_total` counts a worker
+without the registration marker in two cases: its console showed an exit marker,
+or a read observed it `terminated` or `stopped`, the provider no longer lists it
+and its last read is more than one hour old. The second case is late by design:
+EC2 can publish a console several minutes after the end of the worker, it lists a
+terminated instance for up to about one hour, and its inventory is eventually
+consistent. Evidence observed once is never un-learned by a later empty console.
+A worker that was already counted as unregistered and then shows a registration
+is counted as registered as well, because a counter cannot go down.
+A worker that vanished before a read observed a final state or an exit marker is
+in neither counter, if it showed no registration. `ci_burst_spend_micros`, `ci_burst_committed_micros`,
 `ci_burst_allowance_micros` and `ci_burst_remaining_micros` come from the
 read-only ledger, are gauges in micro-units, and are omitted — with a
 `ledger_omitted` note in the JSON result — when it cannot be read.
@@ -379,15 +388,40 @@ it. § Scheduler, cleanup and rollback owns the full relation.
 
 A terminated worker keeps its ownership tags for about an hour after termination,
 so a busy fleet legitimately shows many terminal records at once. A record is
-read again only while its console can still change: every run while the provider
-reports the instance live or terminating, and finished after the read that
-observed it `terminated` or `stopped`. An exit line on the console is not that
-signal — the bootstrap can finish while the instance and its console carry on.
-Live workers are read first, so the growing consoles are never the ones deferred.
+read again only while its console can still change. A record is finished, and
+never read again, when a read observed the worker `terminated` or `stopped` and
+the record holds an exit marker. Neither fact is sufficient alone: the bootstrap
+can finish while the instance and its console carry on, and EC2 publishes the
+console of a worker some minutes after its end. An ended worker without an exit
+marker (its console is late, or it was reclaimed) is a candidate in each run
+while the provider lists it, and is read when the budget allows. Such a read
+updates only the read time and the state, and publishes only new markers: the
+zone, type and operation stay as the first final read saw them. A published exit
+marker counts too, so a damaged or future-dated record whose exit code the loader
+cleared is finished: its console is not read again and it stays no evidence.
+A first read is a worker that no read has seen ended; every other candidate is
+a repeated read, whatever its state now. First reads go first, as on the release
+that finished a record on its first final read: live workers, whose consoles
+still grow, then terminated ones, each in provider order. A `stopped` worker
+counts as live for its first read in that state. Repeated reads take only the
+capacity that first reads leave, oldest read first, one at a time, and all
+within 20 seconds of their start (on a monotonic clock): a read still in flight
+then is abandoned, and the rest waits for a later run. The run publishes its first reads before it
+makes any repeated read, so a refused or slow repeated read, or a run that the
+unit stops meanwhile, costs nothing that the first reads found; each repeated
+read is published as it is made. If the provider refuses or does not answer one in time, the run dates the record as read
+(`seen`), so that worker goes to the back of the queue, and notes
+`console_retry_failed`. Nothing in the repeated reads changes the run's result:
+a failure there is logged and noted, and the run still exits as it would have
+without them, so the unit publishes the metrics. A run lasts at most 20 seconds
+longer than without repeated reads; the export unit allows 240. Without a new ended worker, no ended worker is deferred
+on every run. A steady inflow of newly ended workers can still defer an
+already-read one until the provider drops it, and it is then counted under the
+one-hour rule.
 
 A run whose unfinished non-terminal candidates fit within the budget but whose
 candidate list exceeds it defers the surplus terminal history with the note
-`console_read_deferred`, and the next run picks it up while it is still visible.
+`console_read_deferred`, and a later run picks it up while it is still visible.
 Above that budget the run refuses instead, because live evidence cannot be
 covered in one run. A deferred run is partial observation: the note is the
 signal, and the run must not be read as complete evidence.
@@ -470,7 +504,9 @@ record would otherwise outrank the workers that are read before the clock reache
 it. The hold reads that file as `malformed`, so it is open,
 until the clock reaches the date or a console read of a worker that has not
 finished dates the record again. After a backward clock step, the hold is open
-for at most the size of that step. Retention counts from the date, so a finished
+for at most the size of that step. The same holds for `ended`: a read after the
+step keeps it, and the hold reads the file as `malformed` until the clock passes
+it. Retention counts from the date, so a finished
 record that damage dated far ahead keeps the hold open until that date or until
 the file is deleted.
 
@@ -2051,11 +2087,14 @@ switch.
 | Value | Meaning |
 | --- | --- |
 | 3 | workers that must be considered, all futile, for a hold |
-| 3600 seconds | the window: a worker is inside while the controller clock minus its record's `seen` is at most this |
+| 3600 seconds | the window: a worker is inside while the controller clock minus its record's end time is at most this |
 | 600 seconds | the record is evidence while its modification time is at most this old |
 
-The considered workers are the three classified workers inside the window with
-the newest `seen`, plus any other that ties the third. When at least three are
+The end time is `ended`, the first read that observed the worker ended, or
+`seen` for a record written without it. A later read of an ended worker for a
+late console moves `seen` and not `ended`. The considered workers are the three
+classified workers inside the window with the newest end time, plus any other
+that ties the third. When at least three are
 considered and every one is futile, the decision is `refused` with the single
 reason `recent_launches_futile` and a `launch_count` of `0`. No template, price
 or budget is read for that decision, and no intent, reservation or instance is
@@ -2099,7 +2138,7 @@ unit reads `unreadable` and plans as if the hold were open.
 
 A hold ends on its own when a registered worker joins the newest three, when the
 oldest of the three leaves the window, or when the record stops being fresh. It
-lasts at most 3600 seconds after the newest futile worker was read. A hold
+lasts at most 3600 seconds after the newest futile worker was seen ended. A hold
 launches nothing, so a fix to the fault produces no new evidence, and admission
 still waits for the window after the fix. Evidence lags the end of a worker by
 about one export interval, so the first burst of futile launches is not

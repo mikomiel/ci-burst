@@ -82,8 +82,8 @@ from .export import (
 #: A hold needs at least this many considered workers, all futile.
 FUTILE_LAUNCH_COUNT = 3
 
-#: A worker is considered while the controller clock minus its ``seen`` is at
-#: most this many seconds.
+#: A worker is considered while the controller clock minus its ``ended`` (its
+#: ``seen`` for a record without one) is at most this many seconds.
 FUTILE_LAUNCH_WINDOW_SECONDS = 3600
 
 #: The record is evidence while its modification time is at most this many
@@ -275,6 +275,10 @@ def _record_is_valid(record, now):
     # The age of a record dated after the clock cannot be established.
     if seen is None or seen > now:
         return False
+    # Optional: a record written before the field existed has none.
+    ended = record.get("ended")
+    if ended is not None and (_number(ended) is None or _number(ended) > now):
+        return False
     for key in ("state", "operation"):
         if record[key] is not None and not isinstance(record[key], str):
             return False
@@ -330,9 +334,13 @@ def _evaluate(records, now, recorded):
         verdict = classify(record)
         if verdict is None or not _is_recorded(instance_id, record, recorded):
             continue
-        seen = float(record["seen"])
-        if now - seen <= FUTILE_LAUNCH_WINDOW_SECONDS:
-            classified.append((seen, verdict))
+        # The end date, not the last read: export reads an ended worker again for a
+        # late console, and a later read is no newer launch. A record written before
+        # the field existed was never read after its end, so ``seen`` dates it.
+        ended = record.get("ended")
+        at = float(record["seen"] if ended is None else ended)
+        if now - at <= FUTILE_LAUNCH_WINDOW_SECONDS:
+            classified.append((at, verdict))
     classified.sort(key=lambda item: item[0], reverse=True)
     if len(classified) > FUTILE_LAUNCH_COUNT:
         # Every worker that ties the last place is considered, so the verdict

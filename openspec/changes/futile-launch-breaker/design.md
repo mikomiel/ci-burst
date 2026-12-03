@@ -28,13 +28,13 @@ Nothing in `_decide` looks at how earlier workers ended.
 | Term | Meaning |
 |---|---|
 | Record | `observed.json` in the `export` directory beside the ledger, at `<dirname(state.database)>/export/observed.json`. `export` saves it before the textfile and advances its modification time last, on every successful run. |
-| Ended | The record's provider state is `terminated` or `stopped`. These are the two states after which `export` reads the console no more, so the record is finished and its `seen` time no longer changes. |
+| Ended | The record's provider state is `terminated` or `stopped`. `export` dates the first read that observes one of them in `ended`, which no later read changes. |
 | Registration evidence | The record shows the registration step, a step that the shipped first-boot script prints only after registration, a one-job process outcome or a Spot interruption notice. |
 | Recorded | The record has an operation identifier of the shape that this deployment generates, and the ledger holds that operation for this deployment. A row is of this deployment unless its frozen request names another one, and it must hold the configured Region and, in `apply`, the account of the pass. When the ledger names an instance for the operation, the record is filed under that instance. |
 | Registered | Ended, recorded, shows registration evidence. |
 | Futile | Ended, recorded, shows the exit marker and no registration evidence. |
 | No evidence | Any other record. It is never counted. |
-| Considered set | The three registered or futile workers inside the window with the newest `seen`, plus any other inside the window whose `seen` equals the third's. |
+| Considered set | The three registered or futile workers inside the window with the newest end time (`ended`, or `seen` for a record without it), plus any other inside the window whose end time equals the third's. |
 | Hold | A decision refused with `recent_launches_futile`. It needs at least three considered workers, all futile. |
 | Evidence state | One of `missing`, `unreadable`, `stale`, `malformed` or `fresh`. |
 
@@ -185,7 +185,7 @@ no operation, so the gate counts no worker and stays open.
 
 | Question | Decision | Why |
 |---|---|---|
-| What orders and ages a record? | `seen`. | It stops changing when the record finishes, because `export` never reads a finished record again. Every loaded record has one, because `export` drops a record without a usable `seen`. `first_seen` can be null, and the ledger's creation time needs a join that a record without an operation cannot make. |
+| What orders and ages a record? | `ended`, or `seen` for a record written without it. | `ended` never changes once set. `export` reads an ended worker again for a late console (#240), which moves `seen`; ranking by `seen` would let such a read open a hold. A record written before `ended` existed was never read after its end, so its `seen` is its end time. Every loaded record has a `seen`, because `export` drops a record without a usable `seen`. `first_seen` can be null, and the ledger's creation time needs a join that a record without an operation cannot make. |
 | Is a window edge inside? | Yes. An age of at most 3600 seconds is inside. | One rule for both edges. |
 | What does a tie do? | The considered set takes every worker equal to the third. | The verdict never depends on opaque instance identifiers, and a tie that hides a registered worker opens the gate. |
 | How is freshness judged? | By the file's modification time, at most 600 seconds old. | Version 2 of the record has no generation time. `export` saves the file before the textfile, under the modification time of the record that it read, or the epoch when it read none, and advances that time as its last step, after the event file (when the run has events to add or the file exists) and the textfile, on every successful run, so the time is a heartbeat of the command's own work, and a refused, failed or stopped run lets it age. The heartbeat does not cover the publication of the textfile into the collector's directory, which the unit does afterwards (see "Failure behaviour"). The reader takes the time from the open descriptor, so a replacement by `export` cannot pair one file's time with another file's content. It reads the controller clock after that, before it reads the content, and judges the age, the date of each record and the window against that one reading: a reading taken before the open would see a heartbeat or a `seen` that `export` wrote in between as dated after the clock, and the hold would open. |

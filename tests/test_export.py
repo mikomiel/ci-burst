@@ -15,6 +15,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+import ci_burst.export as export_module
 from ci_burst.aws import MAX_CONSOLE_BYTES, Aws
 from ci_burst.config import load
 from ci_burst.errors import ConfigRefusal, ProviderRefusal
@@ -1939,6 +1940,10 @@ class EndedWorkerConsoleTests(ExportCase):
         relisted = instance(self.WORKER, state="terminated", operation=None, zone="eu-west-1b")
         self.run_export(self.build([relisted], {self.WORKER: ""}), now=NOW + self.MINUTE)
         self.assertEqual(self.record(), dict(before, seen=NOW + self.MINUTE))
+        # A late console's events carry the description of the record too.
+        self.run_export(self.build([relisted], {self.WORKER: "STEP mount-options\n"}), now=NOW + 2 * self.MINUTE)
+        (event,) = self.events_read()
+        self.assertEqual((event["operation"], event["zone"]), ("a" * 32, "eu-west-1a"))
 
     def test_the_end_is_set_once_and_the_record_stays_ended(self):
         # The invariant that keeps the brake's ranking and classification equal to
@@ -2409,6 +2414,28 @@ class LaunchEvidenceContractTests(ExportCase):
         result, seen = self.retry_after(0, hook=refuse_the_setup)
         self.assertEqual(result["decision"], "reported")
         self.assertIn("console_retry_failed", result["notes"])
+
+    def test_a_failed_later_save_keeps_the_record_time_of_the_last_complete_one(self):
+        # The record time is the launch evidence heartbeat: a save whose textfile
+        # write fails must not advance it past the last save that completed.
+        real = export_module._write_atomic
+        seen_times, metrics_writes = [], []
+
+        def fail_the_second_textfile(path, content, **keywords):
+            if Path(path) == self.metrics:
+                metrics_writes.append(path)
+                if len(metrics_writes) == 2:
+                    raise OSError("injected")
+            return real(path, content, **keywords)
+
+        def note_the_record_time(exporter):
+            if exporter.aws.calls[-1][1] == ["i-0123456789abcf001"]:
+                seen_times.append(os.stat(self.state_file).st_mtime_ns)
+
+        with mock.patch.object(export_module, "_write_atomic", fail_the_second_textfile):
+            with self.assertRaises(OSError):
+                self.retry_after(0, hook=note_the_record_time)
+        self.assertEqual(os.stat(self.state_file).st_mtime_ns, seen_times[0])
 
     def test_the_counters_add_up_over_the_saves_of_one_run(self):
         consoles = {"i-0123456789abcf000": "STEP job\n", "i-0123456789abcf001": "STEP mount-options\n"}

@@ -81,11 +81,11 @@ from .ledger import NONTERMINAL, TERMINAL, Ledger, current_window
 MAX_CONSOLE_READS = 16
 
 #: No repeated read starts once this many seconds have passed since the run
-#: began, on a monotonic clock and counted before it waits for its locks. The
-#: first reads are published before the repeated reads, so this bound protects
-#: only the repeated reads and the timer cadence: the export unit stops a run
-#: after 180 seconds, which leaves room for the read in progress and its save.
-REPEATED_READ_SECONDS = 60
+#: began, on a monotonic clock and counted before it waits for its locks. With
+#: the provider's 40-second bound on one read, a run whose first reads finish
+#: within the 180 seconds that the earlier release had ends its repeated reads
+#: within 265: the export unit allows 300 (``deploy/ci-burst-export.service``).
+REPEATED_READ_SECONDS = 45
 
 #: A worker that a read observed in one of these states prints no further console
 #: line. The provider can publish the console several minutes later, so a record
@@ -973,7 +973,7 @@ class Exporter:
         # that made none: a repeated read that is refused or slow, or a run that the
         # unit stops while it makes them, can cost only the repeated reads.
         events = self._merge_reads(state, summary, instances, reading, consoles, current)
-        self._save(summary, state, events, unread, paths, times, current, started, reads_before)
+        times = self._save(summary, state, events, unread, paths, times, current, started, reads_before)
 
         for item in repeated[: MAX_CONSOLE_READS - len(reading)]:
             # One at a time while the run has time left.
@@ -993,8 +993,8 @@ class Exporter:
                 events = self._merge_reads(state, summary, instances, [item], console, current)
                 unread -= 1
             # Each attempt is published at once, so a run that the unit stops loses
-            # at most the read in progress. The first save advanced the record time.
-            self._save(summary, state, events, unread, paths, None, current, started, reads_before)
+            # at most the read in progress.
+            times = self._save(summary, state, events, unread, paths, times, current, started, reads_before)
         result = summary.as_dict()
         result["decision"] = "reported"
         return result
@@ -1023,7 +1023,11 @@ class Exporter:
         return events
 
     def _save(self, summary, state, events, unread, paths, times, now, started, reads_before):
-        """Publish the events, the record and the metrics of the reads merged so far."""
+        """Publish the events, the record and the metrics of the reads merged so far.
+
+        Returns the record's times after the save, which the next save of the run
+        keeps until it has replaced the textfile.
+        """
         events_file, metrics_file, state_file = paths
         # A partial run says so: the deferral is what stops a consumer from reading
         # it as complete observation.
@@ -1043,7 +1047,7 @@ class Exporter:
         summary.duration = self.clock() - started
         # The record is saved before the textfile and its modification time
         # advances after it: ``_publish`` has the order and the reason for it.
-        _publish(state_file, record_text, times, metrics_file, render_metrics(summary, now, state["console_reads"]))
+        return _publish(state_file, record_text, times, metrics_file, render_metrics(summary, now, state["console_reads"]))
 
     def _read_ledger(self, summary, now):
         """Attach budget series when the ledger can be read read-only."""
@@ -1222,12 +1226,12 @@ def _events_for(instance, record, now, deployment):
         "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
         "deployment": deployment,
         "instance": instance.instance_id,
-        "zone": _match(ZONE_PATTERN, instance.availability_zone),
-        "operation": _operation_of(instance),
+        # The record's description: a repeated read keeps what the first final read saw.
+        "zone": record["zone"],
+        "operation": record["operation"],
     }
-    instance_type = _instance_type(instance.instance_type)
-    if instance_type is not None:
-        base["instance_type"] = instance_type
+    if record["instance_type"] is not None:
+        base["instance_type"] = record["instance_type"]
     emitted = record["emitted"]
 
     def publish(marker, payload):
@@ -1507,8 +1511,9 @@ def _publish(state_file, record_text, times, metrics_file, metrics_text):
     that fails must not advance it, and the reader takes a file with the epoch for
     ``stale``. It is advanced last, after the textfile is replaced.
 
-    A later save of the same run passes no ``times``: the run's first save already
-    advanced the record's time, so its repeated reads keep it current.
+    Returns the record's times after it advanced them. A later save of the same
+    run passes those, so a save that fails never advances the time beyond the
+    last complete one.
 
     A run that cannot replace the textfile leaves the record as it saved it, under
     those times. Its events were published before the record was saved, so the
@@ -1517,6 +1522,8 @@ def _publish(state_file, record_text, times, metrics_file, metrics_text):
     _write_atomic(state_file, record_text, times=times)
     _write_atomic(metrics_file, metrics_text)
     os.utime(state_file)
+    status = os.stat(state_file)
+    return (status.st_atime_ns, status.st_mtime_ns)
 
 
 def render_metrics(summary, now, console_reads_total):

@@ -14,10 +14,10 @@
 # read-only and is never created, migrated or replaced by this command.
 #
 # The start timeout covers the whole run, Podman start included. A run publishes
-# its first reads, then makes repeated reads of ended workers that start only
-# within 45 seconds of the command start (REPEATED_READ_SECONDS) and end within
-# the provider's 40-second bound on one read. 300 seconds therefore lets a run
-# whose first reads finish within 180 also finish its repeated reads.
+# its first reads, then makes repeated reads of ended workers for at most 20
+# seconds (REPEATED_READ_SECONDS), abandoning a read still in flight. 240 seconds
+# therefore gives a run whose first reads finish within the earlier 180 room for
+# its repeated reads and their saves.
 [Unit]
 Description=ci-burst export (bounded worker console evidence and metrics)
 Documentation=https://github.com/mikomiel/ci-burst/blob/main/docs/container.md
@@ -26,7 +26,7 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-TimeoutStartSec=300
+TimeoutStartSec=240
 TimeoutStopSec=15
 KillMode=process
 ExecStart=/usr/bin/podman run --rm --replace --init --network ci-burst --name ci-burst-export \

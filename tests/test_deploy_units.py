@@ -156,12 +156,10 @@ class ExportUnitTests(unittest.TestCase):
     def test_the_start_timeout_covers_the_repeated_reads(self):
         # The start timeout covers the whole run. A run whose first reads finish
         # within 180 seconds, the bound of the release without repeated reads, must
-        # also finish the last repeated read it starts, with room for its save.
-        from ci_burst.aws import CONNECT_TIMEOUT_SECONDS, READ_TIMEOUT_SECONDS
+        # also end its repeated reads, which the run bounds itself, and their saves.
         from ci_burst.export import REPEATED_READ_SECONDS
 
-        last_read_ends = 180 + REPEATED_READ_SECONDS + CONNECT_TIMEOUT_SECONDS + READ_TIMEOUT_SECONDS
-        self.assertGreaterEqual(int(self.service["Service"]["timeoutstartsec"]), last_read_ends + 30)
+        self.assertGreaterEqual(int(self.service["Service"]["timeoutstartsec"]), 180 + REPEATED_READ_SECONDS + 30)
 
     def test_runs_the_export_command_read_only(self):
         self.assertIn("--read-only", self.exec_start)

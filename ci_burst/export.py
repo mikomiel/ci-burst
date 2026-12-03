@@ -62,7 +62,9 @@ import math
 import os
 import re
 import stat
+import sys
 import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -80,12 +82,12 @@ from .ledger import NONTERMINAL, TERMINAL, Ledger, current_window
 #: live evidence itself cannot be covered in one run.
 MAX_CONSOLE_READS = 16
 
-#: No repeated read starts once this many seconds have passed since the run
-#: began, on a monotonic clock and counted before it waits for its locks. With
-#: the provider's 40-second bound on one read, a run whose first reads finish
-#: within the 180 seconds that the earlier release had ends its repeated reads
-#: within 265: the export unit allows 300 (``deploy/ci-burst-export.service``).
-REPEATED_READ_SECONDS = 45
+#: The repeated reads of one run end within this many seconds of their start, on
+#: a monotonic clock: a read still in flight then is abandoned. A run therefore
+#: lasts at most this much longer than the release without repeated reads, so
+#: the export unit's start timeout and the export staleness alert keep their
+#: margin (``deploy/ci-burst-export.service``).
+REPEATED_READ_SECONDS = 20
 
 #: A worker that a read observed in one of these states prints no further console
 #: line. The provider can publish the console several minutes later, so a record
@@ -897,11 +899,10 @@ class Exporter:
     def run(self, *, events_file, metrics_file, state_file, now=None):
         # The locks come before the clock, so a run that waited does not date its
         # reads before those of the run that it waited for.
-        begun = self.monotonic()
         with _directory_locks(state_file, events_file, metrics_file):
-            return self._run(events_file, metrics_file, state_file, now, begun)
+            return self._run(events_file, metrics_file, state_file, now)
 
-    def _run(self, events_file, metrics_file, state_file, now, begun):
+    def _run(self, events_file, metrics_file, state_file, now):
         started = self.clock()
         current = self.clock() if now is None else now
         summary = RunSummary(deployment=self.config.deployment)
@@ -940,9 +941,9 @@ class Exporter:
         # buffer grows, and the provider can publish an ended worker's console
         # minutes late. Finished records are never read again.
         candidates = [item for item in instances if not _read_finished(state, item)]
-        # First reads are the candidates that no read has seen ended. They are read
-        # exactly as on the release that finished a record on its first final
-        # read: live workers first, whose consoles still grow, then terminated ones,
+        # First reads are the candidates that no read has seen ended. They are
+        # selected and ordered as on the release that finished a record on its
+        # first final read: live workers first, whose consoles still grow, then terminated ones,
         # each in provider order. A repeated read of an ended worker, whatever its
         # state now, takes only the capacity that the first reads leave, oldest
         # read first, so it never changes which first reads a run makes.
@@ -975,29 +976,57 @@ class Exporter:
         events = self._merge_reads(state, summary, instances, reading, consoles, current)
         times = self._save(summary, state, events, unread, paths, times, current, started, reads_before)
 
-        for item in repeated[: MAX_CONSOLE_READS - len(reading)]:
-            # One at a time while the run has time left.
-            if self.monotonic() - begun >= REPEATED_READ_SECONDS:
-                break
-            try:
-                console = self.aws.console_output([item.instance_id])
-            except Refusal:
-                # A failed attempt never aborts the run, and it moves the worker to the
-                # back of the queue as a read would: a console that the provider keeps
-                # refusing, fast or slow, never starves the workers behind it.
-                state["instances"][item.instance_id]["seen"] = current
-                if "console_retry_failed" not in summary.notes:
-                    summary.notes.append("console_retry_failed")
-                events = []
-            else:
-                events = self._merge_reads(state, summary, instances, [item], console, current)
-                unread -= 1
-            # Each attempt is published at once, so a run that the unit stops loses
-            # at most the read in progress.
-            times = self._save(summary, state, events, unread, paths, times, current, started, reads_before)
+        # Nothing after the first save changes the run's result: the repeated reads
+        # are optional, so a failure among them is reported and the run ends as the
+        # release without them would have ended.
+        try:
+            self._read_again(state, summary, instances, repeated[: MAX_CONSOLE_READS - len(reading)],
+                             unread, paths, times, current, started, reads_before)
+        except Exception as error:  # noqa: BLE001 - optional work after the published run
+            print(f"export: repeated reads stopped: {type(error).__name__}", file=sys.stderr)
+            if "console_retry_failed" not in summary.notes:
+                summary.notes.append("console_retry_failed")
         result = summary.as_dict()
         result["decision"] = "reported"
         return result
+
+    def _read_again(self, state, summary, instances, queue, unread, paths, times, now, started, reads_before):
+        """Read the queue one console at a time within ``REPEATED_READ_SECONDS``.
+
+        Each attempt is published at once. A refused or abandoned attempt dates the
+        record as a read would, so that worker goes to the back of the queue and a
+        console that the provider keeps refusing, fast or slow, never starves the
+        workers behind it.
+        """
+        phase_started = self.monotonic()
+        for item in queue:
+            left = REPEATED_READ_SECONDS - (self.monotonic() - phase_started)
+            if left <= 0:
+                break
+            outcome = {}
+
+            def read(instance_id=item.instance_id, outcome=outcome):
+                try:
+                    outcome["console"] = self.aws.console_output([instance_id])
+                except Refusal:
+                    outcome["refused"] = True
+
+            # A daemon thread bounds the read by the wall clock: the transport
+            # timeouts bound each socket operation, not the whole read.
+            reader = threading.Thread(target=read, name="ci-burst-repeated-read", daemon=True)
+            reader.start()
+            reader.join(left)
+            if "console" in outcome:
+                events = self._merge_reads(state, summary, instances, [item], outcome["console"], now)
+                unread -= 1
+            else:
+                state["instances"][item.instance_id]["seen"] = now
+                if "console_retry_failed" not in summary.notes:
+                    summary.notes.append("console_retry_failed")
+                events = []
+            times = self._save(summary, state, events, unread, paths, times, now, started, reads_before)
+            if reader.is_alive():
+                break
 
     def _merge_reads(self, state, summary, instances, reading, consoles, now):
         """Merge the consoles read into their records and return the new event lines."""

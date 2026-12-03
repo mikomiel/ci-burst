@@ -2320,7 +2320,7 @@ class LaunchEvidenceContractTests(ExportCase):
         self.assertEqual(records[worker]["ended"], NOW + 60)
         self.assertEqual(records[retry]["seen"], NOW + 60)
 
-    def retry_after(self, *elapsed, hook=None, consoles=None):
+    def retry_after(self, *elapsed, hook=None, consoles=None, real_time=False):
         # A first read, then one repeated read for each value: the monotonic seconds
         # since the run began when that read would start. Returns each read time.
         worker, _, _ = self.first_read_case()
@@ -2333,7 +2333,8 @@ class LaunchEvidenceContractTests(ExportCase):
         owned = [self.owned(worker, 1)] + [self.owned(retry, index + 2) for index, retry in enumerate(retries)]
         exporter = self.build(owned, consoles or {})
         ticks = [0.0, *elapsed]
-        exporter.monotonic = lambda: ticks.pop(0) if len(ticks) > 1 else ticks[0]
+        if not real_time:
+            exporter.monotonic = lambda: ticks.pop(0) if len(ticks) > 1 else ticks[0]
         exporter.aws.on_console_output = None if hook is None else (lambda: hook(exporter))
         result = self.run_export(exporter, now=NOW + 60)
         records = self.records()
@@ -2433,9 +2434,28 @@ class LaunchEvidenceContractTests(ExportCase):
                 seen_times.append(os.stat(self.state_file).st_mtime_ns)
 
         with mock.patch.object(export_module, "_write_atomic", fail_the_second_textfile):
-            with self.assertRaises(OSError):
-                self.retry_after(0, hook=note_the_record_time)
+            result, _ = self.retry_after(0, hook=note_the_record_time)
+        # The failure is optional work after the published run: it is noted, and the
+        # run reports as the release without repeated reads would have.
+        self.assertEqual(result["decision"], "reported")
+        self.assertIn("console_retry_failed", result["notes"])
         self.assertEqual(os.stat(self.state_file).st_mtime_ns, seen_times[0])
+
+    def test_a_repeated_read_that_does_not_answer_is_abandoned_at_the_bound(self):
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def block_the_repeated_read(exporter):
+            if exporter.aws.calls[-1][1] == ["i-0123456789abcf001"]:
+                release.wait(30)
+
+        began = time.monotonic()
+        with mock.patch.object(export_module, "REPEATED_READ_SECONDS", 0.5):
+            result, seen = self.retry_after(0, hook=block_the_repeated_read, real_time=True)
+        self.assertLess(time.monotonic() - began, 10)
+        self.assertEqual(result["decision"], "reported")
+        self.assertIn("console_retry_failed", result["notes"])
+        self.assertEqual(seen, [NOW + 60])
 
     def test_the_counters_add_up_over_the_saves_of_one_run(self):
         consoles = {"i-0123456789abcf000": "STEP job\n", "i-0123456789abcf001": "STEP mount-options\n"}

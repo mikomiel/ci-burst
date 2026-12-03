@@ -404,17 +404,17 @@ a repeated read, whatever its state now. First reads go first, as on the release
 that finished a record on its first final read: live workers, whose consoles
 still grow, then terminated ones, each in provider order. A `stopped` worker
 counts as live for its first read in that state. Repeated reads take only the
-capacity that first reads leave, oldest read first, one at a time, and none
-starts once 45 seconds have passed since the run began (on a monotonic clock):
-the rest waits for a later run. The run publishes its first reads before it
+capacity that first reads leave, oldest read first, one at a time, and all
+within 20 seconds of their start (on a monotonic clock): a read still in flight
+then is abandoned, and the rest waits for a later run. The run publishes its first reads before it
 makes any repeated read, so a refused or slow repeated read, or a run that the
 unit stops meanwhile, costs nothing that the first reads found; each repeated
-read is published as it is made. If the provider refuses one, the run dates the
-record as read (`seen`), so that worker goes to the back of the queue, notes
-`console_retry_failed` and goes on with the next. The export unit allows 300
-seconds: a run whose first reads finish within 180 seconds, the bound of the
-release without repeated reads, ends its repeated reads before the unit stops
-it, so the unit publishes the metrics of its first reads. Without a new ended worker, no ended worker is deferred
+read is published as it is made. If the provider refuses or does not answer one in time, the run dates the record as read
+(`seen`), so that worker goes to the back of the queue, and notes
+`console_retry_failed`. Nothing in the repeated reads changes the run's result:
+a failure there is logged and noted, and the run still exits as it would have
+without them, so the unit publishes the metrics. A run lasts at most 20 seconds
+longer than without repeated reads; the export unit allows 240. Without a new ended worker, no ended worker is deferred
 on every run. A steady inflow of newly ended workers can still defer an
 already-read one until the provider drops it, and it is then counted under the
 one-hour rule.

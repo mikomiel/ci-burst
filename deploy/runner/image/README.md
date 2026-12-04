@@ -86,6 +86,7 @@ that sets the version.
 | `promtool` (this binary only, not the Prometheus server) | pinned download | 3.16.0 | 140 (pin), 177-183 |
 | `forgejo-runner` | pinned download | 13.2.1 | 138 (pin), 185-190 |
 | `git`, `curl`, `rsync`, `unzip`, `xz` (`xz-utils`), `file`, `jq`, `zsh`, `bats`, `shellcheck` | package (Debian apt) | not pinned | 66 |
+| `/usr/bin/shfmt` with `--to-json -ln bash` | package (Debian apt); the build checks the AST of `:` as `runner` | not pinned | 66; see the inventory probe |
 | `make`, `gcc`, `libc6-dev` (so that `gcc` can link) | package (Debian apt) | not pinned | 67; link check 230-237 |
 | `podman` and the Quadlet generator `/usr/libexec/podman/quadlet` | package (Debian apt) | not pinned | 67; Quadlet check 223-229 |
 | `python3` and its `yaml` module (`python3-yaml`); no `pip` ([warm-image.md](../../../docs/warm-image.md#pip)) | package (Debian apt) | not pinned | 68 |
@@ -202,13 +203,17 @@ and this file records what was installed, not that the check passed.
    ```
 
 4. Create a new launch-template version from the current one with the new
-   `ImageId`, then move the deployment TOML's `launch_template_version` to it.
-   If you keep the recorded bootstrap, the user data is unchanged:
-   [`../bootstrap.sh`](../bootstrap.sh) is the published bytes. A different
-   bootstrap is your own fork; see § Deployment-specific provenance.
-5. Run the toolchain check from the pilot checklist on a launched worker as the
-   `runner` account, and record the result with the deployment. This
-   repository's CI does not qualify an image.
+   `ImageId`. Keep the production pin on the current version. If you keep the
+   recorded bootstrap, the user data is unchanged: [`../bootstrap.sh`](../bootstrap.sh)
+   is the published bytes. A different bootstrap is your own fork; see
+   § Deployment-specific provenance.
+5. In an [isolated canary](../../../docs/warm-image.md#canary-and-cutover) of
+   the new image, run the toolchain checks in the
+   [pilot checklist](../../../docs/pilot-checklist.md#1-image-and-template) as
+   `runner`. After the canary passes, record the current launch-template
+   version for rollback. Set the deployment TOML's `launch_template_version` to
+   the new version. Run the same checks on a worker launched after cutover and
+   record both results. Repository CI does not qualify an image.
 
 The image build is operator-owned. `provision.sh` does not register a runner,
 read a secret, create an image or publish anything; IAM and network changes
@@ -237,11 +242,9 @@ examples, and this section only places it in the build flow above.
   fresh Debian instance, and the script needs no `RUFF_VERSION` or other pin.
   It runs consumer commands, so it never prints their output unframed; only the
   script prints `IMAGE_READY`.
-- **Same rollout.** The warm image is published and rolled out as in [Build](#build)
-  steps 3 to 5: a new launch-template version, then the deployment TOML's
-  `launch_template_version`, then the toolchain check on a launched worker. A
-  canary before the move is an operator obligation that the controller does not
-  enforce.
+- **Same rollout.** Follow [Build](#build) steps 3 to 5. Canary the new image
+  from a separate test launch template before changing the deployment pin.
+  Do not launch the production template version for the canary.
 
 ## Job account permissions
 
@@ -249,8 +252,9 @@ examples, and this section only places it in the build flow above.
 this recipe). The launcher is then present for root but not traversable by the
 `runner` account, and a job's `shutil.which("ruff")` returns `None` while a
 root inventory check reports the tool present. The recipe makes the installed
-trees world-readable and executes the `ruff`/`uv`/`node` checks as `runner`; a
-future edit must keep both.
+trees world-readable and executes the `ruff`/`uv`/`node` checks as `runner`.
+It also requires `/usr/bin/shfmt` to emit a Bash AST for inert input when
+started by that account. A missing or incompatible parser prevents `IMAGE_READY`.
 
 ## Attribution
 

@@ -210,10 +210,10 @@ and this file records what was installed, not that the check passed.
 5. In an [isolated canary](../../../docs/warm-image.md#canary-and-cutover) of
    the new image, run the toolchain checks in the
    [pilot checklist](../../../docs/pilot-checklist.md#1-image-and-template) as
-   `runner`. After the canary passes, set the deployment TOML's
-   `launch_template_version` to the new version. Run the same checks on a worker
-   launched after cutover and record both results. Keep the previous pin for
-   rollback. Repository CI does not qualify an image.
+   `runner`. After the canary passes, record the current launch-template
+   version for rollback. Set the deployment TOML's `launch_template_version` to
+   the new version. Run the same checks on a worker launched after cutover and
+   record both results. Repository CI does not qualify an image.
 
 The image build is operator-owned. `provision.sh` does not register a runner,
 read a secret, create an image or publish anything; IAM and network changes
@@ -242,9 +242,9 @@ examples, and this section only places it in the build flow above.
   fresh Debian instance, and the script needs no `RUFF_VERSION` or other pin.
   It runs consumer commands, so it never prints their output unframed; only the
   script prints `IMAGE_READY`.
-- **Same rollout.** Follow [Build](#build) steps 3 to 5: create the new version,
-  canary a worker from it, then change the deployment pin. The controller does
-  not enforce the canary.
+- **Same rollout.** Follow [Build](#build) steps 3 to 5. Canary the new image
+  from a separate test launch template before changing the deployment pin.
+  Do not launch the production template version for the canary.
 
 ## Job account permissions
 

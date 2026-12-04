@@ -16,8 +16,8 @@ cleanup bounds.
       and check the pinned versions the persistent fleet declares. A missing
       tool is an image defect to fix in the image, never a reason to route the
       job elsewhere.
-- [ ] The worker emits a Bash AST using the exact parser path as the job account.
-      In Bash, use `set -o pipefail`, then run:
+- [ ] The worker emits a Bash AST using the exact parser path.
+      As the `runner` job account, run `set -o pipefail` in Bash, then run:
       `printf '%s\n' ':' | /usr/bin/shfmt --to-json -ln bash | jq -e '.Type == "File" and .Stmts[0].Cmd.Type == "CallExpr"'`.
       `:` is parser input, not a command for the shell to execute.
 - [ ] Template version is numeric and points at a literal, immutable image id.

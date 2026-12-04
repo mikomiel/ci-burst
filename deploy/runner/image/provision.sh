@@ -63,7 +63,7 @@ apt-get update -y
 # "cannot find Scrt1.o". jq, podman, make and gcc are the 2026-11-11 additions
 # to the 2026-11-10 set.
 apt-get install -y --no-install-recommends \
-  ca-certificates curl git rsync unzip xz-utils file bats shellcheck zsh jq \
+  ca-certificates curl git rsync unzip xz-utils file bats shellcheck shfmt zsh jq \
   make gcc libc6-dev podman \
   python3 python3-yaml iptables awscli \
   postgresql-17 zlib1g xvfb fonts-noto-color-emoji fonts-unifont libfontconfig1 \
@@ -248,6 +248,16 @@ for tool in ruff uv node; do
     miss=$((miss + 1))
   fi
 done
+
+# Shell guards need the Bash AST at this exact path, not just shfmt on PATH.
+if printf '%s\n' ':' | runuser -u runner -- /usr/bin/shfmt --to-json -ln bash \
+   | jq -e '.Type == "File" and .Stmts[0].Cmd.Type == "CallExpr"' >/dev/null; then
+  echo "HAVE shfmt-json-as-runner"
+  have=$((have + 1))
+else
+  echo "MISS shfmt-json-as-runner"
+  miss=$((miss + 1))
+fi
 
 # The runtime bootstrap starts the runner with HOME and the cache variables
 # set and the job's umask at 0022. Reproduce that shape with the installed

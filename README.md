@@ -94,7 +94,7 @@ and publication. Deployment has its own approval and evidence.
 
 ## Checks
 
-Use Node.js 22.12+, Python 3.12+ and npm:
+Use Node.js 22.20+, Python 3.12+ and npm:
 
 ```sh
 npm ci --ignore-scripts

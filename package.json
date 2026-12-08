@@ -5,7 +5,7 @@
   "description": "Pinned planning validation for ci-burst; no controller implementation",
   "license": "GPL-3.0-only",
   "engines": {
-    "node": ">=22.12.0"
+    "node": ">=22.20.0"
   },
   "scripts": {
     "check:spec": "openspec validate --all --strict --no-interactive",

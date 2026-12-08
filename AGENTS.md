@@ -14,7 +14,7 @@ npm run check:policy
 npm run check:spec
 ```
 
-- Prerequisites: Node.js 22.12 or newer and Python 3.12 or newer.
+- Prerequisites: Node.js 22.20 or newer and Python 3.12 or newer.
   `package-lock.json` pins the planning tools.
 - Run these commands without asking. The policy tests use synthetic API
   snapshots and transport substitutes. They need no credential and no cloud

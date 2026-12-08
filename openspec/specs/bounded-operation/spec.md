@@ -368,7 +368,7 @@ The controller MUST classify a worker only from a record that shows the instance
 
 #### Scenario: A rename does not carry the hold over
 - **WHEN** a drained ledger and the record of its workers are kept through a change of the deployment name, and the three newest workers of the old name ended without registering
-- **THEN** `plan` does not hold admission under the new name, and `apply` launches as it does for any new deployment
+- **THEN** `plan` and `apply` do not hold admission under the new name for those workers, and the remaining gates decide as they do for any new deployment
 - **AND** the old rows stay in the ledger
 
 #### Scenario: The same ledger and record hold under the old name
@@ -377,7 +377,7 @@ The controller MUST classify a worker only from a record that shows the instance
 
 #### Scenario: A move to another Region or account does not carry the hold over
 - **WHEN** a drained ledger and the record of its workers are kept through a move to another Region or account under the same deployment name, and the three newest workers of the old scope ended without registering
-- **THEN** `apply` launches in the new scope, and the same ledger and record still hold in the old one
+- **THEN** `apply` does not hold admission in the new scope for those workers, the remaining gates decide as they do for any new deployment, and the same ledger and record still hold in the old one
 - **AND** `plan` compares the Region only, so it can still report the hold after a move to another account
 
 #### Scenario: A worker that the ledger does not hold takes no place among the newest three

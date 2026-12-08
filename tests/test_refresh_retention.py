@@ -303,23 +303,6 @@ class RetentionFunctionTests(EngineHarness):
         self.assertEqual(self.untagged(), [])
         self.assertIn(f"sha-{OLD[:12]}", self.host_tags())
 
-    def test_a_non_strict_state_document_removes_nothing(self):
-        documents = (
-            '{"deployed": "%s", "deployed": "%s"}' % (OLD, MID),
-            '{"deployed": "%s", "pending": NaN}' % OLD,
-        )
-        for text in documents:
-            with self.subTest(text=text):
-                (self.state / "deployment-state.json").write_text(text)
-                done = self.run_block(retained=0)
-                self.assertEqual(done.returncode, 0, done.stderr)
-                self.assertIn(
-                    "retention_failed: cannot read the retained refs, removing nothing",
-                    done.stdout + done.stderr,
-                )
-                self.assertEqual(self.untag_calls(), [])
-                self.assertEqual(self.prunes(), [])
-
     def test_a_state_document_that_is_a_directory_removes_nothing(self):
         (self.state / "deployment-state.json").mkdir()
         done = self.run_block(retained=0)

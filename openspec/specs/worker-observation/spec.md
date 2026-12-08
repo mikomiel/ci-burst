@@ -191,8 +191,8 @@ The command MUST persist what it has already emitted, MUST prune those per-insta
 
 #### Scenario: A repeated instance key does not turn a registered worker into a hold
 - **WHEN** the record names one instance key twice, a registered record first and a futile record last, beside two other futile records, and the command runs over those three finished workers, which fit within its per-run read budget (`MAX_CONSOLE_READS`)
-- **THEN** the command drops the file whole and reads the consoles of the three workers, so the worker that registered is recorded as registered
-- **AND** the controller's reader finds no hold in the record that the run writes
+- **THEN** the command drops the file whole and reads the consoles of the three workers again
+- **AND** when the console that it reads still shows the registration evidence, the worker is recorded as registered and the controller's reader finds no hold in the record that the run writes
 
 #### Scenario: A record whose registration evidence is damaged is kept
 - **WHEN** the record of an instance lacks `registered`, `steps`, `emitted`, `job_process` or `spot_interruption`, as a record that an older version wrote does, or holds a `job_process` or `spot_interruption` of a shape that the command does not write, a `steps` or `emitted` list with an element that is not text, or a `registered` flag that is not true or false

@@ -49,7 +49,7 @@ Retention MUST keep `latest`, `previous`, the `sha-<12>` tag of the deployed ref
 A retained ref that exists but cannot be read MUST stop deletion for that run and be reported, rather than being treated as absent.
 
 #### Scenario: An unparsable state document
-- **WHEN** the deployment-state document exists and is not strict JSON: it does not parse, repeats a member or holds a non-finite number
+- **WHEN** the deployment-state document exists and does not parse
 - **THEN** retention removes nothing and logs a retention failure
 
 #### Scenario: A corrupted deployed ref

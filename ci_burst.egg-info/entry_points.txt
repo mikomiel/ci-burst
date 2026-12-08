@@ -1,0 +1,2 @@
+[console_scripts]
+ci-burst = ci_burst.cli:main

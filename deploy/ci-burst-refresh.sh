@@ -176,14 +176,29 @@ retained_tag_suffixes() {
     # Only a full 40-hex string is read as a ref. A document that exists but
     # cannot be read fails here rather than returning an empty set: an unreadable
     # protection list must not authorise deletions.
+    # Strict JSON only: a repeated member or a non-finite number is unreadable,
+    # because the default decoder would keep one value and hide another ref.
     python3 - "$state_document" <<'PY'
 import json
 import re
 import sys
 
+def unique(pairs):
+    keys = [key for key, _ in pairs]
+    if len(keys) != len(set(keys)):
+        raise ValueError("repeated member")
+    return dict(pairs)
+
+
+def finite(constant):
+    raise ValueError(constant)
+
+
 try:
     with open(sys.argv[1], encoding="utf-8") as handle:
-        document = json.load(handle)
+        document = json.load(
+            handle, object_pairs_hook=unique, parse_constant=finite
+        )
 except (OSError, ValueError):
     raise SystemExit(1)
 

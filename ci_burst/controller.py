@@ -151,7 +151,7 @@ def _read_queue_seen(path):
         record = json.loads(path.read_bytes())
     except (OSError, ValueError, RecursionError):
         return None
-    if not isinstance(record, dict) or record.get("version") != QUEUE_SEEN_VERSION:
+    if not isinstance(record, dict) or type(record.get("version")) is not int or record["version"] != QUEUE_SEEN_VERSION:
         return None
     seen = record.get("seen")
     if not isinstance(seen, dict) or any(type(value) is not int or value < 0 for value in seen.values()):

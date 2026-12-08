@@ -3011,6 +3011,8 @@ class QueueWaitTests(ControllerCase):
             "nested past the decoder": b"[" * 100_000,
             "not an object": b"[]",
             "another version": json.dumps({**valid, "version": 2}).encode(),
+            "a boolean version": json.dumps({**valid, "version": True}).encode(),
+            "a float version": json.dumps({**valid, "version": 1.0}).encode(),
             "no times": json.dumps({"version": 1}).encode(),
             "times in a list": json.dumps({"version": 1, "seen": [old]}).encode(),
             "a time that is a float": json.dumps({"version": 1, "seen": {"0:1": float(old)}}).encode(),

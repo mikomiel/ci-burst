@@ -71,11 +71,11 @@ WORKER_LIFETIME_SECONDS = 3600
 
 #: The queue-wait record, beside the scaling ledger (``Controller._queue_wait`` owns its format). The ledger may
 #: not have this name while ``controller.min_queue_wait_seconds`` is above zero: ``apply`` would replace it.
-#: Case is ignored: a case-insensitive file system maps another spelling to the same file.
+#: The exact name is refused here; the run refuses any path that is the same file as the ledger.
 QUEUE_SEEN_FILE = "queue-seen.json"
 
 #: The prune's state file, beside the scaling ledger (``registration_prune.py`` owns its format). The ledger may
-#: not have this name: the prune would replace the database with JSON. Case is ignored, as above.
+#: not have this name: the prune would replace the database with JSON.
 REGISTRATION_STATE_FILE = "registrations.json"
 
 #: How many basis paths one image build may hash. Each path is one raw read
@@ -750,7 +750,7 @@ def _registration_cleanup(raw, forgejo_token_env, ledger):
     cap = _integer(table, "cap", where, minimum=1, maximum=100, required=False)
     # The worker lifetime only schedules the start of the shutdown, so the margin must cover the shutdown.
     margin_seconds = _integer(table, "margin_seconds", where, minimum=300, maximum=3600, required=False)
-    if ledger.name.casefold() == REGISTRATION_STATE_FILE.casefold():
+    if ledger.name == REGISTRATION_STATE_FILE:
         _fail(
             "state.database",
             f"must not be named {REGISTRATION_STATE_FILE} while [{where}] is set: the prune writes its state there",
@@ -916,7 +916,7 @@ def loads(text, path):
     database = Path(_string(state_table, "database", "state"))
     if not database.is_absolute():
         database = (config_path.parent / database).resolve()
-    if controller.min_queue_wait_seconds and database.name.casefold() == QUEUE_SEEN_FILE.casefold():
+    if controller.min_queue_wait_seconds and database.name == QUEUE_SEEN_FILE:
         _fail(
             "state.database",
             f"must not be named {QUEUE_SEEN_FILE} while controller.min_queue_wait_seconds is above 0: "

@@ -30,8 +30,8 @@ Two effects follow (GitHub issue #149, item 3):
   and a delete needs both.
 - The controller re-reads the registration immediately before the delete. A
   `404` counts as already removed.
-- A per-pass cap limits the deletes. The apply result and a metric report the
-  deleted, skipped and failed counts. A refused or failed delete never blocks
+- A per-pass cap limits the deletes. The apply result reports the deleted,
+  skipped and failed counts. A refused or failed delete never blocks
   admission and never fails the pass.
 - The cleanup is opt-in. It needs a second Forgejo credential, read from its own
   environment variable. Without that variable the behaviour is today's.

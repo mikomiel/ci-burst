@@ -8,6 +8,10 @@ mutation, sets no job fields, and never treats an unreadable or unexpected
 response as an empty queue. Live provisioning additionally requires the operator
 to declare ``live-verified`` in configuration; the bundled contracts are
 validated against synthetic fixtures.
+
+``ForgejoRegistrations`` is the one exception to read-only, and it is a separate
+client with a token of its own: it re-reads and deletes one runner registration
+by identifier, for the optional registration cleanup of ``apply``.
 """
 
 import functools
@@ -108,16 +112,33 @@ class Observation:
 
 
 @dataclass(frozen=True)
+class Registration:
+    """One runner registration, as the list or a single read shows it.
+
+    ``id`` is a positive integer or ``None``. A row without a usable identifier
+    still counts in the snapshot, but no delete can address it, so it is never a
+    delete target.
+    """
+
+    id: int | None
+    name: str
+    status: str
+    ephemeral: bool
+
+
+@dataclass(frozen=True)
 class Runners:
     """One bounded snapshot of a repository's runner registrations.
 
-    Counts only: a registration is evidence that *some* worker registered, not
-    that this deployment launched it, and no field here links a registration to
-    a job attempt. The ephemeral counts are the fleet's own workers because the
-    shipped bootstrap registers an ephemeral runner. ``active`` and
-    ``ephemeral_active`` count every connected registration, whether Forgejo
-    reports it ``active`` or ``idle``; ``offline`` and ``ephemeral_offline``
-    count the rest.
+    The counts are the evidence: a registration shows that *some* worker
+    registered, not that this deployment launched it, and no field here links a
+    registration to a job attempt. The ephemeral counts are the fleet's own
+    workers because the shipped bootstrap registers an ephemeral runner.
+    ``active`` and ``ephemeral_active`` count every connected registration,
+    whether Forgejo reports it ``active`` or ``idle``; ``offline`` and
+    ``ephemeral_offline`` count the rest. ``registrations`` keeps each row's
+    identity for the registration cleanup alone; no count derives from it
+    differently.
     """
 
     contract: str
@@ -127,6 +148,7 @@ class Runners:
     ephemeral_total: int
     ephemeral_active: int
     ephemeral_offline: int
+    registrations: tuple = ()
 
 
 class UrllibTransport:
@@ -167,7 +189,19 @@ class UrllibTransport:
           ``FORGEJO_RESPONSE_TRUNCATED`` for fewer bytes than ``Content-Length``
           promised, ``FORGEJO_UNAVAILABLE`` for an incomplete chunked body.
         """
-        request = _request(urllib.request.Request, url, headers=headers, method="GET")
+        return self._exchange("GET", url, headers, 200)
+
+    def delete(self, url, headers):
+        """Send one DELETE; only a 204 answer succeeds.
+
+        The refusals are those of ``get`` with 204 as the accepted status: a
+        redirect, any error status, a transport failure and a body that is over
+        the bound or ends early all refuse. Nothing is retried here.
+        """
+        self._exchange("DELETE", url, headers, 204)
+
+    def _exchange(self, method, url, headers, accepted):
+        request = _request(urllib.request.Request, url, headers=headers, method=method)
         try:
             with self._open(request) as response:
                 status = response.status
@@ -177,7 +211,7 @@ class UrllibTransport:
             raise _transport_refusal(error) from None
         if len(body) > self._limit:
             raise ObservationRefusal("FORGEJO_RESPONSE_TOO_LARGE", f"limit {self._limit} bytes")
-        if status != 200:
+        if status != accepted:
             raise ObservationRefusal("FORGEJO_UNEXPECTED_STATUS", f"HTTP {status}")
         framing.require_complete(len(body), "FORGEJO_RESPONSE_TRUNCATED")
         return body
@@ -666,6 +700,69 @@ def _source_refusal(refusal):
     return refusal
 
 
+class ForgejoRegistrations:
+    """Re-read and delete one runner registration; the only writer to Forgejo.
+
+    Separate from ``ForgejoObserver`` on purpose, as ``ForgejoSource`` is: it
+    takes the name of its own token variable and nothing else, so the token that
+    reads the queue never reaches a delete and this token never reaches the queue
+    read. It builds its own headers and shares only the transport machinery with
+    the observer. Every call addresses one registration by its identifier, and
+    the token value appears in no refusal.
+    """
+
+    def __init__(
+        self,
+        base_url,
+        repository,
+        token_env,
+        transport=None,
+        environ=None,
+        timeout_seconds=10,
+        max_response_bytes=1_048_576,
+    ):
+        self._base_url = base_url
+        self._owner, self._repository = repository.split("/", 1)
+        self._token_env = token_env
+        self._transport = transport or UrllibTransport(timeout_seconds, max_response_bytes)
+        self._environ = environ if environ is not None else os.environ
+
+    def read(self, runner_id):
+        """Return the registration with this identifier, or ``None`` when it is gone (404)."""
+        try:
+            body = self._transport.get(self._api(runner_id), self._headers())
+        except ObservationRefusal as refusal:
+            if _not_found(refusal):
+                return None
+            raise
+        return _runner_record(_decode_json(body, "FORGEJO_RUNNERS_INVALID_JSON"), runner_id)
+
+    def delete(self, runner_id):
+        """Delete the registration; a 404 means it is already gone and is not an error."""
+        try:
+            self._transport.delete(self._api(runner_id), self._headers())
+        except ObservationRefusal as refusal:
+            if not _not_found(refusal):
+                raise
+
+    def _api(self, runner_id):
+        if type(runner_id) is not int or runner_id < 1:
+            raise ObservationRefusal("FORGEJO_RUNNERS_UNEXPECTED_SHAPE", "runner id must be a positive integer")
+        return f"{self._base_url}/api/v1/repos/{self._owner}/{self._repository}/actions/runners/{runner_id}"
+
+    def _headers(self):
+        token = self._environ.get(self._token_env)
+        if not token:
+            raise ObservationRefusal("FORGEJO_TOKEN_MISSING", self._token_env)
+        if not _TOKEN_SHAPE.fullmatch(token):
+            raise ObservationRefusal("FORGEJO_TOKEN_INVALID", self._token_env)
+        return {"Authorization": f"token {token}", "Accept": "application/json", "User-Agent": "ci-burst/0.1"}
+
+
+def _not_found(refusal):
+    return refusal.reason == "FORGEJO_UNEXPECTED_STATUS" and refusal.detail == "HTTP 404"
+
+
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 
 
@@ -767,7 +864,11 @@ def _runner_record(record, index):
     ephemeral = record.get("ephemeral")
     if type(ephemeral) is not bool:
         raise ObservationRefusal("FORGEJO_RUNNERS_UNEXPECTED_SHAPE", f"{where}.ephemeral must be a boolean")
-    return status, ephemeral
+    # A row without a positive integer identifier is counted but unusable for a delete, so it does not refuse.
+    identifier = record.get("id")
+    if type(identifier) is not int or identifier < 1:
+        identifier = None
+    return Registration(id=identifier, name=name, status=status, ephemeral=ephemeral)
 
 
 def _reduce_runners(records):
@@ -783,9 +884,12 @@ def _reduce_runners(records):
     repository is counted in the totals and left out of the fleet estimate.
     """
     total = active = offline = ephemeral_total = ephemeral_active = ephemeral_offline = 0
+    registrations = []
     for index, record in enumerate(records):
-        status, ephemeral = _runner_record(record, index)
-        connected = status in RUNNER_CONNECTED_STATUSES
+        registration = _runner_record(record, index)
+        registrations.append(registration)
+        ephemeral = registration.ephemeral
+        connected = registration.status in RUNNER_CONNECTED_STATUSES
         total += 1
         if connected:
             active += 1
@@ -805,6 +909,7 @@ def _reduce_runners(records):
         ephemeral_total=ephemeral_total,
         ephemeral_active=ephemeral_active,
         ephemeral_offline=ephemeral_offline,
+        registrations=tuple(registrations),
     )
 
 

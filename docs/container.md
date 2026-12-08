@@ -24,8 +24,8 @@ needs a credential.
   [Run the image commands](#run-the-image-commands).
 - Non-root: the process runs as UID/GID 10001.
 - No daemon, no published ports, no healthcheck. A run finishes with the
-  controller's exit code: `0` completed decision, `2` refusal with nothing
-  mutated, `1` provider or cleanup failure. A cleanup pass that refused an owned
+  controller's exit code: `0` completed decision, `2` refusal with no cloud
+  resource mutated, `1` provider or cleanup failure. A cleanup pass that refused an owned
   resource (`cleanup_degraded`) is a cleanup failure and exits `1`. The exit
   code is the only completion signal. The `image` group differs: its exit `2`
   names what the run declined, and the run may have changed state before it
@@ -117,7 +117,7 @@ cleanup credentials.
 | `/var/lib/ci-burst` | scaler | writable directory | SQLite ledger, `.lock`, rollback journal |
 | `/etc/ci-burst/aws-scaling` | scaler | read-only directory | scaling credentials, launch-capable profile |
 | `/etc/ci-burst/aws-cleanup` | cleanup | read-only directory | cleanup credentials, describe/terminate only |
-| `/etc/ci-burst/forgejo.env` | scaler | podman env-file, not mounted | Forgejo token |
+| `/etc/ci-burst/forgejo.env` | scaler | podman env-file, not mounted | Forgejo token, and the cleanup token when the registration cleanup is on |
 | `/var/lib/ci-burst-warm-image` | scaler, image commands only | writable directory | image state file, its lock, the event file, the metrics textfile |
 | `/etc/ci-burst/aws-image` | scaler, image commands only | read-only directory | image role profile: the source identity and the assume-role profile, no scaling or cleanup keys |
 | `/etc/ci-burst/forgejo-image.env` | scaler, image commands only | podman env-file, not mounted | image token, a different variable from the Forgejo token |
@@ -215,6 +215,17 @@ change. Do not put AWS keys in this file; cloud credentials are mounted files.
 
 The image commands use a separate read-only token in `forgejo-image.env`, never
 this one; [deployment.md](deployment.md#the-image-token) owns it.
+
+When the optional registration cleanup is on, the same file carries a second
+variable: the cleanup token of a dedicated Forgejo user that administers the one
+CI repository. The name is the value of `registration_cleanup.token_env`, and it
+differs from the variable above. That token can delete a runner and change the
+repository's settings, so with the cleanup on, container-inspect access on the
+scaler is write access to the repository's runner list, and the file mode `0600`
+matters more. Only `apply` uses it, for one re-read and one delete of a
+registration; the image commands never load this file.
+[deployment.md](deployment.md#the-registration-cleanup-token-optional) owns its
+scope, rotation and removal.
 
 ## Run one command manually
 
@@ -878,15 +889,17 @@ topology.
 - Do not mount the directory into two containers that may run `apply`. The
   writer lock is a file lock on one host, not a distributed lock, and the
   commitment budget is local.
-- A writable run upgrades a version-1, version-2, version-3 or version-4
-  ledger to schema 5 once, while holding the writer lock. Each upgrade takes
-  one copy of the file, checks the copy's size, then migrates in one
+- A writable run upgrades a version-1, version-2, version-3, version-4 or
+  version-5 ledger to schema 6 once, while holding the writer lock. Each upgrade
+  takes one copy of the file, checks the copy's size, then migrates in one
   transaction, so no file takes two copies or two commits: a version-1, -2 or
-  -3 file is copied to `state.sqlite3.pre-v4.<epoch>` and lands on schema 5
-  directly, and a version-4 file is copied to `state.sqlite3.pre-v5.<epoch>`
-  and gains one column. If the copy fails the upgrade refuses before its first
-  schema write, and a failed transaction rolls back whole, so a failed upgrade
-  leaves the file, byte for byte, readable by the release that wrote it. A
+  -3 file is copied to `state.sqlite3.pre-v4.<epoch>` and lands on schema 6
+  directly, a version-4 file is copied to `state.sqlite3.pre-v5.<epoch>` and
+  gains two columns, and a version-5 file is copied to
+  `state.sqlite3.pre-v6.<epoch>` and gains one column. If the copy fails the
+  upgrade refuses before its first schema write, and a failed transaction rolls
+  back whole, so a failed upgrade leaves the file, byte for byte, readable by
+  the release that wrote it. A
   version-1 or version-2 file first gets the schema-3 columns
   `admitted_incidental_per_hour_micros`, `admitted_buffer_micros` and
   `admitted_inputs_backfilled`, an integer that defaults to `0`. Terminal
@@ -898,17 +911,26 @@ topology.
   reservation as its commitment floor and is never inferred from the current
   configuration. An upgrade from version 1, 2 or 3 also creates the
   `fleet_observations` table; a version-3 file has no rows to backfill. Every
-  upgrade adds the nullable `operations.admitted_lifetime_seconds` column, which records the
+  upgrade from a file older than schema 5 adds the nullable
+  `operations.admitted_lifetime_seconds` column, which records the
   `aws.max_lifetime_seconds` an intent was admitted under, and backfills
   nothing: every existing row keeps `NULL`, so an unresolved intent from an
   earlier schema is refused with `unresolved_intent_lifetime_mismatch` until an
-  operator resolves it. Drain before the upgrade: stop admission as in rollback
-  step 1, run `status`, and replace the image only when `state.operations` lists
+  operator resolves it. Every upgrade adds the nullable `operations.runner_name`
+  column, which records the runner name of a worker (`burst-` plus the first
+  label of the instance's private DNS name) the first time the provider lists
+  its instance with a usable name. It backfills nothing: a row that holds `NULL`
+  never matches a registration, so the registration cleanup leaves the
+  registration of a worker that ended before the upgrade for an operator to
+  remove by hand. A version-5 file needs no drain: the new column changes no
+  admission input, and a worker that is still live gets its name at the next
+  listing. Drain before the upgrade from an older file: stop admission as in
+  rollback step 1, run `status`, and replace the image only when `state.operations` lists
   no operation in state `intent` or `uncertain`; a refused legacy intent has no
   supported recovery in the product. A host whose `ci-burst-refresh.timer`
   follows `origin/main` replaces the image by itself within minutes of a merge,
-  so on such a host either drain before the change that brings schema 5 is
-  merged, with admission stopped from the final check until the new image is
+  so on such a host that still holds a file older than schema 5, either drain
+  before the change that brings schema 6 is merged, with admission stopped from the final check until the new image is
   promoted, or hold refresh before the merge as the rollback does:
   `systemctl disable --now ci-burst-refresh.timer`, so a reboot does not arm
   it again, then `systemctl stop ci-burst-refresh.service`, which also cancels
@@ -919,11 +941,12 @@ topology.
   admission stopped, keep cleanup running, do not delete or edit the row, and
   escalate: an empty owned inventory does not prove that its request was never
   sent. `plan`, `status` and `export` accept versions 1
-  through 5 and never create or migrate the file, so they keep reading an
+  through 6 and never create or migrate the file, so they keep reading an
   earlier schema until the first writable run. The previous release refuses a
   schema it does not know, so rolling the image back after an upgrade needs
-  the matching copy: `.pre-v5.` returns the schema-4 file, and `.pre-v4.`
-  returns the schema-1, -2 or -3 file as it was found. A
+  the matching copy: `.pre-v6.` returns the schema-5 file, `.pre-v5.`
+  returns the schema-4 file, and `.pre-v4.` returns the schema-1, -2 or -3 file
+  as it was found. A
   copy holds nothing written after it. The `apply` pass that performs the
   upgrade counts: it goes on to reconcile and can commit and send a launch in
   the same pass. Restore a copy only while admission is stopped and the

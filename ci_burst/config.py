@@ -234,6 +234,28 @@ class ImageConfig:
     state_directory: Path | None = None
 
 
+#: The deletes of one pass when ``registration_cleanup.cap`` is absent. The key refuses a value above 100.
+DEFAULT_CLEANUP_CAP = 20
+
+
+@dataclass(frozen=True)
+class RegistrationCleanupConfig:
+    """The optional cleanup of the runner registrations that ended workers leave.
+
+    The cleanup is off unless ``token_env`` names the variable of a Forgejo token
+    of its own. That variable is never the one of the queue read nor the one of
+    the image path, so the write credential is separate. ``cap`` bounds the
+    deletes of one pass.
+    """
+
+    token_env: str | None = None
+    cap: int = DEFAULT_CLEANUP_CAP
+
+    @property
+    def enabled(self):
+        return self.token_env is not None
+
+
 @dataclass(frozen=True)
 class Config:
     deployment: str
@@ -245,6 +267,7 @@ class Config:
     budget: BudgetConfig
     state: StateConfig
     image: ImageConfig = field(default_factory=ImageConfig)
+    registration_cleanup: RegistrationCleanupConfig = field(default_factory=RegistrationCleanupConfig)
 
     def require_worker_lifetime(self):
         """Refuse admission unless ``aws.max_lifetime_seconds`` is the lifetime the worker bootstrap arms.
@@ -712,6 +735,33 @@ def _image(raw, aws_profile, forgejo_token_env, worker_template, ledger_director
     )
 
 
+def _registration_cleanup(raw, forgejo_token_env):
+    """Return the validated cleanup configuration, or the disabled value.
+
+    The table is checked whenever it is present, so a typo or an out-of-range
+    cap is refused before the operator enables the cleanup. The cleanup token
+    variable must differ from the variable of the queue read and from the
+    variable of ``[image.source]``, whether or not the image path is enabled.
+    ``_image`` has already validated the image tables when this runs.
+    """
+    where = "registration_cleanup"
+    table = _table(raw.get(where, {}), where, ("token_env", "cap"))
+    token_env = _string(table, "token_env", where, required=False, pattern=_ENV_NAME, pattern_name="ENV_NAME")
+    cap = _integer(table, "cap", where, minimum=1, maximum=100, required=False)
+    if token_env is not None and token_env == forgejo_token_env:
+        _fail(
+            f"{where}.token_env",
+            "must differ from forgejo.token_env: the cleanup never uses the token of the queue read",
+        )
+    image_token_env = raw.get("image", {}).get("source", {}).get("token_env")
+    if token_env is not None and token_env == image_token_env:
+        _fail(
+            f"{where}.token_env",
+            "must differ from image.source.token_env: the cleanup never uses the token of the image path",
+        )
+    return RegistrationCleanupConfig(token_env=token_env, cap=_default(cap, DEFAULT_CLEANUP_CAP))
+
+
 def load(path):
     """Load and validate a configuration file, or raise ``ConfigRefusal``."""
     config_path = Path(path)
@@ -737,7 +787,11 @@ def loads(text, path):
     except tomllib.TOMLDecodeError as error:
         raise ConfigRefusal("CONFIG_INVALID", f"TOML: {error}") from None
 
-    _table(raw, "config", ("deployment", "controller", "forgejo", "worker", "aws", "budget", "state", "image"))
+    _table(
+        raw,
+        "config",
+        ("deployment", "controller", "forgejo", "worker", "aws", "budget", "state", "image", "registration_cleanup"),
+    )
 
     deployment = _string(raw, "deployment", "config", pattern=_DEPLOYMENT, pattern_name="a tag-safe name")
 
@@ -857,6 +911,7 @@ def loads(text, path):
         database = (config_path.parent / database).resolve()
     state = StateConfig(database=database)
 
+    image = _image(raw, profile, forgejo.token_env, aws.launch_template_name, database.parent)
     return Config(
         deployment=deployment,
         path=config_path,
@@ -866,5 +921,6 @@ def loads(text, path):
         aws=aws,
         budget=budget,
         state=state,
-        image=_image(raw, profile, forgejo.token_env, aws.launch_template_name, database.parent),
+        image=image,
+        registration_cleanup=_registration_cleanup(raw, forgejo.token_env),
     )

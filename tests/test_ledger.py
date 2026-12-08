@@ -732,8 +732,8 @@ class MigrationTests(unittest.TestCase):
         self._write(4)
         original = self.path.read_bytes()
         ledger = self.writable()
-        self.assertEqual(ledger.version, 5)
-        self.assertEqual(self.user_version(), 5)
+        self.assertEqual(ledger.version, 6)
+        self.assertEqual(self.user_version(), 6)
         self.assertIn("admitted_lifetime_seconds", self.columns())
         # One copy, named for the schema it holds, with the version-4 bytes.
         self.assertEqual(self.backups(), [])
@@ -747,7 +747,7 @@ class MigrationTests(unittest.TestCase):
         ledger.close()
         reopened = Ledger(self.path, clock=lambda: self.now).connect(create=True)
         self.addCleanup(reopened.close)
-        self.assertEqual(reopened.version, 5)
+        self.assertEqual(reopened.version, 6)
         self.assertEqual(len(self.v5_backups()), 1)
 
     def test_every_earlier_schema_reaches_the_shape_of_a_fresh_one(self):
@@ -755,7 +755,7 @@ class MigrationTests(unittest.TestCase):
         fresh = Ledger(fresh_path, clock=lambda: self.now).connect()
         self.addCleanup(fresh.close)
         expected = self.shape(fresh_path)
-        self.assertEqual(expected[2], 5)
+        self.assertEqual(expected[2], 6)
         self.assertIn("admitted_lifetime_seconds", [column[1] for column in expected[1]["operations"]])
         for version in (1, 2, 3, 4):
             with self.subTest(version=version):
@@ -764,7 +764,7 @@ class MigrationTests(unittest.TestCase):
                 ledger = Ledger(self.path, clock=lambda: self.now)
                 ledger.acquire_writer()
                 ledger.connect(create=True, backfill=(40_000, 5_000, 7_000))
-                self.assertEqual(ledger.version, 5)
+                self.assertEqual(ledger.version, 6)
                 self.assertEqual(self.shape(self.path), expected)
                 self.assertIsNone(ledger.operation("live-op").admitted_lifetime_seconds)
                 self.assertIsNone(ledger.operation("old-op").admitted_lifetime_seconds)
@@ -810,7 +810,7 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(self.v5_backups(), [])
         # The refusal is retryable and the retry adds the column once.
         ledger.connect(create=True)
-        self.assertEqual(ledger.version, 5)
+        self.assertEqual(ledger.version, 6)
         self.assertIn("admitted_lifetime_seconds", self.columns())
 
     def test_a_v4_size_mismatch_refuses_before_any_schema_write(self):
@@ -838,7 +838,7 @@ class MigrationTests(unittest.TestCase):
 
         class FailingAlter(sqlite3.Connection):
             def execute(self, sql, *args):
-                if sql.startswith("PRAGMA user_version = 5"):
+                if sql.startswith("PRAGMA user_version = 6"):
                     raise sqlite3.OperationalError("injected")
                 return super().execute(sql, *args)
 
@@ -853,7 +853,7 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(self.user_version(), 4)
         self.assertNotIn("admitted_lifetime_seconds", self.columns())
         ledger.connect(create=True)
-        self.assertEqual(ledger.version, 5)
+        self.assertEqual(ledger.version, 6)
         self.assertIn("admitted_lifetime_seconds", self.columns())
 
 
@@ -899,9 +899,9 @@ class MigrationTests(unittest.TestCase):
                 ledger.acquire_writer()
                 with mock.patch("ci_burst.ledger.shutil.copy2", side_effect=first_only):
                     ledger.connect(create=True, backfill=(40_000, 5_000, 7_000))
-                self.assertEqual(ledger.version, 5)
+                self.assertEqual(ledger.version, 6)
                 self.assertEqual(len(calls), 1)
-                self.assertEqual(self.user_version(), 5)
+                self.assertEqual(self.user_version(), 6)
                 ledger.close()
                 for leftover in self.path.parent.glob("state.sqlite3.pre-v*"):
                     leftover.unlink()
@@ -1001,6 +1001,308 @@ class FleetObservationTests(unittest.TestCase):
             offline_registrations=0,
         )
         self.assertEqual(self._count(), 1)
+
+
+#: A schema-5 file: the schema-4 file plus the lifetime column, before the runner-name column.
+V5_SCHEMA = V4_SCHEMA.replace("PRAGMA user_version = 4;", "") + """
+    ALTER TABLE operations ADD COLUMN admitted_lifetime_seconds INTEGER;
+    PRAGMA user_version = 5;
+"""
+
+_EARLIER_SCHEMAS = {1: V1_SCHEMA, 2: V2_SCHEMA, 3: V3_SCHEMA, 4: V4_SCHEMA, 5: V5_SCHEMA}
+
+
+class RunnerNameColumnTests(LedgerTestCase):
+    """The recorded runner name is written once from the provider read and is never rewritten."""
+
+    def test_a_new_operation_has_no_runner_name(self):
+        operation = self.add()
+        self.assertIsNone(operation.runner_name)
+        self.assertIsNone(self.ledger.operation(operation.id).runner_name)
+
+    def test_the_first_recorded_name_stays(self):
+        operation = self.add()
+        self.ledger.set_runner_name(operation.id, "burst-ip-10-0-0-1")
+        self.assertEqual(self.ledger.operation(operation.id).runner_name, "burst-ip-10-0-0-1")
+        # A later read cannot move the name to another worker's registration, not even to the same value.
+        self.ledger.set_runner_name(operation.id, "burst-ip-10-0-0-9")
+        self.ledger.set_runner_name(operation.id, "burst-ip-10-0-0-1")
+        self.assertEqual(self.ledger.operation(operation.id).runner_name, "burst-ip-10-0-0-1")
+
+    def test_a_name_belongs_to_one_operation_only(self):
+        first, second = self.add(), self.add()
+        self.ledger.set_runner_name(first.id, "burst-ip-10-0-0-1")
+        self.assertIsNone(self.ledger.operation(second.id).runner_name)
+        self.assertEqual(
+            {operation.id: operation.runner_name for operation in self.ledger.operations()},
+            {first.id: "burst-ip-10-0-0-1", second.id: None},
+        )
+
+    def test_a_recorded_name_survives_a_restart(self):
+        operation = self.add()
+        self.ledger.set_runner_name(operation.id, "burst-ip-10-0-0-1")
+        self.ledger.close()
+        reopened = Ledger(self.path, clock=lambda: self.clock_now).connect()
+        self.addCleanup(reopened.close)
+        self.assertEqual(reopened.operation(operation.id).runner_name, "burst-ip-10-0-0-1")
+        self.assertEqual(reopened.operation_by_token(operation.client_token).runner_name, "burst-ip-10-0-0-1")
+
+    def test_a_state_change_leaves_the_recorded_name(self):
+        operation = self.add()
+        self.ledger.set_runner_name(operation.id, "burst-ip-10-0-0-1")
+        self.ledger.set_state(operation.id, "running", instance_id="i-0123456789abcdef0")
+        self.ledger.set_state(operation.id, "terminal", instance_id="i-0123456789abcdef0", detail="instance_terminated")
+        ended = self.ledger.operation(operation.id)
+        self.assertEqual((ended.state, ended.runner_name), ("terminal", "burst-ip-10-0-0-1"))
+
+    def test_the_operation_report_carries_no_runner_name(self):
+        # The status and the export show an operation through ``as_dict``: the name is for the cleanup alone.
+        operation = self.add()
+        self.ledger.set_runner_name(operation.id, "burst-ip-10-0-0-1")
+        self.assertNotIn("runner_name", self.ledger.operation(operation.id).as_dict())
+
+
+class RunnerNameMigrationTests(unittest.TestCase):
+    """A schema-5 file gains the runner-name column once, after a verified copy, without losing a row."""
+
+    def setUp(self):
+        self._directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self._directory.cleanup)
+        self.path = Path(self._directory.name) / "state.sqlite3"
+        self.now = 1_800_000_000.0
+
+    def _write(self, version):
+        try:
+            self.path.unlink()
+        except FileNotFoundError:
+            pass
+        connection = sqlite3.connect(self.path)
+        connection.executescript(_EARLIER_SCHEMAS[version])
+        window = current_window(self.now, 86400)
+        rows = (
+            (
+                "old-op", "ci-burst-old", "terminal", self.now - 600, self.now - 300, self.now - 60,
+                170000, window, "eu-central-1", "111122223333", "{}", "0" * 64, "i-old", "instance_terminated",
+            ),
+            (
+                "live-op", "ci-burst-live", "running", self.now - 300, self.now - 100, self.now + 3300,
+                170000, window, "eu-central-1", "111122223333", "{}", "0" * 64, "i-live", "",
+            ),
+        )
+        for row in rows:
+            connection.execute(
+                "INSERT INTO operations (%s) VALUES (%s)" % (V1_COLUMNS, ",".join("?" * len(row))), row
+            )
+        connection.commit()
+        connection.close()
+
+    def writable(self):
+        ledger = Ledger(self.path, clock=lambda: self.now)
+        ledger.acquire_writer()
+        ledger.connect(create=True, backfill=(40_000, 5_000, 7_000))
+        self.addCleanup(ledger.close)
+        return ledger
+
+    def copies(self, label):
+        return sorted(self.path.parent.glob("state.sqlite3.%s.*" % label))
+
+    def every_copy(self):
+        return sorted(self.path.parent.glob("state.sqlite3.pre-v*"))
+
+    def user_version(self):
+        connection = sqlite3.connect(self.path)
+        try:
+            return connection.execute("PRAGMA user_version").fetchone()[0]
+        finally:
+            connection.close()
+
+    def columns(self):
+        connection = sqlite3.connect(self.path)
+        try:
+            return [row[1] for row in connection.execute("PRAGMA table_info(operations)")]
+        finally:
+            connection.close()
+
+    def shape(self, path):
+        connection = sqlite3.connect(path)
+        try:
+            names = connection.execute(
+                "SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name"
+            ).fetchall()
+            columns = {
+                table: connection.execute("PRAGMA table_info(%s)" % table).fetchall()
+                for table in ("operations", "fleet_observations")
+            }
+            return names, columns, connection.execute("PRAGMA user_version").fetchone()[0]
+        finally:
+            connection.close()
+
+    def test_a_fresh_ledger_has_the_runner_name_column_last(self):
+        fresh = Ledger(self.path, clock=lambda: self.now).connect()
+        self.addCleanup(fresh.close)
+        self.assertEqual(fresh.version, SCHEMA_VERSION)
+        self.assertEqual(self.columns()[-1], "runner_name")
+        self.assertEqual(self.columns().count("runner_name"), 1)
+
+    def test_v5_upgrade_adds_the_runner_name_column_once_and_leaves_rows_null(self):
+        self._write(5)
+        original = self.path.read_bytes()
+        self.assertNotIn("runner_name", self.columns())
+        ledger = self.writable()
+        self.assertEqual(ledger.version, SCHEMA_VERSION)
+        self.assertEqual(self.user_version(), SCHEMA_VERSION)
+        self.assertEqual(self.columns().count("runner_name"), 1)
+        # One copy, named for the schema it holds, with the version-5 bytes.
+        (backup,) = self.every_copy()
+        self.assertEqual(self.copies("pre-v6"), [backup])
+        self.assertEqual(backup.read_bytes(), original)
+        # No backfill: a name that was never recorded is not invented, so no old worker is ever a cleanup match.
+        self.assertIsNone(ledger.operation("old-op").runner_name)
+        self.assertIsNone(ledger.operation("live-op").runner_name)
+        # Every row, and everything a row carries, is kept.
+        self.assertEqual([operation.id for operation in ledger.operations()], ["old-op", "live-op"])
+        old = ledger.operation("old-op")
+        self.assertEqual((old.state, old.detail, old.instance_id), ("terminal", "instance_terminated", "i-old"))
+        self.assertEqual(ledger.operation("live-op").instance_id, "i-live")
+        # The column takes a value after the upgrade.
+        ledger.set_runner_name("live-op", "burst-ip-10-0-0-1")
+        self.assertEqual(ledger.operation("live-op").runner_name, "burst-ip-10-0-0-1")
+        ledger.close()
+        reopened = Ledger(self.path, clock=lambda: self.now).connect(create=True)
+        self.addCleanup(reopened.close)
+        self.assertEqual(reopened.version, SCHEMA_VERSION)
+        self.assertEqual(reopened.operation("live-op").runner_name, "burst-ip-10-0-0-1")
+        self.assertEqual(self.every_copy(), [backup])
+
+    def test_a_v5_copy_failure_leaves_the_database_unchanged_and_the_retry_adds_the_column(self):
+        self._write(5)
+        original = self.path.read_bytes()
+        ledger = Ledger(self.path, clock=lambda: self.now)
+        ledger.acquire_writer()
+        self.addCleanup(ledger.close)
+        with mock.patch("ci_burst.ledger.shutil.copy2", side_effect=OSError("denied")):
+            with self.assertRaises(StateRefusal) as raised:
+                ledger.connect(create=True)
+        self.assertEqual(raised.exception.reason, "STATE_BACKUP_FAILED")
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertEqual(self.user_version(), 5)
+        self.assertNotIn("runner_name", self.columns())
+        self.assertEqual(self.every_copy(), [])
+        ledger.connect(create=True)
+        self.assertEqual(ledger.version, SCHEMA_VERSION)
+        self.assertEqual(self.columns().count("runner_name"), 1)
+
+    def test_a_v5_size_mismatch_refuses_before_any_schema_write(self):
+        self._write(5)
+        original = self.path.read_bytes()
+
+        def truncated(source, target):
+            Path(target).write_bytes(b"")
+
+        ledger = Ledger(self.path, clock=lambda: self.now)
+        ledger.acquire_writer()
+        self.addCleanup(ledger.close)
+        with mock.patch("ci_burst.ledger.shutil.copy2", side_effect=truncated):
+            with self.assertRaises(StateRefusal) as raised:
+                ledger.connect(create=True)
+        self.assertEqual(raised.exception.reason, "STATE_BACKUP_FAILED")
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertEqual(self.user_version(), 5)
+        self.assertNotIn("runner_name", self.columns())
+
+    def test_a_failed_v6_upgrade_rolls_back_and_can_be_retried(self):
+        self._write(5)
+        before = self.shape(self.path)
+        ledger = Ledger(self.path, clock=lambda: self.now)
+        ledger.acquire_writer()
+        self.addCleanup(ledger.close)
+        real_connect = sqlite3.connect
+
+        class FailingVersionWrite(sqlite3.Connection):
+            def execute(self, sql, *args):
+                # The last statement of the upgrade, after the column was added.
+                if sql == "PRAGMA user_version = %d" % SCHEMA_VERSION:
+                    raise sqlite3.OperationalError("injected")
+                return super().execute(sql, *args)
+
+        with mock.patch(
+            "ci_burst.ledger.sqlite3.connect",
+            side_effect=lambda *a, **k: real_connect(*a, factory=FailingVersionWrite, **k),
+        ):
+            with self.assertRaises(StateRefusal) as raised:
+                ledger.connect(create=True)
+        self.assertEqual(raised.exception.reason, "STATE_MIGRATION_FAILED")
+        # The added column rolled back with the failed version write.
+        self.assertEqual(self.user_version(), 5)
+        self.assertEqual(self.shape(self.path), before)
+        self.assertNotIn("runner_name", self.columns())
+        connection = sqlite3.connect(self.path)
+        self.addCleanup(connection.close)
+        self.assertEqual(connection.execute("SELECT COUNT(*) FROM operations").fetchone()[0], 2)
+        ledger.connect(create=True)
+        self.assertEqual(ledger.version, SCHEMA_VERSION)
+        self.assertEqual(self.columns().count("runner_name"), 1)
+
+    def test_read_only_accepts_a_v5_file_without_the_runner_name_column(self):
+        self._write(5)
+        original = self.path.read_bytes()
+        before = sorted(item.name for item in self.path.parent.iterdir())
+        ledger = Ledger(self.path, clock=lambda: self.now).connect(create=False, read_only=True)
+        self.addCleanup(ledger.close)
+        self.assertEqual(ledger.version, 5)
+        self.assertNotIn("runner_name", self.columns())
+        operation = ledger.operation("live-op")
+        self.assertIsNone(operation.runner_name)
+        self.assertEqual(operation.instance_id, "i-live")
+        self.assertEqual([item.id for item in ledger.operations()], ["old-op", "live-op"])
+        # Observation changes nothing: no column, no copy, no version.
+        self.assertEqual(self.user_version(), 5)
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertEqual(before, sorted(item.name for item in self.path.parent.iterdir()))
+
+    def test_every_earlier_schema_gains_the_column_and_reaches_the_shape_of_a_fresh_one(self):
+        fresh_path = self.path.parent / "fresh.sqlite3"
+        fresh = Ledger(fresh_path, clock=lambda: self.now).connect()
+        self.addCleanup(fresh.close)
+        expected = self.shape(fresh_path)
+        self.assertEqual(expected[2], SCHEMA_VERSION)
+        self.assertIn("runner_name", [column[1] for column in expected[1]["operations"]])
+        for version in (1, 2, 3, 4, 5):
+            with self.subTest(version=version):
+                self._write(version)
+                original = self.path.read_bytes()
+                ledger = self.writable()
+                self.assertEqual(ledger.version, SCHEMA_VERSION)
+                self.assertEqual(self.shape(self.path), expected)
+                self.assertIsNone(ledger.operation("live-op").runner_name)
+                self.assertIsNone(ledger.operation("old-op").runner_name)
+                # One copy per upgrade, holding the bytes of the file as it was.
+                (copy,) = self.every_copy()
+                self.assertEqual(copy.read_bytes(), original)
+                ledger.close()
+                for leftover in self.every_copy():
+                    leftover.unlink()
+
+    def test_an_upgrade_takes_one_copy_whatever_the_earlier_schema(self):
+        real_copy = shutil.copy2
+        for version in (1, 2, 3, 4, 5):
+            with self.subTest(version=version):
+                self._write(version)
+                calls = []
+
+                def first_only(source, target, **kwargs):
+                    calls.append(target)
+                    if len(calls) > 1:
+                        raise OSError("a second copy was attempted")
+                    return real_copy(source, target, **kwargs)
+
+                with mock.patch("ci_burst.ledger.shutil.copy2", side_effect=first_only):
+                    ledger = self.writable()
+                self.assertEqual(ledger.version, SCHEMA_VERSION)
+                self.assertEqual(len(calls), 1)
+                ledger.close()
+                for leftover in self.every_copy():
+                    leftover.unlink()
 
 
 if __name__ == "__main__":

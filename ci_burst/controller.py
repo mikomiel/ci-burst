@@ -45,10 +45,11 @@ from .config import ZoneCandidate
 from .cost import CostModel
 from .credit import evidence as credit_evidence
 from .errors import DeadlineRefusal, PASS_DEADLINE_EXCEEDED, ProviderRefusal, Refusal, StateRefusal
+from . import registration_cleanup
 from .export import default_record_path
-from .forgejo import ForgejoObserver
+from .forgejo import ForgejoObserver, ForgejoRegistrations
 from .launch_evidence import read_launch_evidence
-from .ledger import Ledger, current_window
+from .ledger import INSTANCE_TERMINATED, Ledger, current_window
 from .money import format_money
 
 WRITER_TOPOLOGY = "one deployment, one controller host, one durable ledger, one writer"
@@ -178,13 +179,15 @@ class CandidatePlan:
 
 
 class Controller:
-    def __init__(self, config, *, observer=None, aws=None, ledger=None, clock=time.time):
+    def __init__(self, config, *, observer=None, aws=None, ledger=None, registrations=None, clock=time.time):
         self.config = config
         self.clock = clock
         self.observer = observer or ForgejoObserver(config)
         self.aws = aws or Aws(config, clock=clock)
         self.ledger = ledger or Ledger(config.state.database, clock=clock)
         self.cost = CostModel.from_config(config)
+        # The write client of the registration cleanup: built on first use inside ``apply``, and never by ``plan``.
+        self._registrations = registrations
 
     # -- operation ------------------------------------------------------
     def plan(self):
@@ -225,6 +228,7 @@ class Controller:
         result.update(decision)
         if result["decision"] == "launch_ready":
             result["decision"] = "would_launch"
+        self._plan_registration_cleanup(result, recorded)
         return result
 
     def apply(self):
@@ -311,7 +315,8 @@ class Controller:
                     return self._deferred(result, PHASE_ADMISSION)
                 result.update(decision)
                 result["decision"] = decision["decision"]
-                self._fleet_evidence(observation, result, deadline=deadline)
+                runners = self._fleet_evidence(observation, result, deadline=deadline)
+                self._cleanup_registrations(runners, result, recorded, instances, deadline)
                 return result
             result.update(decision)
             # Mutations never take the deadline. Once the intent is committed
@@ -320,7 +325,8 @@ class Controller:
             if self._deadline_reached(deadline):
                 return self._deferred(result, PHASE_LAUNCH)
             launched = self._launch(result, decision, plans, account)
-            self._fleet_evidence(observation, launched, deadline=deadline)
+            runners = self._fleet_evidence(observation, launched, deadline=deadline)
+            self._cleanup_registrations(runners, launched, recorded, instances, deadline)
             return launched
         finally:
             self.ledger.close()
@@ -584,15 +590,16 @@ class Controller:
         runs after the decision and, when the pass launches, after the launch,
         so a slow or refused read cannot consume the admission budget. A read or
         a write failure is reported in the result and does not refuse the pass.
+        Return the registration read, or ``None`` when there is none.
         """
-        if deadline is not None and deadline - self.clock() < self.config.forgejo.timeout_seconds:
+        if not self._request_time_left(deadline):
             result["fleet"] = {"available": False, "refusal": {"reason": PASS_DEADLINE_EXCEEDED}}
-            return
+            return None
         try:
             runners = self.observer.runners()
         except Refusal as refusal:
             result["fleet"] = {"available": False, "refusal": refusal.as_dict()}
-            return
+            return None
         running = observation.running
         data = {
             "available": True,
@@ -618,6 +625,77 @@ class Controller:
             data["persist_refusal"] = refusal.as_dict()
         else:
             data["persisted"] = True
+        return runners
+
+    def _request_time_left(self, deadline):
+        """Whether the pass budget still covers one more Forgejo request."""
+        return deadline is None or deadline - self.clock() >= self.config.forgejo.timeout_seconds
+
+    def _cleanup_registrations(self, runners, result, recorded, instances, deadline):
+        """Delete the registrations of ended workers, after the snapshot has read them.
+
+        Opt-in and bounded by ``[registration_cleanup]``. It runs after the decision and the fleet snapshot, takes
+        the registration list that the snapshot read, and judges it against the ledger and the provider inventory
+        that this pass already holds. Nothing in it can change the decision, the exit code or admission: a refusal
+        or an exception is a count in ``result["registration_cleanup"]``.
+        """
+        cleanup = self.config.registration_cleanup
+        if not cleanup.enabled:
+            return
+        report = result["registration_cleanup"] = registration_cleanup.new_report(cleanup.cap)
+        try:
+            if not self._request_time_left(deadline):
+                registration_cleanup.defer(report)
+            elif runners is not None:
+                wanted = registration_cleanup.decide(
+                    report, runners.registrations, self._scoped_operations(recorded), instances
+                )
+                if wanted:
+                    registration_cleanup.run(
+                        self._registration_client(),
+                        wanted,
+                        report,
+                        lambda: self._request_time_left(deadline),
+                    )
+        except Exception as error:  # noqa: BLE001 - no failure of this step may change the pass
+            registration_cleanup.fail(report, error)
+
+    def _plan_registration_cleanup(self, result, recorded):
+        """Report the registrations that ``apply`` would try to delete, and send nothing that changes Forgejo.
+
+        One read with the read token of the queue lists the registrations. The write client is never built, so no
+        re-read and no delete is possible here. The plan has no provider inventory, so it judges a name in use from
+        the ledger alone.
+        """
+        cleanup = self.config.registration_cleanup
+        if not cleanup.enabled:
+            return
+        report = registration_cleanup.new_report(cleanup.cap)
+        try:
+            runners = self.observer.runners()
+            wanted = registration_cleanup.decide(report, runners.registrations, self._scoped_operations(recorded))
+            result["registration_cleanup"] = registration_cleanup.plan_report(report, wanted)
+        except Refusal as refusal:
+            result["registration_cleanup"] = {"enabled": True, "cap": cleanup.cap, "refusal": refusal.as_dict()}
+        except Exception as error:  # noqa: BLE001 - the plan decision never depends on the cleanup
+            result["registration_cleanup"] = {"enabled": True, "cap": cleanup.cap, "error": type(error).__name__}
+
+    def _scoped_operations(self, recorded):
+        """The ledger rows of this scope, which ``recorded`` names."""
+        if not self.ledger.available:
+            return []
+        return [operation for operation in self.ledger.operations() if operation.id in recorded]
+
+    def _registration_client(self):
+        if self._registrations is None:
+            self._registrations = ForgejoRegistrations(
+                self.config.forgejo.base_url,
+                self.config.forgejo.repository,
+                self.config.registration_cleanup.token_env,
+                timeout_seconds=self.config.forgejo.timeout_seconds,
+                max_response_bytes=self.config.forgejo.max_response_bytes,
+            )
+        return self._registrations
 
     def _latest_fleet(self):
         if not self.ledger.available:
@@ -1423,10 +1501,15 @@ class Controller:
         if instance.launch_time and operation.launch_time is None:
             self.ledger.set_launch_time(operation.id, instance.launch_time)
             operation = self.ledger.operation(operation.id)
+        # The runner name comes from the provider read alone. The first usable one stays: the registration list and
+        # the console never supply it, and a later read cannot move it to another worker.
+        runner_name = instance.runner_name
+        if runner_name is not None and operation.runner_name is None:
+            self.ledger.set_runner_name(operation.id, runner_name)
         state = instance.state
         if state == "terminated":
             self._settle(operation)
-            self.ledger.set_state(operation.id, "terminal", instance_id=instance.instance_id, detail="instance_terminated")
+            self.ledger.set_state(operation.id, "terminal", instance_id=instance.instance_id, detail=INSTANCE_TERMINATED)
         elif state in ("shutting-down", "stopping", "stopped"):
             self.ledger.set_state(operation.id, "terminating", instance_id=instance.instance_id)
         elif operation.state == "terminating":

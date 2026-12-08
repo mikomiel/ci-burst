@@ -1,4 +1,5 @@
 import copy
+import dataclasses
 import json
 import os
 import re
@@ -6,7 +7,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ci_burst.config import WORKER_LIFETIME_SECONDS, ImageConfig, load, loads
+from ci_burst.config import (
+    DEFAULT_CLEANUP_CAP,
+    WORKER_LIFETIME_SECONDS,
+    ImageConfig,
+    RegistrationCleanupConfig,
+    load,
+    loads,
+)
 from ci_burst.errors import ConfigRefusal
 
 from support import write_config
@@ -779,3 +787,167 @@ class ImageConfigTests(unittest.TestCase):
                 with self.assertRaises(ConfigRefusal) as raised:
                     loads(broken, path)
                 self.assertEqual(raised.exception.reason, "CONFIG_INVALID")
+
+
+class RegistrationCleanupConfigTests(unittest.TestCase):
+    """The cleanup is off unless its own token variable is named, and its cap stays between 1 and 100."""
+
+    def setUp(self):
+        self._directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self._directory.cleanup)
+        self.root = Path(self._directory.name)
+
+    def _path(self, cleanup=None, *, forgejo=None, image=None):
+        config = {}
+        if cleanup is not None:
+            config["registration_cleanup"] = cleanup
+        if forgejo is not None:
+            config["forgejo"] = forgejo
+        path = write_config(self.root, config=config or None)
+        if image is not None:
+            path.write_text(path.read_text() + _image_text(image))
+        return path
+
+    def _load(self, cleanup=None, **kwargs):
+        return load(self._path(cleanup, **kwargs))
+
+    def assertRefused(self, fragment, cleanup=None, **kwargs):
+        with self.assertRaises(ConfigRefusal) as raised:
+            self._load(cleanup, **kwargs)
+        self.assertEqual(raised.exception.reason, "CONFIG_INVALID")
+        self.assertIn(fragment, raised.exception.detail)
+        return raised.exception
+
+    def test_an_absent_table_leaves_the_cleanup_off_with_the_default_cap(self):
+        config = self._load()
+        self.assertEqual(config.registration_cleanup, RegistrationCleanupConfig())
+        self.assertFalse(config.registration_cleanup.enabled)
+        self.assertIsNone(config.registration_cleanup.token_env)
+        self.assertEqual(config.registration_cleanup.cap, 20)
+        self.assertEqual(DEFAULT_CLEANUP_CAP, 20)
+
+    def test_naming_the_token_variable_enables_the_cleanup_with_the_default_cap(self):
+        config = self._load({"token_env": "CI_BURST_TEST_CLEANUP_TOKEN"})
+        self.assertTrue(config.registration_cleanup.enabled)
+        self.assertEqual(config.registration_cleanup.token_env, "CI_BURST_TEST_CLEANUP_TOKEN")
+        self.assertEqual(config.registration_cleanup.cap, 20)
+
+    def test_the_cleanup_changes_no_other_part_of_the_configuration(self):
+        plain = self._load()
+        enabled = self._load({"token_env": "CI_BURST_TEST_CLEANUP_TOKEN", "cap": 5})
+        self.assertNotEqual(enabled, plain)
+        self.assertEqual(dataclasses.replace(enabled, registration_cleanup=plain.registration_cleanup), plain)
+
+    def test_the_cap_accepts_one_to_one_hundred(self):
+        for cap in (1, 2, 20, 99, 100):
+            with self.subTest(cap=cap):
+                config = self._load({"token_env": "CI_BURST_TEST_CLEANUP_TOKEN", "cap": cap})
+                self.assertEqual(config.registration_cleanup.cap, cap)
+
+    def test_a_cap_above_one_hundred_is_refused_at_load(self):
+        for cap in (101, 1000, 2**31):
+            with self.subTest(cap=cap):
+                self.assertRefused(
+                    "registration_cleanup.cap: must be between 1 and 100",
+                    {"token_env": "CI_BURST_TEST_CLEANUP_TOKEN", "cap": cap},
+                )
+
+    def test_a_cap_below_one_is_refused_at_load(self):
+        for cap in (0, -1, -100):
+            with self.subTest(cap=cap):
+                self.assertRefused(
+                    "registration_cleanup.cap: must be between 1 and 100",
+                    {"token_env": "CI_BURST_TEST_CLEANUP_TOKEN", "cap": cap},
+                )
+
+    def test_a_cap_that_is_not_an_integer_is_refused(self):
+        for cap in ("20", 20.0, 20.5, True, False, [20]):
+            with self.subTest(cap=cap):
+                self.assertRefused(
+                    "registration_cleanup.cap: must be an integer",
+                    {"token_env": "CI_BURST_TEST_CLEANUP_TOKEN", "cap": cap},
+                )
+
+    def test_a_cap_without_a_token_variable_keeps_the_cleanup_off_and_is_still_checked(self):
+        config = self._load({"cap": 5})
+        self.assertFalse(config.registration_cleanup.enabled)
+        self.assertEqual(config.registration_cleanup.cap, 5)
+        self.assertRefused("registration_cleanup.cap: must be between 1 and 100", {"cap": 500})
+
+    def test_an_unknown_key_is_refused(self):
+        self.assertRefused(
+            "registration_cleanup: unknown key(s) surprise",
+            {"token_env": "CI_BURST_TEST_CLEANUP_TOKEN", "surprise": 1},
+        )
+        for key in ("token", "enabled", "limit", "max_deletes"):
+            with self.subTest(key=key):
+                self.assertRefused(f"registration_cleanup: unknown key(s) {key}", {key: 1})
+
+    def test_the_table_must_be_a_table(self):
+        path = self._path()
+        path.write_text("registration_cleanup = 1\n" + path.read_text())
+        with self.assertRaises(ConfigRefusal) as raised:
+            load(path)
+        self.assertEqual(raised.exception.reason, "CONFIG_INVALID")
+        self.assertIn("registration_cleanup: must be a table", raised.exception.detail)
+
+    def test_a_token_variable_must_be_an_environment_variable_name(self):
+        for value in ("lower", "1ABC", "A B", "A-B", "A.B", "A\n", "$TOKEN", "TOKEN=1", "é"):
+            with self.subTest(value=value):
+                self.assertRefused("registration_cleanup.token_env", {"token_env": value})
+        for value in ("", 7, True, ["A"]):
+            with self.subTest(value=value):
+                self.assertRefused("registration_cleanup.token_env: must be a non-empty string", {"token_env": value})
+
+    def test_a_token_variable_equal_to_the_queue_token_is_refused_and_says_why(self):
+        # The base configuration names CI_BURST_TEST_TOKEN for forgejo.token_env.
+        refusal = self.assertRefused(
+            "registration_cleanup.token_env: must differ from forgejo.token_env",
+            {"token_env": "CI_BURST_TEST_TOKEN"},
+        )
+        self.assertIn("never uses the token of the queue read", refusal.detail)
+        # The cap makes no difference, and neither does another queue variable.
+        self.assertRefused(
+            "registration_cleanup.token_env: must differ from forgejo.token_env",
+            {"token_env": "CI_BURST_TEST_TOKEN", "cap": 5},
+        )
+        self.assertRefused(
+            "registration_cleanup.token_env: must differ from forgejo.token_env",
+            {"token_env": "EXAMPLE_QUEUE_TOKEN"},
+            forgejo={"token_env": "EXAMPLE_QUEUE_TOKEN"},
+        )
+
+    def test_a_token_variable_equal_to_the_image_token_is_refused_and_says_why(self):
+        refusal = self.assertRefused(
+            "registration_cleanup.token_env: must differ from image.source.token_env",
+            {"token_env": "EXAMPLE_IMAGE_TOKEN"},
+            image=copy.deepcopy(_IMAGE),
+        )
+        self.assertIn("never uses the token of the image path", refusal.detail)
+
+    def test_the_image_token_check_holds_while_the_image_path_is_disabled(self):
+        self.assertRefused(
+            "registration_cleanup.token_env: must differ from image.source.token_env",
+            {"token_env": "EXAMPLE_IMAGE_TOKEN"},
+            image={"enabled": False, "source": {"token_env": "EXAMPLE_IMAGE_TOKEN"}},
+        )
+
+    def test_a_token_variable_of_its_own_loads_beside_the_other_two(self):
+        config = self._load({"token_env": "EXAMPLE_CLEANUP_TOKEN"}, image=copy.deepcopy(_IMAGE))
+        self.assertEqual(config.registration_cleanup.token_env, "EXAMPLE_CLEANUP_TOKEN")
+        self.assertEqual(config.forgejo.token_env, "CI_BURST_TEST_TOKEN")
+        self.assertEqual(config.image.source.token_env, "EXAMPLE_IMAGE_TOKEN")
+        self.assertEqual(
+            len({config.forgejo.token_env, config.image.source.token_env, config.registration_cleanup.token_env}), 3
+        )
+
+    def test_loads_validates_the_cleanup_table_as_load_does(self):
+        path = self._path({"token_env": "CI_BURST_TEST_CLEANUP_TOKEN", "cap": 7})
+        text = path.read_text(encoding="utf-8")
+        self.assertEqual(loads(text, path), load(path))
+        self.assertEqual(loads(text, path).registration_cleanup.cap, 7)
+        broken = text.replace("cap = 7", "cap = 700")
+        with self.assertRaises(ConfigRefusal) as raised:
+            loads(broken, path)
+        self.assertEqual(raised.exception.reason, "CONFIG_INVALID")
+        self.assertIn("registration_cleanup.cap", raised.exception.detail)

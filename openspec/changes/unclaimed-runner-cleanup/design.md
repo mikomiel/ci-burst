@@ -16,7 +16,7 @@ instance that is gone. It cannot launch, extend, or spend.
 |---|---|
 | Recorded name | The runner name `burst-` plus the first label of the instance's private DNS name, stored in the ledger row of the operation while the provider lists the instance. |
 | Ended | The ledger operation is terminal and the provider reported a final state (`terminated`) for its instance. |
-| Candidate | A registration whose name equals the recorded name of exactly one ended operation. |
+| Candidate | A registration whose name equals the recorded name of an ended operation and of no live one. |
 | Cleanup credential | The second Forgejo token, read from its own environment variable. |
 | Cap | The maximum number of delete attempts in one pass. |
 
@@ -58,8 +58,10 @@ One pass, after the decision and the fleet snapshot:
 2. Take the registration list that the snapshot read returned. It now carries
    `id`, `name`, status and the ephemeral flag.
 3. Build candidates: ephemeral, `offline`, and a name equal to the recorded name
-   of exactly one ended operation. A name that appears twice in the list, or that
-   also derives from any instance that is not in a final state, is skipped.
+   of an ended operation. A name that appears twice in the list, that a live
+   operation recorded, or that derives from any instance that is not in a final
+   state, is skipped. Several ended operations may share a name, because private
+   addresses are reused; each of them ended, so that is no doubt.
 4. Order candidates by id and take at most the cap. The default cap is 20. The
    configuration refuses a cap above 100.
 5. For each, re-read the registration with one `GET
@@ -205,10 +207,11 @@ The apply result carries one `registration_cleanup` object: `enabled`, `cap`,
 object never carries a token or a response body. `plan` reports the candidates
 it would delete under the same key with `enabled` and no counts of mutation.
 
-The last pass's `deleted`, `skipped` and `failed` counts are stored in one ledger
-row that each pass replaces. No total accumulates in the ledger. `export` reads
-that row without a forge call and emits three gauges for the last apply pass.
-The skip reasons appear in the apply result only, not in a metric.
+The apply result is the only record of the counts: the apply journal carries it
+to the log store, where a query can count and alert on it, and the fleet snapshot
+already reports `offline_registrations`, which shows the effect. No ledger row,
+no `export` change and no new metric: the counts describe one pass, and a second
+store would add state with no reader that the journal does not serve.
 
 ## Rollback
 

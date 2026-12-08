@@ -54,12 +54,10 @@ Registration cleanup MUST run only when a second Forgejo credential is configure
 #### Scenario: Counts are visible
 - **WHEN** a pass runs the cleanup
 - **THEN** the result carries `deleted`, `skipped` and `failed` and a reason for each skip and failure
-- **AND** the same three counts reach gauges that describe the last apply pass
-- **AND** skip reasons appear in the result only
 - **AND** neither carries a token or a response body
 
 ### Requirement: The cleanup credential is separate
-The cleanup token MUST come from its own environment variable. Configuration MUST refuse a cleanup variable that equals `forgejo.token_env` or the image `token_env`. The delete request MUST use that token alone. No read request MUST use it, and no delete request MUST use another token.
+The cleanup token MUST come from its own environment variable. Configuration MUST refuse a cleanup variable that equals `forgejo.token_env` or the image `token_env`. The delete request MUST use that token alone. It MUST NOT be used for a queue read or the snapshot list read; only the re-read of one registration before its delete MAY use it. No delete request MUST use another token.
 
 #### Scenario: Equal variable names
 - **WHEN** the cleanup token variable equals `forgejo.token_env`

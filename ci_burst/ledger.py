@@ -20,12 +20,16 @@ from pathlib import Path
 from .errors import StateRefusal
 from .money import hourly_cost_micros
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 #: Read-only commands accept every earlier schema so a running deployment keeps
 #: observing while the next writable run migrates the file.
-READABLE_SCHEMA_VERSIONS = (1, 2, 3, 4, 5)
+READABLE_SCHEMA_VERSIONS = (1, 2, 3, 4, 5, 6)
 NONTERMINAL = ("intent", "starting", "running", "terminating", "uncertain")
 TERMINAL = ("terminal", "failed")
+#: The detail of a terminal operation whose instance the provider reported ``terminated``. It is the one end
+#: that the registration cleanup trusts: ``instance_not_retained`` ends an operation too, but no provider
+#: reported a final state for it.
+INSTANCE_TERMINATED = "instance_terminated"
 
 #: Fleet snapshots are evidence, not decision state: keep one week so a trend
 #: survives a weekend without turning the ledger into a log store.
@@ -44,6 +48,9 @@ _FLEET_TABLE_SQL = """
 
 #: One definition used by every upgrade that reaches schema 5.
 _LIFETIME_COLUMN_SQL = "ALTER TABLE operations ADD COLUMN admitted_lifetime_seconds INTEGER"
+
+#: One definition used by every upgrade that reaches schema 6.
+_RUNNER_NAME_COLUMN_SQL = "ALTER TABLE operations ADD COLUMN runner_name TEXT"
 
 
 @dataclass(frozen=True)
@@ -86,6 +93,11 @@ class Operation:
     #: its expiry tag and reservation. ``None`` on a row that predates schema 5,
     #: whose lifetime cannot be established.
     admitted_lifetime_seconds: int | None = None
+    #: The runner name the worker registers with, recorded from the provider read
+    #: the first time the provider lists the instance with a usable private DNS
+    #: name, and never rewritten. ``None`` on a row that predates schema 6 or whose
+    #: instance never had a usable name; such a worker is never a cleanup match.
+    runner_name: str | None = None
 
     def request(self):
         return json.loads(self.request_json)
@@ -170,6 +182,9 @@ class Ledger:
             elif version == 4:
                 self._migrate_v5(connection)
                 version = SCHEMA_VERSION
+            elif version == 5:
+                self._migrate_v6(connection)
+                version = SCHEMA_VERSION
             elif version != SCHEMA_VERSION:
                 raise StateRefusal("STATE_VERSION_UNSUPPORTED", f"schema {version}")
             self._version = version
@@ -238,7 +253,8 @@ class Ledger:
                 admitted_incidental_per_hour_micros INTEGER,
                 admitted_buffer_micros INTEGER,
                 admitted_inputs_backfilled INTEGER NOT NULL DEFAULT 0,
-                admitted_lifetime_seconds INTEGER
+                admitted_lifetime_seconds INTEGER,
+                runner_name TEXT
             );
             CREATE INDEX operations_state ON operations (state);
             CREATE INDEX operations_window ON operations (reservation_window);
@@ -248,7 +264,7 @@ class Ledger:
         )
 
     def _migrate(self, connection, version, backfill):
-        """Upgrade a schema-1 or schema-2 file to schema 5, after one verified copy.
+        """Upgrade a schema-1 or schema-2 file to schema 6, after one verified copy.
 
         A version-1 file passes through the version-2 shape in the same
         transaction: its terminal operations are settled from their recorded
@@ -260,8 +276,8 @@ class Ledger:
         makes its reservation floor a persisted decision rather than an
         inference from an estimate that includes the current configuration. The
         same transaction creates the fleet-observation table and adds the
-        nullable ``admitted_lifetime_seconds`` column, which every existing row
-        keeps as ``NULL``. The caller holds
+        nullable ``admitted_lifetime_seconds`` and ``runner_name`` columns, which
+        every existing row keeps as ``NULL``. The caller holds
         the deployment writer lock; this method takes no lock of its own. A
         failed copy refuses before the first schema write, and an interrupted
         upgrade rolls the whole transaction back, so the file stays readable by
@@ -306,6 +322,7 @@ class Ledger:
             )
             connection.execute(_FLEET_TABLE_SQL)
             connection.execute(_LIFETIME_COLUMN_SQL)
+            connection.execute(_RUNNER_NAME_COLUMN_SQL)
             connection.execute("PRAGMA user_version = %d" % SCHEMA_VERSION)
             connection.execute("COMMIT")
         except sqlite3.DatabaseError as error:
@@ -316,11 +333,12 @@ class Ledger:
             raise
 
     def _migrate_v4(self, connection):
-        """Upgrade a schema-3 file to schema 5, after one verified copy.
+        """Upgrade a schema-3 file to schema 6, after one verified copy.
 
         One transaction creates the fleet-observation table and adds the
-        nullable ``admitted_lifetime_seconds`` column; it writes no row, so it
-        needs no backfill parameters, and every existing row keeps ``NULL``.
+        nullable ``admitted_lifetime_seconds`` and ``runner_name`` columns; it
+        writes no row, so it needs no backfill parameters, and every existing
+        row keeps ``NULL``.
         The previous release refuses the new schema, so the copy is the
         rollback path.
         """
@@ -329,6 +347,7 @@ class Ledger:
             connection.execute("BEGIN IMMEDIATE")
             connection.execute(_FLEET_TABLE_SQL)
             connection.execute(_LIFETIME_COLUMN_SQL)
+            connection.execute(_RUNNER_NAME_COLUMN_SQL)
             connection.execute("PRAGMA user_version = %d" % SCHEMA_VERSION)
             connection.execute("COMMIT")
         except sqlite3.DatabaseError as error:
@@ -339,18 +358,42 @@ class Ledger:
             raise
 
     def _migrate_v5(self, connection):
-        """Add the admitted-lifetime column to a schema-4 file, after a verified copy.
+        """Add the admitted-lifetime and runner-name columns to a schema-4 file.
 
-        Every existing row keeps ``NULL``: the lifetime an earlier intent was
-        admitted under is not recoverable from the file, and a resume refuses a
-        row that records none. The previous release refuses schema 5, so the
-        copy is the rollback path. An older file reaches schema 5 in one
-        transaction of its own migration, never through this one.
+        One verified copy comes first. Every existing row keeps ``NULL``: the
+        lifetime an earlier intent was admitted under is not recoverable from
+        the file, and a resume refuses a row that records none. The previous
+        release refuses the new schema, so the copy is the rollback path. An
+        older file reaches the current schema in one transaction of its own
+        migration, never through this one.
         """
         self._backup("pre-v5")
         try:
             connection.execute("BEGIN IMMEDIATE")
             connection.execute(_LIFETIME_COLUMN_SQL)
+            connection.execute(_RUNNER_NAME_COLUMN_SQL)
+            connection.execute("PRAGMA user_version = %d" % SCHEMA_VERSION)
+            connection.execute("COMMIT")
+        except sqlite3.DatabaseError as error:
+            _rollback(connection)
+            raise StateRefusal("STATE_MIGRATION_FAILED", type(error).__name__) from None
+        except BaseException:
+            _rollback(connection)
+            raise
+
+    def _migrate_v6(self, connection):
+        """Add the runner-name column to a schema-5 file, after a verified copy.
+
+        Every existing row keeps ``NULL``: the provider read that would have
+        supplied the name happened in the past, and a worker without a recorded
+        name is never a cleanup match. The previous release refuses schema 6, so
+        the copy is the rollback path. An older file reaches the current schema
+        in one transaction of its own migration, never through this one.
+        """
+        self._backup("pre-v6")
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(_RUNNER_NAME_COLUMN_SQL)
             connection.execute("PRAGMA user_version = %d" % SCHEMA_VERSION)
             connection.execute("COMMIT")
         except sqlite3.DatabaseError as error:
@@ -545,6 +588,19 @@ class Ledger:
             (launch_time, operation_id),
         )
 
+    def set_runner_name(self, operation_id, runner_name):
+        """Record the runner name once; the first value stays for good.
+
+        The name comes from the provider read only. A later call with another
+        value changes nothing, so a recorded name never moves to a different
+        worker's registration.
+        """
+        connection = self._require()
+        connection.execute(
+            "UPDATE operations SET runner_name = ? WHERE id = ? AND runner_name IS NULL",
+            (runner_name, operation_id),
+        )
+
     def settle(self, operation_id, micros, settled_at):
         """Write the final tracked cost once; a second call never rewrites it."""
         connection = self._require()
@@ -726,6 +782,7 @@ def _operation(row):
         admitted_buffer_micros=optional("admitted_buffer_micros"),
         admitted_inputs_backfilled=optional("admitted_inputs_backfilled", 0) or 0,
         admitted_lifetime_seconds=optional("admitted_lifetime_seconds"),
+        runner_name=optional("runner_name"),
     )
 
 

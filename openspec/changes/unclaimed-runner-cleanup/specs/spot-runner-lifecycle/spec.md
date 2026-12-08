@@ -21,7 +21,7 @@ While the provider lists an owned instance, `apply` MUST record the runner name 
 - **AND** it cannot make a registration a cleanup match
 
 ### Requirement: Only an ended worker's own registration is deleted
-`apply` MUST delete a registration only when its name equals the recorded name of exactly one operation that is terminal with a final provider state, and it is ephemeral and offline. It MUST NOT delete by age. It MUST NOT delete a non-ephemeral runner or a name outside the exact `burst-` prefix plus a recorded name. Any doubt MUST skip.
+`apply` MUST delete a registration only when its name equals the recorded name of an operation that is terminal with a final provider state and of no live operation, and it is ephemeral and offline. It MUST NOT delete by age. It MUST NOT delete a non-ephemeral runner or a name outside the exact `burst-` prefix plus a recorded name. Any doubt MUST skip.
 
 #### Scenario: Exact match to an ended worker
 - **WHEN** an ephemeral offline registration has the recorded name of a terminated worker

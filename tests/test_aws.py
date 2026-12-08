@@ -20,7 +20,7 @@ from ci_burst.config import load
 from ci_burst.credit import CreditSpecification
 from ci_burst.errors import DeadlineRefusal, ProviderRefusal
 
-from support import Clock, write_config
+from support import Clock, private_dns, write_config
 
 
 def history(price, timestamp, zone="eu-central-1a", instance_type="t4g.small", product="Linux/UNIX"):
@@ -654,6 +654,104 @@ class AdapterTests(unittest.TestCase):
     def test_no_read_is_made_for_an_empty_instance_list(self):
         self.assertEqual(self.aws().instances([]), [])
         self.assertEqual(self.client.calls, [])
+
+
+class RunnerNameTests(unittest.TestCase):
+    """The runner name derives once, from the private DNS name of the provider read and from nothing else."""
+
+    def setUp(self):
+        self._directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self._directory.cleanup)
+        self.config = load(write_config(Path(self._directory.name)))
+        self.client = FakeClient()
+
+    @staticmethod
+    def parsed(**extra):
+        entry = {"InstanceId": "i-1", "State": {"Name": "running"}, **extra}
+        return _instances({"Reservations": [{"Instances": [entry]}]})[0]
+
+    def test_the_private_dns_name_is_kept_only_when_it_is_a_non_empty_string(self):
+        name = private_dns("ip-10-0-0-1")
+        self.assertEqual(self.parsed(PrivateDnsName=name).private_dns_name, name)
+        for value in ("", None, 7, ["ip-10-0-0-1"], {"Name": "ip-10-0-0-1"}, True):
+            with self.subTest(value=value):
+                self.assertIsNone(self.parsed(PrivateDnsName=value).private_dns_name)
+        self.assertIsNone(self.parsed().private_dns_name)
+
+    def test_an_ip_name_instance_derives_burst_and_the_first_label(self):
+        instance = self.parsed(PrivateDnsName=private_dns("ip-10-0-0-1"))
+        self.assertEqual(instance.runner_name, "burst-ip-10-0-0-1")
+
+    def test_a_resource_name_instance_derives_burst_and_its_own_identifier(self):
+        instance = self.parsed(PrivateDnsName=private_dns("i-0123456789abcdef0"))
+        self.assertEqual(instance.runner_name, "burst-i-0123456789abcdef0")
+
+    def test_a_name_without_a_domain_is_its_own_first_label(self):
+        self.assertEqual(self.parsed(PrivateDnsName="ip-10-0-0-1").runner_name, "burst-ip-10-0-0-1")
+
+    def test_only_the_first_label_counts(self):
+        name = private_dns("ip-10-0-0-1")
+        self.assertEqual(self.parsed(PrivateDnsName=name).runner_name, "burst-ip-10-0-0-1")
+        # A later label is a domain, never a second hostname: the rest of the name is not read.
+        self.assertEqual(self.parsed(PrivateDnsName=name + ".ip-10-0-0-2").runner_name, "burst-ip-10-0-0-1")
+
+    def test_an_absent_empty_or_unusable_name_derives_none(self):
+        # The identifier and the tags are no substitute: the provider read of the name is the only source.
+        self.assertIsNone(self.parsed().runner_name)
+        self.assertIsNone(self.parsed(Tags=[{"Key": "Name", "Value": "ip-10-0-0-1"}]).runner_name)
+        for value in ("", None, 7, ["ip-10-0-0-1"]):
+            with self.subTest(value=value):
+                self.assertIsNone(self.parsed(PrivateDnsName=value).runner_name)
+
+    def test_an_unexpected_shape_derives_none_and_never_raises(self):
+        unexpected = (
+            "localhost",
+            "localhost.localdomain",
+            "ip-10-0-1",  # fewer than four numbers
+            "ip-10-0-0-1-2",  # more than four numbers
+            "ip-1000-0-0-1",  # a number of four digits
+            "ip-10-0-0-x",
+            "IP-10-0-0-1",  # the provider names are lower case
+            "burst-ip-10-0-0-1",  # already prefixed
+            "ip-10-0-0-1 ",
+            " ip-10-0-0-1",
+            "ip-10-0-0-1\n",
+            "ip-10-0-0-1\nip-10-0-0-2",
+            "ip-10-0-0-1\x00",
+            "ip-10-0-0-1\u00e9",
+            "i-1234567",  # fewer than eight hexadecimal digits
+            "i-" + "a" * 18,  # more than seventeen
+            "i-0123456789abcdeg",
+            "i-0123456789ABCDEF0",
+            "",
+            ".compute",
+            "-ip-10-0-0-1",
+            "ip-10-0-0-1_",
+            "../ip-10-0-0-1",
+            "ip-10-0-0-1/..",
+            "ip-10-0-0-1:22",
+        )
+        for value in unexpected:
+            with self.subTest(value=value):
+                instance = self.parsed(PrivateDnsName=value)
+                self.assertIsNone(instance.runner_name)
+
+    def test_the_derived_name_never_leaves_the_instance_record(self):
+        # The export and the status show instances through ``as_dict``: it carries no name and no address.
+        record = self.parsed(PrivateDnsName=private_dns("ip-10-0-0-1")).as_dict()
+        self.assertNotIn("private_dns_name", record)
+        self.assertNotIn("runner_name", record)
+        self.assertNotIn("ip-10-0-0-1", json.dumps(record))
+
+    def test_both_provider_reads_carry_the_private_dns_name(self):
+        name = private_dns("ip-10-0-0-1")
+        entry = {"InstanceId": "i-1", "State": {"Name": "running"}, "PrivateDnsName": name}
+        self.client.responses = [{"Reservations": [{"Instances": [entry]}]}, {"Reservations": [{"Instances": [entry]}]}]
+        aws = Aws(self.config, client=self.client, clock=lambda: 1_800_000_000.0)
+        (owned,) = aws.owned_instances("test-deployment")
+        (by_id,) = aws.instances(["i-1"])
+        self.assertEqual((owned.private_dns_name, by_id.private_dns_name), (name, name))
+        self.assertEqual((owned.runner_name, by_id.runner_name), ("burst-ip-10-0-0-1", "burst-ip-10-0-0-1"))
 
 
 class MissingSdkTests(unittest.TestCase):

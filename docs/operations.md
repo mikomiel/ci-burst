@@ -80,6 +80,14 @@ The optional `[image]` tables configure the automated warm-image build and are
 absent by default. [deployment.md](deployment.md#the-image-tables-optional) owns
 their keys, ranges and defaults.
 
+The optional `[registration_cleanup]` table turns on the
+[registration cleanup](#registration-cleanup) and is absent by default. Its keys
+are `token_env`, the name of the variable that holds a second Forgejo token, and
+`cap`, the most deletes per pass. While the table or `token_env` is absent,
+`apply` behaves as it does without the feature.
+[deployment.md](deployment.md#the-registration_cleanup-table-optional) owns the
+keys, the ranges and the credential.
+
 ### Availability-zone candidates
 
 `aws.availability_zone` above is the original one-candidate form: the launch
@@ -181,12 +189,16 @@ python -m ci_burst reap   --config deployment.toml   # expired resources, no lau
 python -m ci_burst reap   --config deployment.toml --apply
 ```
 
-Exit codes: `0` for a completed decision, `2` for a refusal (nothing was
-mutated), `1` for a provider or cleanup failure. A cleanup pass that refused at
+Exit codes: `0` for a completed decision, `2` for a refusal (no cloud resource
+was mutated), `1` for a provider or cleanup failure. A cleanup pass that refused at
 least one owned resource is `cleanup_degraded`, a cleanup failure, and exits
 `1`. Every command prints one JSON document with stable reason codes. `plan`,
 `status` and `export` perform no cloud mutation and no ledger write; `apply` is
 the only worker launch path; `reap` never needs Forgejo or the scaling ledger.
+With `[registration_cleanup]` configured, `apply` may also delete the Forgejo
+registration of a worker that has ended, and `plan` lists the registrations it
+would delete. Neither changes an exit code
+([Registration cleanup](#registration-cleanup)).
 The `image` group has its own commands and the same three exit codes; see
 [Image commands](#image-commands). `image run --apply` launches one build
 instance, never a worker.
@@ -559,6 +571,174 @@ gauges, plus `ci_burst_fleet_observation_timestamp_seconds`; a snapshot older
 than fifteen minutes is not published as current (`fleet_stale` in the result)
 and only its timestamp remains, so an alert can fire on staleness itself.
 
+With the optional [registration cleanup](#registration-cleanup) on, `apply` may
+delete registrations in the step that follows the snapshot. The counts above
+describe the list as the snapshot read it, so a registration deleted in the same
+pass still counts there; the next snapshot shows the effect.
+
+
+## Registration cleanup
+
+Forgejo 17.0.1 removes an ephemeral runner only after it ran a job. A worker that
+ends its claim window without a job leaves a registration with the status
+`offline` for good, so the runner list grows without bound and an alert on
+offline runners never clears. The optional registration cleanup deletes the
+registration of a worker that the controller knows has ended. It is off by
+default. [deployment.md](deployment.md#the-registration-cleanup-token-optional)
+owns the credential, and
+[the table](deployment.md#the-registration_cleanup-table-optional) owns the keys.
+
+It is the one place where the controller changes Forgejo, and only `apply` runs
+it. `plan` reports what it would delete. `status`, `export` and `reap` change nothing
+in Forgejo.
+
+### What it deletes
+
+A registration is a candidate only when all of these hold:
+
+- Its name equals a runner name that the ledger recorded. The controller
+  records `burst-` plus the first label of the instance's private DNS name from
+  the provider read: `burst-ip-<a>-<b>-<c>-<d>` or `burst-i-<hex>`, which is what
+  the bootstrap registers with `burst-$(hostname)`. It records the name the first
+  time the provider lists the instance with a usable name, never overwrites it,
+  and never takes a name from a console line, from a registration or from an
+  instance identifier.
+- The operation that recorded it is terminal because the provider reported the
+  instance `terminated`. An operation that left the provider's listing without
+  that report (`instance_not_retained`) has not ended.
+- The registration is ephemeral, and the list shows it `offline`.
+- The name is not ambiguous and not in use. One registration in the list carries
+  it, one ended operation recorded it, and no operation that is not terminal and
+  no listed instance that is not `terminated` has the same name. Private
+  addresses are reused, so a new worker can carry the name of an ended one. These
+  rules keep its registration.
+
+The step never matches by age, by status alone or by a name prefix, and it never
+deletes a persistent runner.
+
+### One pass
+
+The step runs in `apply` only when `[registration_cleanup]` names a token
+variable. It runs after the fleet snapshot and judges the registration list that
+the snapshot read, so it adds no list request. A pass that returns before the
+snapshot (a refusal of the reconciliation, a deferral, a resume, an expiry, a
+refused queue read) skips it and carries no `registration_cleanup` object. A pass
+whose snapshot has no list reports the step with zero counts. A pass that
+launches nothing because admission refused still reads the snapshot and still
+runs the step, so exit code `2` does not promise that Forgejo is untouched while
+the cleanup is on.
+
+1. Select. A registration that matches the name of an ended worker but cannot be
+   a candidate is skipped, with a reason. A registration that no ended worker's
+   name matches is not judged and not counted.
+2. Order the candidates by identifier and keep at most `cap` (default `20`). The
+   rest are skipped as `cap_reached` and wait for a later pass.
+3. Re-read each one with `GET /api/v1/repos/{owner}/{repo}/actions/runners/{id}`
+   and the cleanup token. A `404` counts as deleted: it is already gone.
+   Continue only when the re-read shows the same identifier, the same name,
+   `ephemeral: true` and the status `offline`.
+4. Delete it with `DELETE` on the same path. A `204` and a `404` count as
+   deleted. Any other answer counts as failed, and nothing is retried in the
+   pass.
+
+The step asks the pass budget before it starts, before each re-read and before
+each delete. When less than `forgejo.timeout_seconds` is left, it sends nothing
+more and sets `deferred: true`. A registration that the step had selected and did
+not reach is skipped as `deferred`. A step that finds no time at its start selects
+nothing, so it counts nothing. A cleanup token that is absent or malformed stops
+the step at the first registration and sends nothing.
+
+No refusal and no exception in the step changes the decision, the exit code or
+admission. The step catches an unexpected exception, counts one failure with the
+reason `step_error` and keeps only the class name. It never reports a token, a
+name or a response body.
+
+The pass that first reads an instance as `terminated` can delete in that same
+pass: the provider's report is the evidence the step needs, and the re-read must
+still show `offline`. A registration of an ended worker can look connected for a
+short time after the instance ends. The step then skips it as `not_offline`, and
+a later pass tries again.
+
+### The result
+
+With the cleanup on, the `apply` result carries one `registration_cleanup`
+object, and no other field of the document changes:
+
+```json
+"registration_cleanup": {
+  "enabled": true,
+  "cap": 20,
+  "deleted": 3,
+  "skipped": 2,
+  "failed": 1,
+  "reasons": {"not_offline": 1, "ambiguous_name": 1, "http_403": 1}
+}
+```
+
+`deleted` includes a registration that was already gone. `skipped` and `failed`
+count registrations, and `reasons` counts how many of each reason they carry. The
+key `deferred` (`true`) appears when the pass budget cut the step short, and
+`error` appears with `step_error` and names an exception class. When the snapshot
+gave no list, the counts are zero and `fleet.available` says why. With the cleanup
+off, the key is absent.
+
+The counts exist in the `apply` result only. The apply journal carries them to the
+log store. They are not a ledger row, an `export` field or a metric.
+
+| Reason | Counts as | Meaning |
+|---|---|---|
+| `unparseable` | skipped | the list row has no usable identifier, or the re-read answer is not JSON, has an unexpected shape or carries an unknown status |
+| `not_ephemeral` | skipped | the registration is a persistent runner, which is never deleted |
+| `ambiguous_name` | skipped | the name appears twice in the list; nothing proves which registration is whose |
+| `name_in_use` | skipped | an operation that is not terminal, or a listed instance that is not `terminated`, has the same name |
+| `not_offline` | skipped | the list, or the re-read, shows `active` or `idle` |
+| `changed` | skipped | the re-read shows another identifier, another name or a persistent runner |
+| `cap_reached` | skipped | more candidates than `cap`; the rest wait for a later pass |
+| `deferred` | skipped | the pass budget fell below `forgejo.timeout_seconds` before the re-read or the delete of a selected registration; that registration and the ones after it were not sent |
+| `token_missing`, `token_invalid` | skipped | the cleanup variable is absent or empty, or its value is malformed; nothing was sent |
+| `http_<status>` | failed | the re-read or the delete answered an unexpected status, for example `http_401`, `http_403` or `http_500` |
+| a refusal code in lower case | failed | another refused request, for example `forgejo_unavailable` (a transport error or a timeout), `forgejo_response_too_large` or `forgejo_redirect_refused` |
+| `step_error` | failed | an unexpected exception in the step; `error` names its class and nothing more |
+
+A registration gets the first reason that applies, in the order of the first five
+rows. A `401` or `403` usually means that the cleanup token was revoked,
+expired or lacks `write:repository`; see
+[the credential](deployment.md#the-registration-cleanup-token-optional).
+
+`plan` reports under the same key, from one list read with the queue token. It
+never builds the write client, so it re-reads nothing, deletes nothing and does
+not read the cleanup variable. It has no provider inventory, so it judges a name
+in use from the ledger alone and can list a candidate that `apply` then skips as
+`name_in_use`:
+
+```json
+"registration_cleanup": {
+  "enabled": true,
+  "cap": 20,
+  "candidates": [41, 57],
+  "skipped": 1,
+  "reasons": {"not_offline": 1}
+}
+```
+
+`candidates` holds the identifiers that `apply` would re-read, lowest first, at
+most `cap`. A refused list read puts a `refusal` object in the place of the
+counts, and an unexpected exception puts an `error` class name there. Neither
+changes the decision or the exit code of `plan`.
+
+### What stays
+
+A registration that no recorded name matches stays, whatever its age: a worker
+that ended before the ledger recorded names (its row holds `NULL`), a worker that
+left the provider's listing without a `terminated` report, and a name that
+`ambiguous_name` skipped. Remove such a registration by hand after you review it.
+List the repository's runners with `visible=false`, keep only rows that are
+ephemeral and `offline`, and delete each by identifier with the cleanup token.
+A worker that was just launched and has not connected yet is `offline` too, so
+leave every name that a running or starting instance derives. Never use Forgejo's
+`[cron.cleanup_offline_runners]` task: in 17.0.1 it ignores the ephemeral flag
+and deletes every runner that is offline longer than its `OLDER_THAN` setting,
+persistent runners that are switched off on purpose included.
 
 ## Queue contract
 
@@ -2258,6 +2438,13 @@ admits exactly one writer; a second writer refuses before any cloud mutation.
 The supported topology is one deployment, one controller host and one ledger
 copy. Tags are ownership metadata, not a distributed lock.
 
+From schema 6 a row also records `runner_name`: `burst-` plus the first label of
+the instance's private DNS name. It is written once, the first time the provider
+lists the instance with a usable name, and never overwritten. It is evidence for
+the [registration cleanup](#registration-cleanup) and for nothing else: no
+admission, expiry or cost rule reads it. A row from an earlier schema holds
+`NULL`.
+
 The lifecycle is `intent -> starting -> running -> terminating -> terminal`,
 with `uncertain` for a lost launch response and `failed` for a definite first
 refusal. Intent is committed before the launch request. A lost response is
@@ -2422,7 +2609,8 @@ because nothing says which operation owned it.
 Use separate machine identities; never copy a human login cache and never place
 credentials on a worker. The scaling and cleanup identities serve the two
 production paths. The optional image path adds an image-build identity and a
-forge token of its own.
+forge token of its own, and the optional registration cleanup adds a forge token
+of its own.
 
 - **Scaling identity**: read instance, template and Spot-price data; launch up
   to the configured fleet size; create the ownership tags; request termination.
@@ -2447,6 +2635,13 @@ forge token of its own.
   environment variable and used only by the image path. The token of `apply`
   (`forgejo.token_env`) is never used for it
   ([deployment.md](deployment.md#the-image-token)).
+- **Registration-cleanup forge token** (only when `[registration_cleanup]` names a
+  variable): the token of a dedicated Forgejo user that administers the one CI
+  repository only, with the scope `write:repository`, read from its own
+  environment variable. Only `apply` uses it, for one re-read and one delete of a
+  registration by identifier. It is never the token of the queue read
+  (`forgejo.token_env`) or of the image path, and neither of them is ever used
+  for the delete ([deployment.md](deployment.md#the-registration-cleanup-token-optional)).
 - Promotion holds no identity. `image promote` is local and has no credential.
 
 Scope resource permissions to the deployment's tags where the provider

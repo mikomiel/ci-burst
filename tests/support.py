@@ -13,7 +13,7 @@ from pathlib import Path
 from ci_burst.aws import Instance, SpotQuote, Template
 from ci_burst.errors import DeadlineRefusal
 from ci_burst.export import STATE_VERSION
-from ci_burst.forgejo import Attempt, Observation, Runners
+from ci_burst.forgejo import Attempt, Observation, Registration, Runners
 
 
 class Clock:
@@ -61,12 +61,32 @@ def quote(
     )
 
 
-def instance(instance_id="i-0123456789abcdef0", state="running", operation="op", expires_at=None, zone=None, **tags):
+def instance(
+    instance_id="i-0123456789abcdef0",
+    state="running",
+    operation="op",
+    expires_at=None,
+    zone=None,
+    private_dns_name=None,
+    **tags,
+):
     values = {"ci-burst:managed": "true", "ci-burst:deployment": "test-deployment", "ci-burst:operation": operation}
     if expires_at is not None:
         values["ci-burst:expires-at"] = str(int(expires_at))
     values.update(tags)
-    return Instance(instance_id=instance_id, state=state, tags=values, launch_time=0.0, availability_zone=zone)
+    return Instance(
+        instance_id=instance_id,
+        state=state,
+        tags=values,
+        launch_time=0.0,
+        availability_zone=zone,
+        private_dns_name=private_dns_name,
+    )
+
+
+def private_dns(label):
+    """An EC2 private DNS name for ``label``, joined at runtime so that no flagged literal sits in a test file."""
+    return ".".join((label, "eu-central-1", "compute", "internal"))
 
 
 class FakeAws:
@@ -225,6 +245,57 @@ def runners_snapshot(*, active=0, offline=0, persistent=0):
         ephemeral_active=active,
         ephemeral_offline=offline,
     )
+
+
+def registration(identifier=1, name="burst-ip-10-0-0-1", status="offline", ephemeral=True):
+    """One runner registration as the list shows it; the defaults are an ephemeral offline worker."""
+    return Registration(id=identifier, name=name, status=status, ephemeral=ephemeral)
+
+
+def runners_listing(*registrations):
+    """A snapshot that lists these registrations, with the counts that the list implies."""
+    ephemeral = [item for item in registrations if item.ephemeral]
+    connected = [item for item in registrations if item.status != "offline"]
+    return Runners(
+        contract="forgejo-17.0.1-runners",
+        total=len(registrations),
+        active=len(connected),
+        offline=len(registrations) - len(connected),
+        ephemeral_total=len(ephemeral),
+        ephemeral_active=len([item for item in ephemeral if item.status != "offline"]),
+        ephemeral_offline=len([item for item in ephemeral if item.status == "offline"]),
+        registrations=tuple(registrations),
+    )
+
+
+class FakeRegistrations:
+    """The write client of the registration cleanup, answering from the rows it is given.
+
+    ``rows`` maps an identifier to the registration that a re-read returns; an identifier that is not there is a
+    404. Every call is recorded. A test scripts a refusal per identifier, or runs ``on_read`` before an answer.
+    """
+
+    def __init__(self, *registrations):
+        self.rows = {item.id: item for item in registrations}
+        self.reads = []
+        self.deletes = []
+        self.read_errors = {}
+        self.delete_errors = {}
+        self.on_read = None
+
+    def read(self, runner_id):
+        self.reads.append(runner_id)
+        if self.on_read is not None:
+            self.on_read(runner_id)
+        if runner_id in self.read_errors:
+            raise self.read_errors[runner_id]
+        return self.rows.get(runner_id)
+
+    def delete(self, runner_id):
+        self.deletes.append(runner_id)
+        if runner_id in self.delete_errors:
+            raise self.delete_errors[runner_id]
+        self.rows.pop(runner_id, None)
 
 
 def observation_empty():

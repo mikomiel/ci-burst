@@ -4,14 +4,28 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
 from ci_burst.cli import build_parser, main
 from ci_burst.controller import Controller
-from ci_burst.errors import ConfigRefusal, ImageRefusal, ProviderRefusal, StateRefusal
+from ci_burst.errors import ConfigRefusal, ImageRefusal, ObservationRefusal, ProviderRefusal, StateRefusal
 
-from support import FakeAws, instance, write_config
+from support import (
+    Clock,
+    FakeAws,
+    FakeObserver,
+    FakeRegistrations,
+    instance,
+    observation_demand,
+    observation_empty,
+    private_dns,
+    quote,
+    registration,
+    runners_listing,
+    write_config,
+)
 
 
 class CliTests(unittest.TestCase):
@@ -178,6 +192,96 @@ class CliTests(unittest.TestCase):
         with mock.patch("ci_burst.cli._image", side_effect=error):
             code, payload = self.run_cli(["image", "plan", "--config", str(write_config(self.root))])
         self.assertEqual((code, payload), (1, {"error": {"reason": "UNEXPECTED", "detail": "RuntimeError"}}))
+
+
+    # -- the registration cleanup ------------------------------------------------------
+    def cleanup_passes(self, directory, prepare=None):
+        """Launch a worker, see it run, then see it end with its registration left offline.
+
+        ``prepare`` may script the write client. Return the exit code and the result of the third pass, which
+        is the one that tries to delete the registration, and the client.
+        """
+        root = self.root / directory
+        root.mkdir()
+        config = str(write_config(root, config={"registration_cleanup": {"token_env": "CI_BURST_TEST_CLEANUP_TOKEN"}}))
+        clock = Clock()
+        aws = FakeAws(spot_quote=quote(clock=clock))
+        observer = FakeObserver(observation_demand())
+        left = registration(7, "burst-ip-10-0-0-1")
+        client = FakeRegistrations(left)
+        if prepare is not None:
+            prepare(client)
+
+        def controller(configuration):
+            return Controller(configuration, aws=aws, observer=observer, registrations=client, clock=clock)
+
+        with mock.patch("ci_burst.cli.Controller", controller):
+            code, launched = self.run_cli(["apply", "--config", config])
+            self.assertEqual((code, launched["decision"]), (0, "launched"))
+            # The worker runs and its registration is offline, as a leftover looks: it is not one yet.
+            observer.observation = observation_empty()
+            observer.runners_snapshot = runners_listing(left)
+            running = instance(operation=launched["operation"], private_dns_name=private_dns("ip-10-0-0-1"))
+            aws.instances_result = [running]
+            clock.advance(60)
+            code, second = self.run_cli(["apply", "--config", config])
+            self.assertEqual(code, 0)
+            self.assertEqual(client.reads, [])
+            aws.instances_result = [replace(running, state="terminated")]
+            clock.advance(60)
+            code, third = self.run_cli(["apply", "--config", config])
+        return code, third, client
+
+    def test_a_deleted_registration_is_reported_and_the_exit_code_stays_zero(self):
+        code, result, client = self.cleanup_passes("deleted")
+        self.assertEqual(code, 0)
+        self.assertEqual(client.deletes, [7])
+        self.assertEqual(
+            result["registration_cleanup"],
+            {"enabled": True, "cap": 20, "deleted": 1, "skipped": 0, "failed": 0, "reasons": {}},
+        )
+
+    def test_a_failed_registration_delete_leaves_the_decision_and_the_exit_code_unchanged(self):
+        def fail(client):
+            client.delete_errors[7] = ObservationRefusal("FORGEJO_UNEXPECTED_STATUS", "HTTP 503")
+
+        clean_code, clean, _ = self.cleanup_passes("clean")
+        failed_code, failed, client = self.cleanup_passes("failed", fail)
+        self.assertEqual(client.deletes, [7])
+        self.assertEqual(failed["registration_cleanup"]["failed"], 1)
+        self.assertEqual(failed["registration_cleanup"]["reasons"], {"http_503": 1})
+        self.assertEqual((failed_code, failed["decision"]), (clean_code, clean["decision"]))
+        self.assertEqual(failed_code, 0)
+
+    def test_a_refusal_or_an_exception_in_the_cleanup_is_not_an_error_of_the_command(self):
+        def refuse(client):
+            client.read_errors[7] = ObservationRefusal("FORGEJO_TOKEN_MISSING", "CI_BURST_TEST_CLEANUP_TOKEN")
+
+        def explode(client):
+            def read(runner_id):
+                raise RuntimeError("detail of the defect")
+
+            client.on_read = read
+
+        clean_code, clean, _ = self.cleanup_passes("clean")
+        for label, prepare, counted in (("refused", refuse, "skipped"), ("raised", explode, "failed")):
+            with self.subTest(label):
+                code, result, _ = self.cleanup_passes(label, prepare)
+                self.assertEqual((code, result["decision"]), (clean_code, clean["decision"]))
+                self.assertEqual(result["registration_cleanup"][counted], 1)
+                self.assertNotIn("error", result)
+                self.assertNotIn("detail of the defect", json.dumps(result))
+
+    def test_a_cleanup_token_variable_equal_to_the_queue_token_is_refused_by_every_command(self):
+        config = write_config(self.root, config={"registration_cleanup": {"token_env": "CI_BURST_TEST_TOKEN"}})
+        for command in ("plan", "apply", "status"):
+            with self.subTest(command):
+                code, payload = self.run_cli([command, "--config", str(config)])
+                self.assertEqual(code, 2)
+                self.assertEqual(payload["error"]["reason"], "CONFIG_INVALID")
+                self.assertIn("registration_cleanup.token_env", payload["error"]["detail"])
+                self.assertIn("never uses the token of the queue read", payload["error"]["detail"])
+        self.assertFalse((self.root / "state.sqlite3").exists())
 
 
 if __name__ == "__main__":

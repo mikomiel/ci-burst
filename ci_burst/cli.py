@@ -2,8 +2,11 @@
 
 Observation is the default: ``plan``, ``status`` and ``export`` perform no
 mutation. Only ``apply`` may launch, and only ``reap --apply`` may terminate.
-Output is one JSON document with stable reason codes and no credentials, tokens,
-user data or raw provider payloads.
+With ``[registration_cleanup]`` configured, ``apply`` may also delete the Forgejo
+registration of a worker that ended; no other command changes Forgejo, and no
+failure of that step changes the exit code. Output is one JSON document with
+stable reason codes and no credentials, tokens, user data or raw provider
+payloads.
 
 ``image`` is the opt-in warm-image group (``plan``, ``run``, ``status`` and
 ``promote``). Its exit codes are the same three: 0 for a completed decision

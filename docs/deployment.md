@@ -361,6 +361,76 @@ The env-file is visible in `podman inspect`; treat inspect access on the scaler
 as token access, keep the file mode `0600`, and rotate the token if that access
 changes hands. See [container.md](container.md) § "Forgejo token".
 
+### The registration cleanup token (optional)
+
+Skip this subsection unless you want `apply` to delete the Forgejo registration
+that a worker leaves behind. Forgejo 17.0.1 removes an ephemeral runner only
+after it has run a job, so a worker that ends its claim window without one
+leaves an `offline` registration for good. The runner list then grows without
+bound, and an alert on offline runners stays true whatever the fleet does. The
+cleanup is off until `[registration_cleanup]` names a token variable
+([the table](#the-registration_cleanup-table-optional)). With the table absent,
+`apply` behaves as before: it sends no request for the cleanup and builds no
+client for it.
+
+The read token cannot delete a runner, and ci-burst never widens it: the cleanup
+has a credential of its own. Forgejo has no runner-only scope. `DELETE
+/api/v1/repos/{owner}/{repo}/actions/runners/{id}` needs a token with
+`write:repository` whose owner is an administrator of the repository. A token
+limited to "Specific repositories" cannot do administrative operations, so it
+cannot delete a runner. The least scope that works is:
+
+1. a dedicated Forgejo user that administers the one CI repository and no other
+   repository or organization;
+2. an access token of that user with `write:repository` and no other scope, not
+   limited to specific repositories.
+
+Whoever holds this token can delete any runner of that repository, persistent
+ones included, and can change the repository's settings. It reaches no other
+repository, because the user administers only this one. The code does not narrow
+what a stolen token can do. It narrows what the controller does with it: it
+deletes only a registration that is ephemeral, offline and named exactly as the
+ledger recorded for a worker that the provider reported `terminated`, at most
+`cap` of them per pass, and it uses the token for nothing but one re-read and one
+delete by identifier. The queue read and the registration snapshot keep the read
+token.
+
+Put the token in a variable of its own in the env-file that the `apply` unit
+loads, beside the read token's variable:
+
+```sh
+CI_BURST_FORGEJO_CLEANUP_TOKEN=<token>
+```
+
+The name is an example. It is the value of `registration_cleanup.token_env`, and
+it must differ from `forgejo.token_env` and from `[image.source].token_env`: the
+loader refuses the file as `CONFIG_INVALID` otherwise. The shipped unit loads one
+env-file, so the variable lives in `/etc/ci-burst/forgejo.env`. Keep that file
+mode `0600` and out of the repository, as for the read token. It is visible in
+`podman inspect`, so with the cleanup on, inspect access on the scaler is write
+access to the repository's runner list and settings. The refresh smoke run loads
+the same file, and its command (`plan` or `reap`) never reads the cleanup
+variable. The image commands load `forgejo-image.env` and never see it. See
+[container.md](container.md#forgejo-token).
+
+Rotate it like the read token, with no source change and no restart. Create a new
+token for the dedicated user, replace the line in the env-file, and revoke the old
+token after the next `apply` run: each run is a new container and reads the file
+fresh. A revoked or expired token never refuses a pass. The re-read or the
+delete answers `401` or `403`, the result counts it as `failed` with the reason
+`http_401` or `http_403`, and nothing is retried in that pass. A variable that is absent,
+empty or malformed is a skip with the reason `token_missing` or `token_invalid`.
+Either way the decision, the exit code and admission stay what they were.
+Record the rotation date in your own deployment records.
+
+To remove it, delete the `[registration_cleanup]` table from the TOML on the
+scaler, delete the variable from the env-file, revoke the token and remove the
+dedicated user. `apply` then behaves as before the cleanup existed. A registration
+that was already deleted cannot be restored; it was an unusable leftover. The
+ledger keeps its `runner_name` column and leaves it unused. § Registration
+cleanup in [operations.md](operations.md#registration-cleanup) owns the rules, the
+result and the reason codes.
+
 ### The image build paths (optional)
 
 Skip this subsection and the next two unless you will run `ci-burst image`. No
@@ -611,6 +681,39 @@ order, and add that candidate's subnet to the policy's `RunInstances` resources
 in the same change: the policy — not the TOML — is what decides which placements
 are allowed, so a candidate the policy omits is a denied launch rather than a
 fallback. A zone without a subnet cannot be used at all.
+
+### The `[registration_cleanup]` table (optional)
+
+Add the table only after the token of [the section above](#the-registration-cleanup-token-optional)
+exists. While the table is absent, or names no `token_env`, the cleanup is off
+and `apply` is what it was. A table that is present is checked either way: an
+unknown key, a `cap` outside `1..100` and a `token_env` that equals another token
+variable are `CONFIG_INVALID` before you turn anything on. The names below are
+synthetic:
+
+```toml
+[registration_cleanup]
+token_env = "CI_BURST_FORGEJO_CLEANUP_TOKEN"
+cap = 20
+```
+
+| Key | Meaning |
+| --- | --- |
+| `token_env` | Optional. The name of the environment variable that holds the cleanup token: capital letters, digits and underscores, starting with a letter. Absent means the cleanup is off. It must differ from `forgejo.token_env` and from `[image.source].token_env`, whether or not the image path is enabled. |
+| `cap` | Optional integer, `1..100`, default `20`. The most registrations that one `apply` pass tries to delete; the rest wait for a later pass, lowest identifier first. A value above `100`, below `1` or not an integer is `CONFIG_INVALID`, also while `token_env` is absent. |
+
+`plan` reports the registrations that `apply` would delete, under
+`registration_cleanup.candidates`, as soon as `token_env` is set. It never reads
+the variable and sends nothing that changes Forgejo, so read that list before the
+first `apply` with the cleanup on, then start with a small `cap`.
+
+The match rests on one fact about the worker image: `hostname` returns only the
+first label of the instance's private DNS name (`ip-<a>-<b>-<c>-<d>`), because the
+bootstrap registers `burst-$(hostname)`. Before you enable the cleanup, check it on
+one running worker: compare the name of its registration with the first label of
+its instance's private DNS name. If `hostname` returns the full DNS name, no
+registration ever matches. The cleanup then stays inert, deletes nothing and
+leaves `candidates` empty.
 
 ### The `[image]` tables (optional)
 
@@ -1141,6 +1244,11 @@ conditions). Reverting the source is a reviewed change, not a history rewrite.
 A malformed inventory is a refusal, not an empty fleet: the controller neither
 settles an operation nor launches a replacement from a response it could not
 parse.
+
+The registration cleanup never refuses a pass. Its counts and reasons are in the
+`registration_cleanup` object of the `apply` result, and none of them is a row of
+the table above; § Registration cleanup in
+[operations.md](operations.md#registration-cleanup) owns the reason codes.
 
 `status` prints the last decision and the operation's state without mutating
 anything. A refused cleanup stays visible and does not free its slot; a

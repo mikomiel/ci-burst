@@ -46,6 +46,12 @@ IMAGE_BUILD_TAG = "ci-burst:image-build"
 BUILD_ID_TAG = "ci-burst:build-id"
 BASIS_DIGEST_TAG = "ci-burst:basis-digest"
 
+#: The prefix the worker bootstrap puts before ``hostname`` in the runner name.
+RUNNER_NAME_PREFIX = "burst-"
+#: The first label of an EC2 default private DNS name: ``ip-<a>-<b>-<c>-<d>`` for
+#: the ``ip-name`` hostname type, the instance identifier for ``resource-name``.
+_HOSTNAME_LABEL = re.compile(r"ip-[0-9]{1,3}(?:-[0-9]{1,3}){3}|i-[0-9a-f]{8,17}")
+
 MAX_INVENTORY_PAGES = 20
 
 #: One console read is bounded so a single image cannot turn an observation run
@@ -179,6 +185,8 @@ class Instance:
     launch_time: float | None
     availability_zone: str | None = None
     instance_type: str | None = None
+    #: ``PrivateDnsName`` from the provider read; ``None`` when absent or empty.
+    private_dns_name: str | None = None
 
     def as_dict(self):
         return {
@@ -189,6 +197,24 @@ class Instance:
             "availability_zone": self.availability_zone,
             "instance_type": self.instance_type,
         }
+
+    @property
+    def runner_name(self):
+        """The runner name this instance's worker registers with, or ``None``.
+
+        The one derivation of that name: ``burst-`` plus the first label of the
+        private DNS name the provider reports, because the worker bootstrap
+        registers with ``burst-$(hostname)`` and the EC2 default hostname is that
+        label for both hostname types. An absent, empty or unexpected name gives
+        ``None`` and never raises; such a worker is never a cleanup match.
+        """
+        name = self.private_dns_name
+        if not isinstance(name, str):
+            return None
+        label = name.split(".", 1)[0]
+        if _HOSTNAME_LABEL.fullmatch(label) is None:
+            return None
+        return RUNNER_NAME_PREFIX + label
 
 
 class Aws:
@@ -1676,6 +1702,7 @@ def _instances(response):
             placement = item.get("Placement") or {}
             zone = placement.get("AvailabilityZone")
             instance_type = item.get("InstanceType")
+            private_dns_name = item.get("PrivateDnsName")
             result.append(
                 Instance(
                     instance_id=instance_id,
@@ -1684,6 +1711,7 @@ def _instances(response):
                     launch_time=_timestamp(launch_time),
                     availability_zone=zone if isinstance(zone, str) and zone else None,
                     instance_type=instance_type if isinstance(instance_type, str) and instance_type else None,
+                    private_dns_name=private_dns_name if isinstance(private_dns_name, str) and private_dns_name else None,
                 )
             )
     return result

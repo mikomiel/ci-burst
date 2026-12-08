@@ -23,23 +23,27 @@ from ci_burst.errors import (
 )
 from ci_burst.aws import Aws, DEPLOYMENT_TAG, MANAGED_TAG, OPERATION_TAG, SpotQuote
 from ci_burst.export import Exporter
-from ci_burst.forgejo import ForgejoObserver
+from ci_burst.forgejo import ForgejoObserver, ForgejoRegistrations
 from ci_burst.launch_evidence import read_launch_evidence
-from ci_burst.ledger import Ledger, current_window
+from ci_burst.ledger import INSTANCE_TERMINATED, Ledger, current_window
 from ci_burst.money import format_money
 
 from support import (
     Clock,
     FakeAws,
     FakeObserver,
+    FakeRegistrations,
     futile_record,
     instance,
     ledger_holding,
     observation_demand,
     observation_empty,
+    private_dns,
+    runners_listing,
     runners_snapshot,
     quote,
     registered_record,
+    registration,
     template,
     write_config,
     write_observed,
@@ -4365,6 +4369,772 @@ class RedactionTests(ControllerCase):
         self.addCleanup(os.environ.pop, "CI_BURST_TEST_TOKEN", None)
         result = controller.plan()
         self.assertNotIn("synthetic-secret-value", json.dumps(result))
+
+
+CLEANUP_ENV = "CI_BURST_TEST_CLEANUP_TOKEN"
+CLEANUP_SECRET = "sentinel-cleanup-secret"
+NAME = "burst-ip-10-0-0-1"
+OTHER = "burst-ip-10-0-0-2"
+
+
+class WriteTransport:
+    """The transport of the real registration client: it answers a GET from its rows and records every request."""
+
+    def __init__(self, rows=(), delete_error=None):
+        self.rows = {item.id: item for item in rows}
+        self.delete_error = delete_error
+        self.requests = []
+
+    def get(self, url, headers):
+        self.requests.append(("GET", url, dict(headers)))
+        item = self.rows.get(int(url.rsplit("/", 1)[1]))
+        if item is None:
+            raise ObservationRefusal("FORGEJO_UNEXPECTED_STATUS", "HTTP 404")
+        body = {"id": item.id, "name": item.name, "status": item.status, "labels": ["cloud-ci"], "ephemeral": item.ephemeral}
+        return json.dumps(body).encode()
+
+    def delete(self, url, headers):
+        self.requests.append(("DELETE", url, dict(headers)))
+        if self.delete_error is not None:
+            raise self.delete_error
+
+
+class RegistrationCleanupTests(ControllerCase):
+    """The cleanup deletes the registration of a worker that the ledger knows has ended, and nothing else.
+
+    Every pass here enables the cleanup unless it says otherwise. A worker is seeded as ended with ``ended`` and
+    as running with ``live``; the registration list and the write client answer from the same synthetic rows.
+    """
+
+    def cleanup_config(self, cleanup=None, **sections):
+        table = {"token_env": CLEANUP_ENV, **(cleanup or {})}
+        return load(write_config(self.root, config={"registration_cleanup": table, **sections}))
+
+    def build(
+        self, *, registrations=None, runners=None, observation=None, aws=None, config=None, ledger=None, observer=None
+    ):
+        self.config = config or self.cleanup_config()
+        self.aws = aws or FakeAws(spot_quote=quote(clock=self.clock))
+        self.observer = observer or FakeObserver(observation or observation_empty(), runners=runners)
+        self.ledger = ledger or Ledger(self.config.state.database, clock=self.clock)
+        return Controller(
+            self.config,
+            observer=self.observer,
+            aws=self.aws,
+            ledger=self.ledger,
+            registrations=registrations,
+            clock=self.clock,
+        )
+
+    def ended(self, name, operation_id, *, detail=INSTANCE_TERMINATED, request=None):
+        """Seed a worker whose operation is terminal, with ``name`` recorded from the provider read."""
+        self.seed(
+            state="terminal",
+            operation_id=operation_id,
+            instance_id="i-" + operation_id,
+            reservation=0,
+            request=request,
+            age=self.PAST_THE_GRACE,
+        )
+        ledger = self.reopened()
+        ledger.set_state(operation_id, "terminal", detail=detail)
+        if name is not None:
+            ledger.set_runner_name(operation_id, name)
+        return operation_id
+
+    def live(self, operation_id, label=None, state="running"):
+        """Seed a running worker and return the provider's listing of its instance."""
+        self.seed(
+            state="running",
+            operation_id=operation_id,
+            instance_id="i-" + operation_id,
+            age=self.PAST_THE_GRACE,
+        )
+        return instance(
+            instance_id="i-" + operation_id,
+            operation=operation_id,
+            state=state,
+            private_dns_name=private_dns(label) if label else None,
+        )
+
+    def listing(self, *instances):
+        return FakeAws(spot_quote=quote(clock=self.clock), instances=instances)
+
+    def pass_over(self, *rows, client=None, **options):
+        """Apply once over a registration list of ``rows``; ``client`` re-reads the same rows unless given."""
+        self.client = client if client is not None else FakeRegistrations(*rows)
+        controller = self.build(registrations=self.client, runners=runners_listing(*rows), **options)
+        return controller.apply()
+
+    def report(self, deleted=0, skipped=0, failed=0, reasons=None, cap=20, **extra):
+        return {
+            "enabled": True,
+            "cap": cap,
+            "deleted": deleted,
+            "skipped": skipped,
+            "failed": failed,
+            "reasons": reasons or {},
+            **extra,
+        }
+
+    def assertNoRequest(self):
+        self.assertEqual((self.client.reads, self.client.deletes), ([], []))
+
+    def real_client(self, transport, environ=None):
+        return ForgejoRegistrations(
+            self.config.forgejo.base_url,
+            self.config.forgejo.repository,
+            CLEANUP_ENV,
+            transport=transport,
+            environ={CLEANUP_ENV: CLEANUP_SECRET} if environ is None else environ,
+        )
+
+    # -- opt-in -------------------------------------------------------------
+    def test_without_the_cleanup_table_no_client_is_built_and_no_request_is_made(self):
+        self.ended(NAME, "op-a")
+        with mock.patch("ci_burst.controller.ForgejoRegistrations") as built:
+            controller = self.build(
+                runners=runners_listing(registration(7, NAME)), config=load(write_config(self.root))
+            )
+            result = controller.apply()
+        self.assertNotIn("registration_cleanup", result)
+        built.assert_not_called()
+        # The snapshot read is the only Forgejo read, as before.
+        self.assertEqual(self.observer.runner_calls, 1)
+
+    def test_the_cleanup_adds_its_report_and_changes_nothing_else(self):
+        outcomes = []
+        for directory, config in (("off", None), ("on", {"registration_cleanup": {"token_env": CLEANUP_ENV}})):
+            root = self.root / directory
+            root.mkdir()
+            self.config = load(write_config(root, config=config))
+            self.ended(NAME, "op-a")
+            self.ended(OTHER, "op-b")
+            rows = (registration(7, NAME), registration(8, OTHER, status="active"))
+            client = FakeRegistrations(*rows)
+            result = self.build(registrations=client, runners=runners_listing(*rows), config=self.config).apply()
+            connection = sqlite3.connect(self.config.state.database)
+            self.addCleanup(connection.close)
+            outcomes.append((result, client, list(connection.iterdump())))
+        (off, off_client, off_ledger), (on, on_client, on_ledger) = outcomes
+        self.assertNotIn("registration_cleanup", off)
+        self.assertEqual((off_client.reads, off_client.deletes), ([], []))
+        # The registration that the list shows connected is skipped from the list, with no request.
+        self.assertEqual(
+            on.pop("registration_cleanup"), self.report(deleted=1, skipped=1, reasons={"not_offline": 1})
+        )
+        self.assertEqual((on_client.reads, on_client.deletes), ([7], [7]))
+        # No other part of the result moves, and the ledger gets no count, row or table.
+        self.assertEqual(on, off)
+        self.assertEqual(on_ledger, off_ledger)
+
+    # -- an exact match is re-read and deleted -----------------------------
+    def test_an_ended_workers_registration_is_re_read_and_deleted_by_identifier(self):
+        self.ended(NAME, "op-a")
+        result = self.pass_over(registration(7, NAME))
+        self.assertEqual(result["registration_cleanup"], self.report(deleted=1))
+        self.assertEqual((self.client.reads, self.client.deletes), ([7], [7]))
+        self.assertEqual(self.client.rows, {})
+
+    def test_the_snapshot_counts_do_not_subtract_a_deleted_registration(self):
+        self.ended(NAME, "op-a")
+        result = self.pass_over(registration(7, NAME), registration(8, OTHER, status="active"))
+        self.assertEqual(result["registration_cleanup"]["deleted"], 1)
+        fleet = result["fleet"]
+        self.assertEqual((fleet["active_registrations"], fleet["offline_registrations"]), (1, 1))
+        stored = self.reopened().latest_fleet_observation()
+        self.assertEqual((stored["active_registrations"], stored["offline_registrations"]), (1, 1))
+
+    def test_the_report_comes_with_a_launch_and_without_one(self):
+        self.ended(NAME, "op-a")
+        without = self.pass_over(registration(7, NAME))
+        self.assertNotEqual(without["decision"], "launched")
+        self.assertEqual(without["registration_cleanup"], self.report(deleted=1))
+        launched = self.pass_over(registration(8, OTHER), observation=observation_demand())
+        self.assertEqual(launched["decision"], "launched")
+        self.assertEqual(launched["registration_cleanup"], self.report())
+
+    def test_a_failed_launch_keeps_its_decision_and_the_cleanup_still_reports(self):
+        self.ended(NAME, "op-a")
+        aws = self.listing()
+        aws.run_error = ProviderRefusal("AWS_REFUSED", "InsufficientInstanceCapacity")
+        result = self.pass_over(registration(7, NAME), aws=aws, observation=observation_demand())
+        self.assertEqual(result["decision"], "launch_failed")
+        self.assertEqual(result["registration_cleanup"], self.report(deleted=1))
+
+    # -- what is never matched ---------------------------------------------
+    def test_a_registration_that_no_recorded_name_matches_is_left_whatever_its_age(self):
+        self.ended(NAME, "op-a")
+        result = self.pass_over(registration(5, "burst-ip-10-9-9-9"), registration(6, "someone-elses-runner"))
+        self.assertEqual(result["registration_cleanup"], self.report())
+        self.assertNoRequest()
+
+    def test_a_worker_that_predates_recorded_names_leaves_its_registration(self):
+        self.ended(None, "op-old")
+        result = self.pass_over(registration(5, NAME))
+        self.assertEqual(result["registration_cleanup"], self.report())
+        self.assertNoRequest()
+
+    def test_a_persistent_runner_with_a_recorded_name_is_skipped_and_never_deleted(self):
+        self.ended(NAME, "op-a")
+        result = self.pass_over(registration(7, NAME, ephemeral=False))
+        self.assertEqual(result["registration_cleanup"], self.report(skipped=1, reasons={"not_ephemeral": 1}))
+        self.assertNoRequest()
+
+    def test_a_name_that_only_shares_a_prefix_is_left(self):
+        self.ended(NAME, "op-a")
+        rows = (registration(5, NAME + "0"), registration(6, NAME[:-1]), registration(7, "burst-"))
+        result = self.pass_over(*rows)
+        self.assertEqual(result["registration_cleanup"], self.report())
+        self.assertNoRequest()
+
+    def test_a_live_instance_with_the_same_derived_name_keeps_the_registration(self):
+        self.ended(NAME, "op-old")
+        aws = self.listing(self.live("op-live", "ip-10-0-0-1"))
+        result = self.pass_over(registration(7, NAME), aws=aws)
+        self.assertEqual(result["registration_cleanup"], self.report(skipped=1, reasons={"name_in_use": 1}))
+        self.assertNoRequest()
+        # The live worker's own name was read in this pass, from the provider.
+        self.assertEqual(self.reopened().operation("op-live").runner_name, NAME)
+
+    def test_a_worker_on_its_way_out_still_keeps_the_name_in_use(self):
+        self.ended(NAME, "op-old")
+        aws = self.listing(self.live("op-live", "ip-10-0-0-1", state="shutting-down"))
+        result = self.pass_over(registration(7, NAME), aws=aws)
+        self.assertEqual(result["registration_cleanup"], self.report(skipped=1, reasons={"name_in_use": 1}))
+        self.assertNoRequest()
+
+    def test_two_registrations_with_one_name_are_both_left(self):
+        self.ended(NAME, "op-a")
+        result = self.pass_over(registration(3, NAME), registration(4, NAME))
+        self.assertEqual(result["registration_cleanup"], self.report(skipped=2, reasons={"ambiguous_name": 2}))
+        self.assertNoRequest()
+
+    def test_a_name_that_two_ended_workers_recorded_is_still_deleted(self):
+        # A private address that EC2 hands out again gives two workers one name. Both ended, so the offline
+        # registration is an ended worker's either way, and a reused address must not strand it.
+        self.ended(NAME, "op-a")
+        self.ended(NAME, "op-b")
+        result = self.pass_over(registration(7, NAME))
+        self.assertEqual(result["registration_cleanup"], self.report(deleted=1))
+        self.assertEqual((self.client.reads, self.client.deletes), ([7], [7]))
+
+    def test_a_worker_whose_instance_is_still_running_is_not_a_match(self):
+        aws = self.listing(self.live("op-live", "ip-10-0-0-1"))
+        result = self.pass_over(registration(7, NAME), aws=aws)
+        self.assertEqual(result["registration_cleanup"], self.report())
+        self.assertNoRequest()
+
+    def test_a_worker_that_aged_out_of_the_listing_is_not_ended(self):
+        # The provider stopped listing the instance. That ends the operation, but no provider read said
+        # "terminated", so the name is not known to be free.
+        self.live("op-gone", "ip-10-0-0-1")
+        self.reopened().set_runner_name("op-gone", NAME)
+        self.clock.advance(INSTANCE_RETENTION_SECONDS + 1)
+        result = self.pass_over(registration(7, NAME))
+        operation = self.reopened().operation("op-gone")
+        self.assertEqual((operation.state, operation.detail), ("terminal", "instance_not_retained"))
+        self.assertEqual(result["registration_cleanup"], self.report())
+        self.assertNoRequest()
+
+    def test_workers_of_another_deployment_region_or_account_are_not_matched(self):
+        foreign = {
+            "TagSpecifications": [
+                {
+                    "ResourceType": "instance",
+                    "Tags": [
+                        {"Key": MANAGED_TAG, "Value": "true"},
+                        {"Key": DEPLOYMENT_TAG, "Value": "other-deployment"},
+                        {"Key": OPERATION_TAG, "Value": "op-d"},
+                    ],
+                }
+            ]
+        }
+        self.ended("burst-ip-10-0-2-1", "op-d", request=foreign)
+        self.ended("burst-ip-10-0-2-2", "op-r")
+        self.ended("burst-ip-10-0-2-3", "op-c")
+        self.ended(NAME, "op-a")
+        connection = sqlite3.connect(self.config.state.database)
+        self.addCleanup(connection.close)
+        connection.execute("UPDATE operations SET region = 'us-east-1' WHERE id = 'op-r'")
+        connection.execute("UPDATE operations SET account = '444455556666' WHERE id = 'op-c'")
+        connection.commit()
+        rows = (
+            registration(1, "burst-ip-10-0-2-1"),
+            registration(2, "burst-ip-10-0-2-2"),
+            registration(3, "burst-ip-10-0-2-3"),
+            registration(4, NAME),
+        )
+        result = self.pass_over(*rows)
+        # The worker of this deployment is cleaned up; the three of other scopes are not even judged.
+        self.assertEqual(result["registration_cleanup"], self.report(deleted=1))
+        self.assertEqual((self.client.reads, self.client.deletes), ([4], [4]))
+
+    # -- the re-read ----------------------------------------------------------
+    def test_a_404_on_the_re_read_counts_as_already_removed_without_a_delete(self):
+        self.ended(NAME, "op-a")
+        client = FakeRegistrations()
+        result = self.pass_over(registration(7, NAME), client=client)
+        self.assertEqual(result["registration_cleanup"], self.report(deleted=1))
+        self.assertEqual((client.reads, client.deletes), ([7], []))
+
+    def test_a_404_on_the_delete_counts_as_already_removed(self):
+        self.ended(NAME, "op-a")
+        row = registration(7, NAME)
+        transport = WriteTransport(
+            [row], delete_error=ObservationRefusal("FORGEJO_UNEXPECTED_STATUS", "HTTP 404")
+        )
+        result = self.pass_over(row, client=self.real_client(transport))
+        self.assertEqual(result["registration_cleanup"], self.report(deleted=1))
+        self.assertEqual([request[0] for request in transport.requests], ["GET", "DELETE"])
+
+    def test_a_registration_that_the_list_shows_connected_is_skipped_without_a_re_read(self):
+        self.ended(NAME, "op-a")
+        for status in ("active", "idle"):
+            with self.subTest(status=status):
+                result = self.pass_over(registration(7, NAME, status=status))
+                self.assertEqual(result["registration_cleanup"], self.report(skipped=1, reasons={"not_offline": 1}))
+                self.assertNoRequest()
+
+    def test_a_registration_that_reconnected_is_skipped_as_not_offline(self):
+        self.ended(NAME, "op-a")
+        for status in ("active", "idle"):
+            with self.subTest(status=status):
+                client = FakeRegistrations(registration(7, NAME, status=status))
+                result = self.pass_over(registration(7, NAME), client=client)
+                self.assertEqual(result["registration_cleanup"], self.report(skipped=1, reasons={"not_offline": 1}))
+                self.assertEqual((client.reads, client.deletes), ([7], []))
+
+    def test_a_registration_that_changed_is_skipped_as_changed(self):
+        self.ended(NAME, "op-a")
+        changed = {
+            "another name": registration(7, OTHER),
+            "another identifier": registration(8, NAME),
+            "a persistent runner": registration(7, NAME, ephemeral=False),
+        }
+        for label, current in changed.items():
+            with self.subTest(label):
+                client = FakeRegistrations()
+                client.rows[7] = current
+                result = self.pass_over(registration(7, NAME), client=client)
+                self.assertEqual(result["registration_cleanup"], self.report(skipped=1, reasons={"changed": 1}))
+                self.assertEqual((client.reads, client.deletes), ([7], []))
+
+    def test_a_re_read_that_cannot_be_parsed_is_skipped(self):
+        self.ended(NAME, "op-a")
+        for reason in ("FORGEJO_RUNNERS_INVALID_JSON", "FORGEJO_RUNNERS_UNEXPECTED_SHAPE", "FORGEJO_RUNNERS_UNKNOWN_STATUS"):
+            with self.subTest(reason):
+                client = FakeRegistrations(registration(7, NAME))
+                client.read_errors[7] = ObservationRefusal(reason, "runner 7")
+                result = self.pass_over(registration(7, NAME), client=client)
+                self.assertEqual(result["registration_cleanup"], self.report(skipped=1, reasons={"unparseable": 1}))
+                self.assertEqual((client.reads, client.deletes), ([7], []))
+
+    # -- the cap ----------------------------------------------------------------
+    def test_the_default_cap_is_twenty_and_the_rest_wait_for_a_later_pass(self):
+        rows = []
+        for index in range(25):
+            name = f"burst-ip-10-0-1-{index}"
+            self.ended(name, f"op-{index:02d}")
+            rows.append(registration(100 + index, name))
+        result = self.pass_over(*reversed(rows))
+        self.assertEqual(
+            result["registration_cleanup"], self.report(deleted=20, skipped=5, reasons={"cap_reached": 5})
+        )
+        self.assertEqual(self.client.deletes, [100 + index for index in range(20)])
+        self.assertEqual(sorted(self.client.rows), [120, 121, 122, 123, 124])
+
+    def test_a_configured_cap_takes_the_lowest_identifiers_first(self):
+        rows = []
+        for index, identifier in enumerate((9, 3, 7, 5)):
+            name = f"burst-ip-10-0-1-{index}"
+            self.ended(name, f"op-{index}")
+            rows.append(registration(identifier, name))
+        config = self.cleanup_config({"cap": 2})
+        result = self.pass_over(*rows, config=config)
+        self.assertEqual(
+            result["registration_cleanup"], self.report(deleted=2, skipped=2, reasons={"cap_reached": 2}, cap=2)
+        )
+        self.assertEqual((self.client.reads, self.client.deletes), ([3, 5], [3, 5]))
+
+    def test_the_re_reads_do_not_count_as_snapshot_reads(self):
+        rows = []
+        for index in range(3):
+            name = f"burst-ip-10-0-1-{index}"
+            self.ended(name, f"op-{index}")
+            rows.append(registration(10 + index, name))
+        self.pass_over(*rows)
+        self.assertEqual(self.client.reads, [10, 11, 12])
+        self.assertEqual(self.observer.runner_calls, 1)
+
+    # -- failures never reach the pass ---------------------------------------
+    def test_a_5xx_on_the_delete_is_counted_failed_and_leaves_the_pass_unchanged(self):
+        self.ended(NAME, "op-a")
+        client = FakeRegistrations(registration(7, NAME))
+        client.delete_errors[7] = ObservationRefusal("FORGEJO_UNEXPECTED_STATUS", "HTTP 503")
+        result = self.pass_over(registration(7, NAME), client=client, observation=observation_demand())
+        self.assertEqual(result["registration_cleanup"], self.report(failed=1, reasons={"http_503": 1}))
+        # One try, and the launch happened as it would with the cleanup off.
+        self.assertEqual(client.deletes, [7])
+        self.assertEqual(result["decision"], "launched")
+        self.assertEqual(len(result["launches"]), 1)
+        self.assertEqual(len(self.aws.mutations()), 1)
+
+    def test_every_refused_status_of_the_delete_is_a_failure_with_its_own_reason(self):
+        self.ended(NAME, "op-a")
+        for status in (400, 401, 403, 500):
+            with self.subTest(status=status):
+                client = FakeRegistrations(registration(7, NAME))
+                client.delete_errors[7] = ObservationRefusal("FORGEJO_UNEXPECTED_STATUS", f"HTTP {status}")
+                result = self.pass_over(registration(7, NAME), client=client)
+                self.assertEqual(
+                    result["registration_cleanup"], self.report(failed=1, reasons={f"http_{status}": 1})
+                )
+                self.assertEqual(client.deletes, [7])
+
+    def test_a_failed_delete_is_not_retried_and_the_next_registration_is_tried(self):
+        self.ended(NAME, "op-a")
+        self.ended(OTHER, "op-b")
+        client = FakeRegistrations(registration(7, NAME), registration(8, OTHER))
+        client.delete_errors[7] = ObservationRefusal("FORGEJO_UNEXPECTED_STATUS", "HTTP 502")
+        result = self.pass_over(registration(7, NAME), registration(8, OTHER), client=client)
+        self.assertEqual(
+            result["registration_cleanup"], self.report(deleted=1, failed=1, reasons={"http_502": 1})
+        )
+        self.assertEqual(client.deletes, [7, 8])
+
+    def test_a_transport_error_is_a_failure_that_names_the_stable_reason_only(self):
+        self.ended(NAME, "op-a")
+        client = FakeRegistrations(registration(7, NAME))
+        client.read_errors[7] = ObservationRefusal("FORGEJO_UNREACHABLE", "connection to a private host failed")
+        result = self.pass_over(registration(7, NAME), client=client)
+        self.assertEqual(result["registration_cleanup"], self.report(failed=1, reasons={"forgejo_unreachable": 1}))
+        self.assertNotIn("private host", json.dumps(result))
+        self.assertEqual(client.deletes, [])
+
+    def test_an_exception_in_the_step_is_counted_and_never_reaches_the_pass(self):
+        self.ended(NAME, "op-a")
+        client = FakeRegistrations(registration(7, NAME))
+
+        def explode(runner_id):
+            raise RuntimeError("detail of the defect")
+
+        client.on_read = explode
+        result = self.pass_over(registration(7, NAME), client=client, observation=observation_demand())
+        self.assertEqual(
+            result["registration_cleanup"],
+            self.report(failed=1, reasons={"step_error": 1}, error="RuntimeError"),
+        )
+        self.assertNotIn("detail of the defect", json.dumps(result))
+        self.assertEqual(result["decision"], "launched")
+
+    def test_a_missing_cleanup_token_skips_every_registration_and_sends_nothing(self):
+        self.ended(NAME, "op-a")
+        self.ended(OTHER, "op-b")
+        rows = (registration(7, NAME), registration(8, OTHER))
+        transport = WriteTransport(rows)
+        result = self.pass_over(*rows, client=self.real_client(transport, environ={}), observation=observation_demand())
+        self.assertEqual(result["registration_cleanup"], self.report(skipped=2, reasons={"token_missing": 2}))
+        self.assertEqual(transport.requests, [])
+        self.assertEqual(result["decision"], "launched")
+        # The variable's name may be reported by the refusal; the result keeps the reason only.
+        self.assertNotIn(CLEANUP_ENV, json.dumps(result))
+
+    def test_a_malformed_cleanup_token_skips_the_registration_and_sends_nothing(self):
+        self.ended(NAME, "op-a")
+        transport = WriteTransport([registration(7, NAME)])
+        client = self.real_client(transport, environ={CLEANUP_ENV: "a token\nwith a line break"})
+        result = self.pass_over(registration(7, NAME), client=client)
+        self.assertEqual(result["registration_cleanup"], self.report(skipped=1, reasons={"token_invalid": 1}))
+        self.assertEqual(transport.requests, [])
+        self.assertNotIn("line break", json.dumps(result))
+
+    def test_the_real_client_sends_the_cleanup_token_alone_to_one_address(self):
+        self.ended(NAME, "op-a")
+        row = registration(7, NAME)
+        transport = WriteTransport([row])
+        environ = {CLEANUP_ENV: CLEANUP_SECRET, "CI_BURST_TEST_TOKEN": "queue-token-sentinel"}
+        result = self.pass_over(row, client=self.real_client(transport, environ))
+        address = "https://forgejo.example/api/v1/repos/owner/repo/actions/runners/7"
+        self.assertEqual([(method, url) for method, url, _ in transport.requests], [("GET", address), ("DELETE", address)])
+        for _, _, headers in transport.requests:
+            self.assertEqual(headers["Authorization"], "token " + CLEANUP_SECRET)
+        self.assertEqual(result["registration_cleanup"], self.report(deleted=1))
+        # The result carries counts and reasons: no token, no registration name, no address.
+        text = json.dumps(result)
+        for secret in (CLEANUP_SECRET, "queue-token-sentinel", NAME, address):
+            self.assertNotIn(secret, text)
+
+    def test_the_write_client_is_built_from_the_variable_name_and_only_when_a_candidate_needs_it(self):
+        row = registration(7, NAME)
+        with mock.patch("ci_burst.controller.ForgejoRegistrations") as built:
+            built.return_value = FakeRegistrations(row)
+            # No ended worker: nothing to re-read, so no client.
+            self.build(runners=runners_listing(row)).apply()
+            built.assert_not_called()
+            self.ended(NAME, "op-a")
+            self.build(runners=runners_listing(row)).apply()
+        built.assert_called_once_with(
+            self.config.forgejo.base_url,
+            self.config.forgejo.repository,
+            CLEANUP_ENV,
+            timeout_seconds=self.config.forgejo.timeout_seconds,
+            max_response_bytes=self.config.forgejo.max_response_bytes,
+        )
+        self.assertEqual(built.return_value.deletes, [7])
+
+    # -- the pass budget -------------------------------------------------------
+    def test_a_budget_below_the_forgejo_timeout_defers_the_step_without_a_request(self):
+        self.ended(NAME, "op-a")
+        config = self.cleanup_config(controller={"pass_deadline_seconds": 30}, forgejo={"timeout_seconds": 60})
+        result = self.pass_over(registration(7, NAME), config=config)
+        self.assertEqual(result["registration_cleanup"], self.report(deferred=True))
+        self.assertEqual(self.observer.runner_calls, 0)
+        self.assertNoRequest()
+
+    def test_a_slow_snapshot_leaves_no_budget_for_the_step(self):
+        self.ended(NAME, "op-a")
+        config = self.cleanup_config(controller={"pass_deadline_seconds": 30})
+        observer = FakeObserver(observation_empty(), runners=runners_listing(registration(7, NAME)))
+        read = observer.runners
+
+        def slow():
+            self.clock.advance(25)
+            return read()
+
+        observer.runners = slow
+        client = FakeRegistrations(registration(7, NAME))
+        result = self.build(registrations=client, observer=observer, config=config).apply()
+        self.assertTrue(result["fleet"]["available"])
+        self.assertEqual(result["registration_cleanup"], self.report(deferred=True))
+        self.assertEqual((client.reads, client.deletes), ([], []))
+
+    def test_the_budget_is_asked_again_before_each_request(self):
+        self.ended(NAME, "op-a")
+        self.ended(OTHER, "op-b")
+        rows = (registration(7, NAME), registration(8, OTHER))
+        client = FakeRegistrations(*rows)
+        client.on_read = lambda runner_id: self.clock.advance(25)
+        config = self.cleanup_config(controller={"pass_deadline_seconds": 30})
+        result = self.pass_over(*rows, client=client, config=config)
+        # The first re-read left too little time for its delete, and the second registration is not tried.
+        self.assertEqual(
+            result["registration_cleanup"], self.report(skipped=2, reasons={"deferred": 2}, deferred=True)
+        )
+        self.assertEqual((client.reads, client.deletes), ([7], []))
+
+    # -- a pass that does not reach the snapshot ----------------------------------
+    def test_a_refused_pass_runs_no_cleanup(self):
+        self.ended(NAME, "op-a")
+        row = registration(7, NAME)
+        refusal = ObservationRefusal("FORGEJO_UNREACHABLE", "read failed")
+        cases = {
+            "the queue read is refused": {"observer": FakeObserver(error=refusal, runners=runners_listing(row))},
+            "an owned instance has no record": {"aws": self.listing(instance(operation="unrecorded"))},
+        }
+        for label, options in cases.items():
+            with self.subTest(label):
+                client = FakeRegistrations(row)
+                result = self.build(registrations=client, runners=runners_listing(row), **options).apply()
+                self.assertEqual(result["decision"], "refused")
+                self.assertNotIn("registration_cleanup", result)
+                self.assertEqual((client.reads, client.deletes), ([], []))
+
+    def test_a_refused_admission_decision_still_runs_the_cleanup(self):
+        # The snapshot follows every decision that launches nothing, a refused admission included, and the step
+        # follows the snapshot: the cleanup does not depend on admission, and the decision stays the refusal.
+        config = self.cleanup_config(budget={"allowance": "0.50"}, controller={"max_instances": 4})
+        self.ended(NAME, "op-a")
+        self.seed(
+            state="running",
+            operation_id="live",
+            instance_id="i-live",
+            reservation=540_000,
+            age=self.PAST_THE_GRACE,
+        )
+        aws = self.listing(instance(instance_id="i-live", operation="live"))
+        result = self.pass_over(registration(7, NAME), observation=observation_demand(), aws=aws, config=config)
+        self.assertEqual(result["decision"], "refused")
+        self.assertIn("budget_allowance_exhausted", result["reasons"])
+        self.assertEqual(result["registration_cleanup"], self.report(deleted=1))
+        self.assertEqual(self.client.deletes, [7])
+
+    def test_a_refused_registration_list_leaves_no_candidate(self):
+        self.ended(NAME, "op-a")
+        client = FakeRegistrations(registration(7, NAME))
+        refusal = ObservationRefusal("FORGEJO_RUNNERS_UNKNOWN_STATUS", "runner 0 status is not recognized")
+        observer = FakeObserver(observation_empty(), runners_error=refusal)
+        result = self.build(registrations=client, observer=observer).apply()
+        self.assertFalse(result["fleet"]["available"])
+        self.assertEqual(result["registration_cleanup"], self.report())
+        self.assertEqual((client.reads, client.deletes), ([], []))
+
+    # -- plan ------------------------------------------------------------------
+    def test_plan_reports_the_candidates_and_never_builds_the_write_client(self):
+        self.ended(NAME, "op-a")
+        self.ended(OTHER, "op-b")
+        rows = (
+            registration(9, NAME),
+            registration(3, OTHER, ephemeral=False),
+            registration(5, "burst-ip-10-9-9-9"),
+        )
+        with mock.patch("ci_burst.controller.ForgejoRegistrations") as built:
+            controller = self.build(runners=runners_listing(*rows), observation=observation_demand())
+            result = controller.plan()
+        built.assert_not_called()
+        self.assertEqual(result["decision"], "would_launch")
+        self.assertEqual(
+            result["registration_cleanup"],
+            {"enabled": True, "cap": 20, "candidates": [9], "skipped": 1, "reasons": {"not_ephemeral": 1}},
+        )
+        # One read of the list, with the queue's own client; no re-read, no delete, no ledger write.
+        self.assertEqual(self.observer.runner_calls, 1)
+        self.assertEqual(self.aws.mutations(), [])
+        operations = self.reopened().operations()
+        self.assertEqual(sorted(operation.id for operation in operations), ["op-a", "op-b"])
+
+    def test_plan_with_an_injected_client_sends_it_nothing(self):
+        self.ended(NAME, "op-a")
+        row = registration(7, NAME)
+        client = FakeRegistrations(row)
+        result = self.build(registrations=client, runners=runners_listing(row)).plan()
+        self.assertEqual(result["registration_cleanup"]["candidates"], [7])
+        self.assertEqual((client.reads, client.deletes), ([], []))
+
+    def test_plan_with_the_cleanup_off_reads_no_registration_list(self):
+        self.ended(NAME, "op-a")
+        config = load(write_config(self.root))
+        controller = self.build(runners=runners_listing(registration(7, NAME)), config=config)
+        result = controller.plan()
+        self.assertNotIn("registration_cleanup", result)
+        self.assertEqual(self.observer.runner_calls, 0)
+
+    def test_plan_keeps_its_decision_when_the_list_read_is_refused(self):
+        refusal = ObservationRefusal("FORGEJO_UNREACHABLE", "slow")
+        observer = FakeObserver(observation_demand(), runners_error=refusal)
+        result = self.build(observer=observer).plan()
+        self.assertEqual(result["decision"], "would_launch")
+        self.assertEqual(
+            result["registration_cleanup"],
+            {"enabled": True, "cap": 20, "refusal": {"reason": "FORGEJO_UNREACHABLE", "detail": "slow"}},
+        )
+
+    # -- the name is recorded from the provider read ----------------------------
+    def test_the_first_listing_with_a_private_dns_name_records_the_runner_name(self):
+        aws = self.listing(self.live("op-live", "ip-10-0-0-1"))
+        self.pass_over(aws=aws)
+        self.assertEqual(self.reopened().operation("op-live").runner_name, NAME)
+
+    def test_a_resource_name_instance_records_its_identifier_as_the_name(self):
+        label = "i-0123456789abcdef0"
+        aws = self.listing(self.live("op-live", label))
+        self.pass_over(aws=aws)
+        self.assertEqual(self.reopened().operation("op-live").runner_name, "burst-" + label)
+
+    def test_a_recorded_name_is_not_overwritten_by_a_later_listing(self):
+        listed = self.live("op-live", "ip-10-0-0-1")
+        aws = self.listing(listed)
+        self.pass_over(aws=aws)
+        aws.instances_result = [replace(listed, private_dns_name=private_dns("ip-10-0-0-2"))]
+        self.pass_over(aws=aws)
+        self.assertEqual(self.reopened().operation("op-live").runner_name, NAME)
+
+    def test_a_name_that_was_unusable_at_first_is_recorded_when_a_later_listing_has_one(self):
+        listed = self.live("op-live", None)
+        aws = self.listing(listed)
+        self.pass_over(aws=aws)
+        self.assertIsNone(self.reopened().operation("op-live").runner_name)
+        aws.instances_result = [replace(listed, private_dns_name=private_dns("ip-10-0-0-1"))]
+        self.pass_over(aws=aws)
+        self.assertEqual(self.reopened().operation("op-live").runner_name, NAME)
+
+    def test_an_instance_without_a_usable_name_records_none_and_is_never_a_match(self):
+        unusable = {
+            "an absent name": None,
+            "an empty name": "",
+            "no ip label": private_dns("localhost"),
+            "three octets": private_dns("ip-10-0-0"),
+            "an uppercase label": private_dns("IP-10-0-0-1"),
+            "a trailing label": private_dns("ip-10-0-0-1-extra"),
+        }
+        for label, value in unusable.items():
+            with self.subTest(label):
+                operation_id = "op-" + label.replace(" ", "-")
+                listed = self.live(operation_id, None)
+                aws = self.listing(replace(listed, private_dns_name=value))
+                self.pass_over(registration(7, NAME), aws=aws)
+                self.assertIsNone(self.reopened().operation(operation_id).runner_name)
+                # The instance ends; with no name recorded it matches nothing, whatever the list holds.
+                aws.instances_result = [replace(listed, state="terminated", private_dns_name=value)]
+                result = self.pass_over(registration(7, NAME), aws=aws)
+                self.assertEqual(result["registration_cleanup"], self.report())
+                self.assertNoRequest()
+
+    def test_a_console_hostname_is_never_recorded_and_never_matches(self):
+        listed = self.live("op-live", None)
+        aws = self.listing(listed)
+        aws.consoles["i-op-live"] = "ci-burst: register name burst-ip-10-9-9-9\nhostname ip-10-9-9-9\n"
+        row = registration(7, "burst-ip-10-9-9-9")
+        self.pass_over(row, aws=aws)
+        aws.instances_result = [replace(listed, state="terminated")]
+        result = self.pass_over(row, aws=aws)
+        operation = self.reopened().operation("op-live")
+        self.assertEqual((operation.state, operation.detail), ("terminal", INSTANCE_TERMINATED))
+        self.assertIsNone(operation.runner_name)
+        self.assertEqual(result["registration_cleanup"], self.report())
+        self.assertNoRequest()
+        self.assertEqual([call for call in aws.calls if call[0] == "console_output"], [])
+
+    def test_the_registration_list_never_supplies_a_name(self):
+        listed = self.live("op-live", None)
+        aws = self.listing(listed)
+        self.pass_over(registration(7, NAME), aws=aws)
+        self.assertIsNone(self.reopened().operation("op-live").runner_name)
+
+    def test_the_name_is_recorded_even_when_the_pass_stops_before_the_decision(self):
+        aws = self.listing(self.live("op-live", "ip-10-0-0-1"))
+        observer = FakeObserver(error=ObservationRefusal("FORGEJO_UNREACHABLE", "read failed"))
+        result = self.build(aws=aws, observer=observer).apply()
+        self.assertEqual(result["decision"], "refused")
+        self.assertEqual(self.reopened().operation("op-live").runner_name, NAME)
+
+    def test_an_instance_first_listed_as_terminated_records_its_name_and_ends(self):
+        self.seed(state="uncertain", operation_id="op-lost", instance_id=None, age=self.PAST_THE_GRACE)
+        gone = instance(
+            instance_id="i-op-lost",
+            operation="op-lost",
+            state="terminated",
+            private_dns_name=private_dns("ip-10-0-0-1"),
+        )
+        result = self.pass_over(registration(7, NAME), aws=self.listing(gone))
+        operation = self.reopened().operation("op-lost")
+        self.assertEqual((operation.state, operation.detail), ("terminal", INSTANCE_TERMINATED))
+        self.assertEqual(operation.runner_name, NAME)
+        self.assertEqual(result["registration_cleanup"], self.report(deleted=1))
+
+    # -- one worker, from its launch to its cleanup -----------------------------
+    def test_a_worker_that_ends_without_a_job_is_cleaned_up_once_the_provider_reports_it_terminated(self):
+        listed = self.live("op-live", "ip-10-0-0-1")
+        aws = self.listing(listed)
+        row = registration(7, NAME)
+        # The worker runs and has registered, but has not connected: it looks like a leftover and is not one.
+        first = self.pass_over(row, aws=aws)
+        self.assertEqual(first["registration_cleanup"], self.report())
+        self.assertNoRequest()
+        self.assertEqual(self.reopened().operation("op-live").runner_name, NAME)
+        # The provider reports the instance terminated; the registration is still offline.
+        self.clock.advance(60)
+        aws.instances_result = [replace(listed, state="terminated")]
+        second = self.pass_over(row, aws=aws)
+        self.assertEqual(second["registration_cleanup"], self.report(deleted=1))
+        self.assertEqual((self.client.reads, self.client.deletes), ([7], [7]))
+        operation = self.reopened().operation("op-live")
+        self.assertEqual((operation.state, operation.detail), ("terminal", INSTANCE_TERMINATED))
+        # The registration is gone, so the next pass has nothing to do.
+        self.clock.advance(60)
+        third = self.pass_over(aws=aws)
+        self.assertEqual(third["registration_cleanup"], self.report())
+        self.assertNoRequest()
 
 
 if __name__ == "__main__":

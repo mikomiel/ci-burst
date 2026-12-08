@@ -2800,6 +2800,7 @@ class QueueWaitTests(ControllerCase):
     """
 
     WAIT = 300
+    GRACE = 300  # the default claim grace
 
     def setUp(self):
         super().setUp()
@@ -2939,6 +2940,27 @@ class QueueWaitTests(ControllerCase):
         self.assert_held(covered, 2, reason="awaiting_claim")
         self.assertEqual((covered["demand"], covered["recent_launches"]), (1, 1))
 
+    def test_a_slow_write_of_the_record_does_not_move_the_claim_grace(self):
+        # Job 0 has waited long enough and job 1 is new, so the pass writes the record. One worker is
+        # one second inside its grace; the write takes two, which would end the grace if it were read after.
+        old = int(self.clock.now) - self.WAIT
+        self.seen_path().write_text(json.dumps({"version": 1, "seen": {"0:1": old}}), encoding="utf-8")
+        self.seed(state="running", operation_id="covering", instance_id="i-covering", age=self.GRACE - 1)
+        self.aws.instances_result = [instance(instance_id="i-covering", operation="covering", state="running")]
+        created, replace = self.clock.now - (self.GRACE - 1), os.replace
+
+        def slow_replace(source, target):
+            self.clock.advance(2)
+            replace(source, target)
+
+        with mock.patch("ci_burst.export.os.replace", side_effect=slow_replace):
+            result = self.pass_of("apply", 0, 1)
+        self.assertGreaterEqual(self.clock.now - created, self.GRACE, "the write ended after the grace")
+        self.assertEqual(sorted(self.first_seen()["seen"]), ["0:1", "1:1"], "the pass wrote the record")
+        self.assertEqual((result["decision"], result["reasons"]), ("wait", ["awaiting_claim"]))
+        self.assertEqual((result["demand"], result["queue_wait_held"], result["recent_launches"]), (1, 1, 1))
+        self.assertEqual(self.aws.mutations(), [])
+
     def test_a_refused_queue_read_leaves_the_record_alone(self):
         self.pass_of("apply", 0)
         before = self.seen_path().read_bytes()
@@ -3028,6 +3050,22 @@ class QueueWaitTests(ControllerCase):
         self.assertEqual(self.seen_path().read_bytes(), before)
         self.assertEqual(temporary_files(), [])
         self.assertEqual(self.aws.mutations(), [])
+
+    def test_a_ledger_that_is_the_record_is_refused_before_anything_is_opened_read_or_written(self):
+        ledger = self.seen_path()
+        ledger.write_bytes(b"synthetic ledger")
+        link = self.root / "state.sqlite3"  # not named like the record, so the loader accepts it
+        link.symlink_to(ledger)
+        values = {"state": {"database": str(link)}, "controller": {"min_queue_wait_seconds": self.WAIT}}
+        config = load(write_config(self.root, config=values))
+        files = sorted(os.listdir(self.root))
+        for command in ("plan", "apply"):
+            with self.subTest(command=command):
+                with self.assertRaises(ConfigRefusal) as raised:
+                    getattr(self.build(observation=self.waiting(0), aws=self.aws, config=config), command)()
+                self.assertEqual(raised.exception.reason, "CONFIG_INVALID")
+                self.assertIn("state.database", raised.exception.detail)
+                self.assertEqual((ledger.read_bytes(), sorted(os.listdir(self.root))), (b"synthetic ledger", files))
 
 
 class FutileLaunchTests(ControllerCase):

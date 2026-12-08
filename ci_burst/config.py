@@ -69,6 +69,10 @@ _MAX_INSTANCE_TYPES = 4
 #: literal; a test compares the two. ``apply`` admits only under it (``Config.require_worker_lifetime``, #138).
 WORKER_LIFETIME_SECONDS = 3600
 
+#: The queue-wait record, beside the scaling ledger (``Controller._queue_wait`` owns its format). The ledger may
+#: not have this name while ``controller.min_queue_wait_seconds`` is above zero: ``apply`` would replace it.
+QUEUE_SEEN_FILE = "queue-seen.json"
+
 #: How many basis paths one image build may hash. Each path is one raw read
 #: from the forge before any build starts, so the bound keeps that predictable.
 _MAX_BASIS_PATHS = 32
@@ -870,6 +874,12 @@ def loads(text, path):
     database = Path(_string(state_table, "database", "state"))
     if not database.is_absolute():
         database = (config_path.parent / database).resolve()
+    if controller.min_queue_wait_seconds and database.name == QUEUE_SEEN_FILE:
+        _fail(
+            "state.database",
+            f"must not be named {QUEUE_SEEN_FILE} while controller.min_queue_wait_seconds is above 0: "
+            "the queue wait writes its record there",
+        )
     state = StateConfig(database=database)
 
     return Config(

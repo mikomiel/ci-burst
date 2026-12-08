@@ -89,7 +89,12 @@ pass reports `queue_seen_reset`; a file that cannot be written refuses the pass
 (`QUEUE_SEEN_UNWRITABLE`). `demand` counts the jobs that have waited long enough
 and `queue_wait_held` the rest; with none old enough the decision waits with
 `queue_wait_not_reached`. With the default `0` the file is not read or written
-and no field is added.
+and no field is added. Above `0`, the loader refuses a `state.database` named
+`queue-seen.json`, and `plan` and `apply` refuse a ledger path that resolves to it
+before they open or write anything (`CONFIG_INVALID`). The hold is meant to lower, on
+average, the launches that short waits cause. It does not guarantee fewer launches in
+every sequence: a persistent runner that takes a long job can leave short jobs to age
+into demand.
 
 The optional `[image]` tables configure the automated warm-image build and are
 absent by default. [deployment.md](deployment.md#the-image-tables-optional) owns

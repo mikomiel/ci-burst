@@ -23,6 +23,9 @@ resolution is one apply interval (about 60 seconds).
   launch; otherwise every pass would see every job as new and never launch.
 - Only held jobs: `wait` with `queue_wait_not_reached`, after `slot_busy`; a job first
   seen while the slot is busy still starts its wait.
+- A ledger named `queue-seen.json` is refused at load while N is above 0; `plan` and
+  `apply` refuse a ledger path that resolves to it before they open or write anything.
+- One clock reading per pass ages held jobs and claim grace; a slow write moves neither.
 
 ## Trust, alternatives and gaps
 

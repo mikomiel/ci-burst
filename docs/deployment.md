@@ -507,8 +507,9 @@ pass_deadline_seconds = 240
 # running covers one waiting job for this long, so the next pass does not launch
 # another worker for the same job.
 claim_grace_seconds = 300
-# Optional, integer 0..3600, default 0 (off). A burst worker takes a queued job
-# only after it has waited this long, so persistent runners absorb short waits.
+# Optional, integer 0..3600, default 0 (off). A waiting job counts as demand for a
+# launch only after it has waited this long, so persistent runners can absorb short
+# waits. Forgejo, not ci-burst, decides which matching job a started worker claims.
 min_queue_wait_seconds = 0
 
 [aws]

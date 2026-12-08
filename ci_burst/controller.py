@@ -41,10 +41,10 @@ from .aws import (
     Template,
     is_capacity_failure,
 )
-from .config import ZoneCandidate
+from .config import QUEUE_SEEN_FILE, ZoneCandidate
 from .cost import CostModel
 from .credit import evidence as credit_evidence
-from .errors import DeadlineRefusal, PASS_DEADLINE_EXCEEDED, ProviderRefusal, Refusal, StateRefusal
+from .errors import ConfigRefusal, DeadlineRefusal, PASS_DEADLINE_EXCEEDED, ProviderRefusal, Refusal, StateRefusal
 from .export import _write_atomic, default_record_path
 from .forgejo import ForgejoObserver
 from .launch_evidence import read_launch_evidence
@@ -101,7 +101,6 @@ COVERING_STATES = ("starting", "running")
 
 #: When the controller first saw each waiting job, beside the ledger: the record of the
 #: ``controller.min_queue_wait_seconds`` hold (``Controller._queue_wait``).
-QUEUE_SEEN_FILE = "queue-seen.json"
 QUEUE_SEEN_VERSION = 1
 
 COST_SCOPE_NOTE = (
@@ -218,6 +217,7 @@ class Controller:
             self.ledger.close()
 
     def _plan(self):
+        self._require_record_apart_from_ledger()
         result = self._base("plan")
         result["inventory_note"] = "apply reconciles the cloud inventory; plan reads only durable state"
         state = self._read_state(required=False)
@@ -244,8 +244,9 @@ class Controller:
             result["decision"] = "refused"
             return result
         result["observation"] = observation.as_dict()
-        held = self._queue_wait(observation, result, record=False)
-        decision, _ = self._decide(observation, slot, recorded, held=held)
+        aged_at = self.clock()
+        held = self._queue_wait(observation, result, aged_at, record=False)
+        decision, _ = self._decide(observation, slot, recorded, aged_at, held=held)
         result.update(decision)
         if result["decision"] == "launch_ready":
             result["decision"] = "would_launch"
@@ -258,6 +259,7 @@ class Controller:
         # Before the writer lock and the ledger: an intent recorded or resent under another lifetime would carry an
         # expiry that the worker's own timers do not keep (#138).
         self.config.require_worker_lifetime()
+        self._require_record_apart_from_ledger()
         deadline = self.clock() + self.config.controller.pass_deadline_seconds
         # The writer lock precedes the connect: an earlier-schema file is copied
         # and upgraded by that connect, and that mutation may not race a second
@@ -323,9 +325,11 @@ class Controller:
             result["observation"] = observation.as_dict()
             # Before the decision, whatever it ends in: a job first seen while the slot is busy
             # still starts its wait.
-            held = self._queue_wait(observation, result, record=True)
+            # One reading ages the wait and the claim grace, so the write cannot move the grace boundary.
+            aged_at = self.clock()
+            held = self._queue_wait(observation, result, aged_at, record=True)
             try:
-                decision, plans = self._decide(observation, slot, recorded, deadline=deadline, held=held)
+                decision, plans = self._decide(observation, slot, recorded, aged_at, deadline=deadline, held=held)
             except DeadlineRefusal:
                 return self._deferred(result, PHASE_ADMISSION)
             # Every earlier mutating phase returns on its own action and the
@@ -712,23 +716,29 @@ class Controller:
                 plans.append(CandidatePlan(candidate, instance_type, template, quote, None))
         return plans
 
-    def _recent_launches(self, slot):
+    def _recent_launches(self, slot, aged_at):
         """Count the launches that each still cover one waiting job.
 
         A launch is recent while its operation is booting or running and was
         created less than the claim grace ago. The age is the ledger's own
-        creation time against the controller clock, so a restart neither
+        creation time against ``aged_at``, so a restart neither
         forgets a launch nor extends its grace.
         """
-        now = self.clock()
         grace = self.config.controller.claim_grace_seconds
         return sum(
             1
             for operation in slot["operations"]
-            if operation["state"] in COVERING_STATES and now - operation["created_at"] < grace
+            if operation["state"] in COVERING_STATES and aged_at - operation["created_at"] < grace
         )
 
-    def _queue_wait(self, observation, result, *, record):
+    def _require_record_apart_from_ledger(self):
+        """Refuse a ledger that resolves to the queue-wait record (``loads`` refuses its name) before anything opens."""
+        ledger = self.config.state.database
+        path = ledger.parent / QUEUE_SEEN_FILE
+        if self.config.controller.min_queue_wait_seconds and path.resolve() == ledger.resolve():
+            raise ConfigRefusal("CONFIG_INVALID", f"state.database: resolves to the queue-wait file {QUEUE_SEEN_FILE}")
+
+    def _queue_wait(self, observation, result, aged_at, *, record):
         """Count the waiting jobs that have not yet waited ``min_queue_wait_seconds``.
 
         Forgejo gives a job no queued-at time, so the controller keeps the time of the pass that first
@@ -746,7 +756,7 @@ class Controller:
         wait = self.config.controller.min_queue_wait_seconds
         if wait == 0:
             return 0
-        now = int(self.clock())
+        now = int(aged_at)
         path = self.config.state.database.parent / QUEUE_SEEN_FILE
         stored = _read_queue_seen(path)
         if stored is None:
@@ -761,20 +771,21 @@ class Controller:
                 raise StateRefusal("QUEUE_SEEN_UNWRITABLE", type(error).__name__) from None
         return sum(1 for key in keys if now - seen[key] < wait)
 
-    def _decide(self, observation, slot, recorded, *, deadline=None, held=0):
+    def _decide(self, observation, slot, recorded, aged_at, *, deadline=None, held=0):
         """Return the decision block and the ordered candidate plans behind it.
 
         ``recorded`` is the ledger's operations of this scope, from the
         operation identifier to its instance identifier (``_recorded_operations``).
         ``held`` is how many of the waiting jobs the queue-wait hold keeps back
         (``_queue_wait``); ``demand`` counts the rest.
+        ``aged_at`` is the one clock reading that the hold and the claim grace age by.
         """
         self._check_deadline(deadline, PHASE_ADMISSION)
         reasons, notes = [], []
         limit = slot["limit"]
         instances = slot["instances"]
         free = limit - instances
-        recent = self._recent_launches(slot)
+        recent = self._recent_launches(slot, aged_at)
         demand = observation.demand - held
         decision = {
             "reasons": reasons,

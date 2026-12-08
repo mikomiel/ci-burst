@@ -102,9 +102,9 @@ The command MUST persist what it has already emitted, MUST prune those per-insta
 - **AND** the textfile carries no total that the record lacks
 
 #### Scenario: The modification time is the brake's freshness signal
-- **WHEN** a save of a run completes, that is the record and then the metrics textfile are replaced, even when nothing changed
-- **THEN** the command MUST advance the record's modification time as the last step of that save, because that time is the brake's freshness signal
-- **AND** a run that fails before its first completed save MUST NOT advance it, and a later save that fails keeps the time of the last completed one
+- **WHEN** a save of a run has replaced the record and then the metrics textfile, even when nothing changed
+- **THEN** the command MUST then advance the record's modification time, because that time is the brake's freshness signal
+- **AND** each save writes the record under the time it starts from: for the first save the time of the record that the run read, or the epoch when it read none, and for a later save the time that the previous save advanced to, so a save that stops before it advances the time leaves that starting time
 - **AND** that time marks the command's own saves, which repeated reads can follow within the same run, and does not mark the publication of the metrics textfile into the collector's directory, which the unit that runs the command does afterwards
 
 #### Scenario: The record's format changes
@@ -132,14 +132,14 @@ The command MUST persist what it has already emitted, MUST prune those per-insta
 - **AND** the run published its events before it saved the record, so the next run does not emit them again
 
 #### Scenario: A run that cannot write the record does not replace the textfile
-- **WHEN** a run cannot replace the record, so the command exits 1
+- **WHEN** the first save of a run cannot replace the record, so the command exits 1
 - **THEN** the command has not replaced the metrics textfile, so no collector reads a total that the record lacks, whether it reads the `--metrics-file` that the command writes itself or the copy that the shipped unit publishes
 - **AND** the record keeps its modification time and ages, so the brake sees it as `stale` after 600 seconds
 - **AND** the shipped unit does not publish the textfile into the collector's directory, because that step follows only a successful command, so the collector's last-run timestamp does not advance either
 
 #### Scenario: A run that stops after it replaced the textfile cannot lower a counter
 - **WHEN** a run replaces the metrics textfile and then cannot advance the record's modification time, or stops before it does
-- **THEN** the record already holds the totals of that textfile, under the modification time that it had before that save, so the brake sees it as `stale` after 600 seconds
+- **THEN** the record already holds the totals of that textfile, under the time that save started from, so it ages from that time and the brake sees it as `stale` once 600 seconds have passed since then
 - **AND** a later run writes totals that are not lower, even when a worker has left the provider's inventory in between
 
 #### Scenario: A run that read its record and cannot write its textfile cannot lower a counter
@@ -149,8 +149,8 @@ The command MUST persist what it has already emitted, MUST prune those per-insta
 
 #### Scenario: A later save fails after a completed save
 - **WHEN** a run completed its first save and an error then stops a later save of its repeated reads
-- **THEN** the record's modification time is that of the last save that advanced it
-- **AND** the command reports success with the note `console_retry_failed`
+- **THEN** the command reports success with the note `console_retry_failed`
+- **AND** the record's modification time is the one that the last advance that ran set
 
 #### Scenario: A record that cannot be read restarts the counters
 - **WHEN** a record exists and the run cannot read it: a read fails, even for a moment, or the path holds a link or a FIFO
@@ -160,8 +160,9 @@ The command MUST persist what it has already emitted, MUST prune those per-insta
 - **AND** the record carries neither the records nor the modification time of a link's target
 
 #### Scenario: An event file that cannot be read fails the run
-- **WHEN** the event file exists and the run cannot read it, or the path holds a link, a FIFO or a directory, whether or not the run has new events
+- **WHEN** the event file exists and the first save of a run cannot read it, or the path holds a link, a FIFO or a directory, whether or not the run has new events
 - **THEN** the command exits 1 before it replaces the event file, the record or the textfile
+- **AND** when a later save cannot read it, that save replaces none of them and the command reports success with the note `console_retry_failed`
 - **AND** it opens the path without blocking, so a FIFO with no writer cannot stop it
 - **AND** only a missing event file is an empty stream
 

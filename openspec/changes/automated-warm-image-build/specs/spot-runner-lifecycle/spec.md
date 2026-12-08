@@ -25,9 +25,10 @@ Live provisioning MUST use an operator-prepared launch template with an explicit
 - **THEN** the controller creates no image, snapshot, builder instance, launch-template version or staged archive
 
 #### Scenario: Image creation with opt-in
-- **WHEN** the operator has set `[image].enabled = true`
-- **THEN** the controller MAY create, tag and delete worker images, their snapshots, tagged builder instances and non-default launch-template versions
-- **AND** it MAY stage and delete a source archive under an operator-provided private bucket prefix, under the `image-build` capability
+- **WHEN** the operator has set `[image].enabled = true` and an `image-build` command runs
+- **THEN** that command MAY create, tag and delete worker images, their snapshots, tagged builder instances and non-default launch-template versions
+- **AND** it MAY stage and delete a source archive under an operator-provided private bucket prefix
+- **AND** the scaling commands create none of these
 
 #### Scenario: A timer does not move the pin
 - **WHEN** a timer runs

@@ -38,6 +38,7 @@ no cleanup on any host.
 - [x] 3.4 `npm run check:policy` and `npm run check:spec` pass.
 - [x] 3.5 Operator: clean the already-full host under HB-3340 part (1), then
   install the refreshed script on both state hosts. Not a source task.
-  Recorded on 2026-12-07: both state hosts run the refreshed script, and the
-  reaper host keeps only the declared set (`latest`, `previous` and the most
-  recent build tags) after the 0.13.x promotions.
+  Recorded: the already-full host was cleaned on 2026-11-25 before the
+  refreshed script was installed on both state hosts. On 2026-12-08, after the
+  0.13.x promotions, each state host held exactly `latest`, `previous` and the
+  three most recent build tags.

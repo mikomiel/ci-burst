@@ -1,10 +1,12 @@
 # image-refresh Specification
 
 ## Purpose
-Keep a bounded, declared set of image tags on each state host after a
-promotion. The refresh loop removes only build tags outside that set, never
-removes the running or rollback image, and fails closed when it cannot read the
-state that names the retained refs.
+After a pass that proves the serving image, keep each state host's image tags
+to an explicit set: the named refs, the running and rollback images, and a
+bounded window of recent builds. The refresh loop removes only this
+deployment's build tags outside that set and prunes only its own dangling
+images. It fails closed when it cannot read the state that names the retained
+refs.
 
 ## Requirements
 

@@ -382,6 +382,9 @@ instance identifiers and 32-character hexadecimal operation identifiers.
   confirm that the export unit runs on its timer and writes the record where the
   apply unit reads it, so `launch_evidence` reports `fresh`, not `missing` or
   `unreadable`.
+  Recorded on 2026-12-07: the export unit is started by its timer, which is
+  active and is the unit's only trigger, and `apply` read the record it writes
+  as `fresh`.
 - [x] 6.2 Not a source task. Observe for 24 hours that `launch_evidence` stays
   `fresh` and the gate stays open on a healthy pool, then record the result.
   Recorded on 2026-12-07 on release 0.13.x: every apply pass of the preceding

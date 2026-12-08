@@ -210,6 +210,22 @@ class CliTests(unittest.TestCase):
         self.assertEqual((code, payload), (0, {"decision": "disabled"}))
         self.assertFalse((self.root / "registrations.json").exists())
 
+    def test_an_abbreviated_apply_is_a_usage_error_and_neither_reap_nor_prune_runs(self):
+        config = str(write_config(self.root))
+        targets = {"reap": "ci_burst.cli.Controller", "prune-registrations": "ci_burst.registration_prune.prune"}
+        for command, target in targets.items():
+            for flag in ("--app", "--appl"):
+                with self.subTest(command=command, flag=flag), mock.patch(target) as called:
+                    with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:
+                        main([command, "--config", config, flag])
+                    self.assertEqual((raised.exception.code, called.mock_calls), (2, []))
+
+    def test_an_abbreviated_mutating_image_flag_is_a_usage_error(self):
+        for argv in (["image", "run", "--app"], ["image", "promote", "--w"], ["image", "status", "--ref"]):
+            with self.subTest(argv=argv), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:
+                build_parser().parse_args([*argv, "--config", "deployment.toml"])
+            self.assertEqual(raised.exception.code, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

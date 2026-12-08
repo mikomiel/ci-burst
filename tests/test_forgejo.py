@@ -1598,7 +1598,7 @@ class RegistrationClientTests(unittest.TestCase):
         transport = WriteTransport(body=json.dumps(listed(17)).encode())
         client = self.client(transport)
         self.assertEqual(client.read(17), Registration(17, "uuid-17", "burst-host-a", "offline", True))
-        self.assertIsNone(client.delete(17))
+        self.assertIs(client.delete(17), True)
         self.assertEqual((len(transport.calls), len(transport.deletes)), (1, 1))
         for url, headers in transport.calls + transport.deletes:
             self.assertEqual(url, "https://forgejo.example/api/v1/repos/owner/repo/actions/runners/17")
@@ -1611,7 +1611,7 @@ class RegistrationClientTests(unittest.TestCase):
     def test_a_404_means_gone_and_every_other_failure_is_refused_as_it_is(self):
         gone = WriteTransport(error=status_refusal(404), delete_error=status_refusal(404))
         self.assertIsNone(self.client(gone).read(17))
-        self.assertIsNone(self.client(gone).delete(17))
+        self.assertIs(self.client(gone).delete(17), False)
         for failure in (status_refusal(403), status_refusal(500), ObservationRefusal("FORGEJO_UNAVAILABLE", "x")):
             for call in ("read", "delete"):
                 with self.subTest(call=call, failure=failure.detail):

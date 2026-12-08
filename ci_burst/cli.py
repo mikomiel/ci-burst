@@ -46,10 +46,13 @@ def build_parser():
     for name in ("plan", "apply", "status"):
         command = commands.add_parser(name)
         command.add_argument("--config", required=True, help="path to the deployment TOML file")
-    reap = commands.add_parser("reap", help="independent expiry cleanup; never launches")
+    # These two take a flag that mutates: `--app` must be a usage error, never read as `--apply`.
+    reap = commands.add_parser("reap", help="independent expiry cleanup; never launches", allow_abbrev=False)
     reap.add_argument("--config", required=True, help="path to the deployment TOML file")
     reap.add_argument("--apply", action="store_true", help="request termination of expired owned instances")
-    prune = commands.add_parser("prune-registrations", help="delete the offline registrations of ended workers")
+    prune = commands.add_parser(
+        "prune-registrations", help="delete the offline registrations of ended workers", allow_abbrev=False
+    )
     prune.add_argument("--config", required=True, help="path to the deployment TOML file")
     prune.add_argument("--apply", action="store_true", help="delete them; without it, a dry run")
     export = commands.add_parser(
@@ -77,7 +80,7 @@ def _add_image_parser(commands):
     image_commands = group.add_subparsers(dest="image_command", required=True)
 
     def add(name, **kwargs):
-        command = image_commands.add_parser(name, **kwargs)
+        command = image_commands.add_parser(name, allow_abbrev=False, **kwargs)
         command.add_argument("--config", required=True, help="path to the deployment TOML file")
         return command
 

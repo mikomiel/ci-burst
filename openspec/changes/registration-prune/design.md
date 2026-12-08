@@ -57,3 +57,6 @@ returns with another uuid does the same, and the second read refuses a uuid that
   `--apply`. A refusal there ends that run as `prune_failed`.
 - The job checks neither `forgejo.qualification` nor the lifetime check that `apply` makes. The
   dry-run default and the operator's drop-in are its only gates.
+- The job assumes that a worker that has already started created every `burst-` registration. A
+  credential created ahead of launch can age past the threshold before its worker starts, so do not
+  enable `[registration_cleanup]` with pre-created credentials (`docs/runner-setup.md`).

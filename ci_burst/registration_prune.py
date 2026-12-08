@@ -100,13 +100,16 @@ def _first_seen(registration, stored, now):
 
 
 def _delete(chosen, client, tracked, report):
-    """Read each registration again by id and delete it; the first refusal ends the loop."""
+    """Read each registration again by id and delete it; the first refusal ends the loop.
+
+    A delete that answers 404 did not delete it: the registration is ``skipped`` as ``gone``.
+    """
     for registration in chosen:
         try:
             current = client.read(registration.id)
             reason = _skip_reason(registration, current)
-            if reason is None:
-                client.delete(registration.id)
+            if reason is None and not client.delete(registration.id):
+                reason = "gone"
         except ObservationRefusal as refusal:
             report["failed"][str(registration.id)] = refusal.as_dict()
             return

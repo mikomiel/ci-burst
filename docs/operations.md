@@ -584,6 +584,10 @@ candidate is ephemeral, offline, named `burst-...`, and first seen at least
 `WORKER_LIFETIME_SECONDS` (3600) plus `margin_seconds` ago. A worker alive at first
 sight ends within the lifetime (the bootstrap arms a hard stop and `reap` terminates
 expired instances), and a reused name or an id with another uuid starts a new clock.
+The rule assumes that a worker that has already started created every `burst-`
+registration, so do not enable `[registration_cleanup]` with pre-created runner
+credentials: a credential created ahead of launch can age past the threshold before
+its worker starts ([runner-setup.md](runner-setup.md#alternative-pre-registered-runner-credentials)).
 With the table, the loader refuses a `state.database` named `registrations.json`.
 
 Without `--apply` the job deletes nothing and reports `would_delete`. With it, the

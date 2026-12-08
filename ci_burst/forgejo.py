@@ -728,12 +728,14 @@ class ForgejoRegistrations:
         return _registration(_decode_json(body, "FORGEJO_RUNNERS_INVALID_JSON"), runner_id)
 
     def delete(self, runner_id):
-        """Delete the registration; a 404 means it is already gone and is not an error."""
+        """Return ``True`` when the server deleted the registration, ``False`` on a 404: it was already gone."""
         try:
             self._transport.delete(self._api(runner_id), self._headers())
         except ObservationRefusal as refusal:
             if not _not_found(refusal):
                 raise
+            return False
+        return True
 
     def _api(self, runner_id):
         if type(runner_id) is not int or runner_id < 1:

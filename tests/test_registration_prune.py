@@ -135,6 +135,14 @@ class PruneTests(unittest.TestCase):
                 # A registration that is gone is forgotten; any other keeps its clock.
                 self.assertEqual("1" in self.stored(), reason != "gone")
 
+    def test_apply_reports_a_delete_that_finds_the_registration_gone_as_skipped_and_goes_on(self):
+        self.seed(id1=THRESHOLD + 1, id2=THRESHOLD)
+        client = writer(reg(1), reg(2))
+        client.delete.side_effect = [False, True]  # id 1 answers 404 to the delete, id 2 is deleted
+        report = self.run_prune(listing(reg(1), reg(2)), client, apply=True)
+        self.assertEqual((report["skipped"], report["deleted"], report["decision"]), ({"1": "gone"}, [2], "pruned"))
+        self.assertEqual((client.delete.call_args_list, self.stored()), ([mock.call(1), mock.call(2)], {}))
+
     def test_apply_skips_an_answer_for_another_id_even_when_its_uuid_matches(self):
         self.seed(id1=THRESHOLD)
         client = mock.Mock(read=mock.Mock(return_value=reg(2, uuid="uuid-1")), delete=mock.Mock())

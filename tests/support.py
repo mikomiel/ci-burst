@@ -282,8 +282,10 @@ class FakeRegistrations:
         self.read_errors = {}
         self.delete_errors = {}
         self.on_read = None
+        self.deadlines = []
 
-    def read(self, runner_id):
+    def read(self, runner_id, deadline=None):
+        self.deadlines.append(deadline)
         self.reads.append(runner_id)
         if self.on_read is not None:
             self.on_read(runner_id)
@@ -291,7 +293,8 @@ class FakeRegistrations:
             raise self.read_errors[runner_id]
         return self.rows.get(runner_id)
 
-    def delete(self, runner_id):
+    def delete(self, runner_id, deadline=None):
+        self.deadlines.append(deadline)
         self.deletes.append(runner_id)
         if runner_id in self.delete_errors:
             raise self.delete_errors[runner_id]

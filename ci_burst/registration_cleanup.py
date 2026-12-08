@@ -21,7 +21,7 @@ import re
 from collections import Counter
 
 from .aws import RUNNER_NAME_PREFIX
-from .errors import ObservationRefusal
+from .errors import DeadlineRefusal, ObservationRefusal
 from .ledger import INSTANCE_TERMINATED, NONTERMINAL
 
 #: Refusals of a re-read that skip the registration instead of failing it: the
@@ -85,7 +85,10 @@ def select(registrations, operations, instances=()):
     them ended, and a name that a live worker holds is ``name_in_use`` whatever
     else recorded it. A worker has ended when its operation is
     terminal because the provider reported the instance ``terminated``; a worker
-    that merely aged out of the provider's listing has not.
+    that merely aged out of the provider's listing has not. A listed instance that
+    is not terminated and derives no name may have reused an ended worker's
+    address and registered under its name, so while one exists no registration
+    that would be a candidate is: each is skipped as ``identity_unknown``.
     """
     ended = set()
     in_use = set()
@@ -104,6 +107,8 @@ def select(registrations, operations, instances=()):
         for instance in instances
         if instance.state != "terminated" and instance.runner_name is not None
     )
+    # A live worker with no usable name may have reused an ended worker's address and registered under its name.
+    unnamed_live = any(instance.state != "terminated" and instance.runner_name is None for instance in instances)
     listed = Counter(registration.name for registration in registrations)
     candidates, skips = [], []
     for registration in registrations:
@@ -121,6 +126,8 @@ def select(registrations, operations, instances=()):
             reason = "name_in_use"
         elif registration.status != "offline":
             reason = "not_offline"
+        elif unnamed_live:
+            reason = "identity_unknown"
         else:
             candidates.append(registration)
             continue
@@ -139,16 +146,17 @@ def decide(report, registrations, operations, instances=()):
     return wanted
 
 
-def run(client, wanted, report, has_time):
+def run(client, wanted, report, has_time, deadline=None):
     """Re-read and delete each wanted registration, counting the outcome of every one.
 
     ``has_time`` is asked before each request; once it answers no, this
-    registration and every one after it are skipped as ``deferred``. A token that
+    registration and every one after it are skipped as ``deferred``; so is the
+    registration whose request the wall clock ``deadline`` cut off. A token that
     is missing or malformed stops the step the same way, because it fails every
     registration alike. Nothing is retried within the pass.
     """
     for index, registration in enumerate(wanted):
-        kind, reason = _attempt(client, registration, has_time)
+        kind, reason = _attempt(client, registration, has_time, deadline)
         _count(report, kind, reason)
         if reason in _STOPS:
             _count(report, "skipped", reason, len(wanted) - index - 1)
@@ -157,11 +165,13 @@ def run(client, wanted, report, has_time):
             return
 
 
-def _attempt(client, registration, has_time):
+def _attempt(client, registration, has_time, deadline):
     if not has_time():
         return "skipped", "deferred"
     try:
-        current = client.read(registration.id)
+        current = client.read(registration.id, deadline=deadline)
+    except DeadlineRefusal:
+        return "skipped", "deferred"
     except ObservationRefusal as refusal:
         return _refused(refusal)
     if current is None:
@@ -174,7 +184,9 @@ def _attempt(client, registration, has_time):
     if not has_time():
         return "skipped", "deferred"
     try:
-        client.delete(registration.id)
+        client.delete(registration.id, deadline=deadline)
+    except DeadlineRefusal:
+        return "skipped", "deferred"
     except ObservationRefusal as refusal:
         return _refused(refusal)
     return "deleted", None

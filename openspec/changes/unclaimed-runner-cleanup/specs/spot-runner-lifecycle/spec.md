@@ -46,6 +46,11 @@ While the provider lists an owned instance, `apply` MUST record the runner name 
 - **THEN** the registration is skipped
 - **AND** the result reports the reason `name_in_use`
 
+#### Scenario: A live worker has no usable name
+- **WHEN** a listed instance that is not terminated derives no runner name
+- **THEN** no registration is deleted in that pass
+- **AND** the result reports the reason `identity_unknown`
+
 #### Scenario: The name is not unique
 - **WHEN** two registrations carry the same name
 - **THEN** neither is deleted

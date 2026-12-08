@@ -656,6 +656,7 @@ class Controller:
                         wanted,
                         report,
                         lambda: self._request_time_left(deadline),
+                        deadline,
                     )
         except Exception as error:  # noqa: BLE001 - no failure of this step may change the pass
             registration_cleanup.fail(report, error)

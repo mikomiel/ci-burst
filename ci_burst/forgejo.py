@@ -175,7 +175,7 @@ class UrllibTransport:
         self._limit = max_response_bytes
         self._clock = clock
 
-    def get(self, url, headers):
+    def get(self, url, headers, deadline=None):
         """Return the body of a 200 response of at most ``max_response_bytes``.
 
         The refusals, in the order they are judged:
@@ -188,33 +188,79 @@ class UrllibTransport:
         * the body ended before the response said it would:
           ``FORGEJO_RESPONSE_TRUNCATED`` for fewer bytes than ``Content-Length``
           promised, ``FORGEJO_UNAVAILABLE`` for an incomplete chunked body.
-        """
-        return self._exchange("GET", url, headers, 200)
 
-    def delete(self, url, headers):
+        With a ``deadline``, the absolute time that ``stream`` takes, the whole
+        exchange is also bounded by the wall clock and a request that it cuts
+        off is a ``DeadlineRefusal``; without one the socket timeout alone
+        bounds each receive.
+        """
+        return self._exchange("GET", url, headers, 200, deadline)
+
+    def delete(self, url, headers, deadline=None):
         """Send one DELETE; only a 204 answer succeeds.
 
         The refusals are those of ``get`` with 204 as the accepted status: a
         redirect, any error status, a transport failure and a body that is over
-        the bound or ends early all refuse. Nothing is retried here.
+        the bound or ends early all refuse, and ``deadline`` bounds the request
+        as it does for ``get``. Nothing is retried here.
         """
-        self._exchange("DELETE", url, headers, 204)
+        self._exchange("DELETE", url, headers, 204, deadline)
 
-    def _exchange(self, method, url, headers, accepted):
-        request = _request(urllib.request.Request, url, headers=headers, method=method)
+    def _exchange(self, method, url, headers, accepted, deadline=None):
+        request, timeout, watchdog, expired = self._watched(method, url, headers, deadline, "forgejo request")
+        if watchdog is not None:
+            watchdog.start()
         try:
-            with self._open(request) as response:
+            # The socket timeout is cut to the time left only with a deadline.
+            opening = self._open(request) if watchdog is None else self._open(request, timeout)
+            with opening as response:
                 status = response.status
                 framing = _Framing(response)
                 body = response.read(self._limit + 1)
+            if len(body) > self._limit:
+                raise ObservationRefusal("FORGEJO_RESPONSE_TOO_LARGE", f"limit {self._limit} bytes")
+            if status != accepted:
+                raise ObservationRefusal("FORGEJO_UNEXPECTED_STATUS", f"HTTP {status}")
+            try:
+                framing.require_complete(len(body), "FORGEJO_RESPONSE_TRUNCATED")
+            except ObservationRefusal:
+                # A shut-down socket often reads as a clean end of body: a cut-off is not a short body.
+                if expired():
+                    raise DeadlineRefusal("forgejo request") from None
+                raise
         except _CUT_OFF as error:
+            if expired():
+                raise DeadlineRefusal("forgejo request") from None
             raise _transport_refusal(error) from None
-        if len(body) > self._limit:
-            raise ObservationRefusal("FORGEJO_RESPONSE_TOO_LARGE", f"limit {self._limit} bytes")
-        if status != accepted:
-            raise ObservationRefusal("FORGEJO_UNEXPECTED_STATUS", f"HTTP {status}")
-        framing.require_complete(len(body), "FORGEJO_RESPONSE_TRUNCATED")
+        finally:
+            if watchdog is not None:
+                watchdog.cancel()
         return body
+
+    def _watched(self, method, url, headers, deadline, detail):
+        """Build one GET or DELETE request and, with a ``deadline``, the watchdog that bounds it.
+
+        Return ``(request, timeout, watchdog, expired)``: the watchdog is ``None``
+        without a deadline, and the caller starts it. A deadline that has passed
+        refuses with ``DeadlineRefusal(detail)`` before any request is built.
+        """
+        timeout = self._timeout
+        watchdog = None
+        if deadline is None:
+            request = _request(urllib.request.Request, url, headers=headers, method=method)
+        else:
+            remaining = deadline - self._clock()
+            if remaining <= 0:
+                raise DeadlineRefusal(detail)
+            timeout = min(timeout, remaining)
+            watchdog = _Watchdog(remaining)
+            # Built before the timer starts, so a refused URL leaves no timer behind.
+            request = _request(_WatchedRequest, url, headers=headers, method=method, watchdog=watchdog)
+
+        def expired():
+            return watchdog is not None and (watchdog.fired or self._clock() >= deadline)
+
+        return request, timeout, watchdog, expired
 
     def stream(self, url, headers, max_bytes, chunk_bytes=65536, deadline=None):
         """Yield the body in chunks and abort once it passes ``max_bytes``.
@@ -259,22 +305,7 @@ class UrllibTransport:
         when the request opens, bounds each TCP connect attempt and the
         handshake; nothing bounds name resolution or a proxy reply that drips.
         """
-        timeout = self._timeout
-        watchdog = None
-        if deadline is None:
-            request = _request(urllib.request.Request, url, headers=headers, method="GET")
-        else:
-            remaining = deadline - self._clock()
-            if remaining <= 0:
-                raise DeadlineRefusal("archive stream")
-            timeout = min(timeout, remaining)
-            watchdog = _Watchdog(remaining)
-            # Built before the timer starts, so a refused URL leaves no timer behind.
-            request = _request(_WatchedRequest, url, headers=headers, method="GET", watchdog=watchdog)
-
-        def expired():
-            return watchdog is not None and (watchdog.fired or self._clock() >= deadline)
-
+        request, timeout, watchdog, expired = self._watched("GET", url, headers, deadline, "archive stream")
         if watchdog is not None:
             watchdog.start()
         try:
@@ -727,20 +758,23 @@ class ForgejoRegistrations:
         self._transport = transport or UrllibTransport(timeout_seconds, max_response_bytes)
         self._environ = environ if environ is not None else os.environ
 
-    def read(self, runner_id):
-        """Return the registration with this identifier, or ``None`` when it is gone (404)."""
+    def read(self, runner_id, deadline=None):
+        """Return the registration with this identifier, or ``None`` when it is gone (404).
+
+        ``deadline`` bounds the request by wall clock; see ``UrllibTransport.get``.
+        """
         try:
-            body = self._transport.get(self._api(runner_id), self._headers())
+            body = self._transport.get(self._api(runner_id), self._headers(), deadline=deadline)
         except ObservationRefusal as refusal:
             if _not_found(refusal):
                 return None
             raise
         return _runner_record(_decode_json(body, "FORGEJO_RUNNERS_INVALID_JSON"), runner_id)
 
-    def delete(self, runner_id):
+    def delete(self, runner_id, deadline=None):
         """Delete the registration; a 404 means it is already gone and is not an error."""
         try:
-            self._transport.delete(self._api(runner_id), self._headers())
+            self._transport.delete(self._api(runner_id), self._headers(), deadline=deadline)
         except ObservationRefusal as refusal:
             if not _not_found(refusal):
                 raise

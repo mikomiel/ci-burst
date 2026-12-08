@@ -79,11 +79,14 @@ again.
 
 Private addresses are reused. A new instance can get the address, and so the
 hostname, of an ended one. Its runner then carries the same name. A delete by
-name could remove the live registration. Three rules together prevent that:
+name could remove the live registration. Four rules together prevent that:
 
 - The re-read must show `offline`. A live runner is `active` or `idle`.
 - A name that derives from any non-final owned instance is skipped.
 - A name that appears twice in the list is skipped.
+- While any listed instance that is not final derives no runner name, no
+  registration is deleted (`identity_unknown`). That instance may have reused an
+  ended worker's address and registered, and its name is not known yet.
 
 A new worker that has not connected yet looks `offline` too. Its instance is in
 the provider listing in a non-final state, so the second rule skips it. If the

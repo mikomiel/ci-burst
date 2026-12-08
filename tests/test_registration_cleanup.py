@@ -9,7 +9,7 @@ import unittest
 from types import SimpleNamespace
 
 from ci_burst import registration_cleanup
-from ci_burst.errors import ObservationRefusal
+from ci_burst.errors import DeadlineRefusal, ObservationRefusal
 from ci_burst.ledger import INSTANCE_TERMINATED, NONTERMINAL
 
 from support import FakeRegistrations, instance, private_dns, registration
@@ -161,12 +161,45 @@ class SelectTests(unittest.TestCase):
         gone = instance(state="terminated", private_dns_name=private_dns("ip-10-0-0-1"))
         self.assertEqual(self.select([row], [operation(NAME)], [gone]), ([row], []))
 
-    def test_an_instance_that_derives_no_name_or_another_one_holds_nothing(self):
+    def test_an_instance_that_derives_another_name_holds_nothing(self):
         row = registration(1, NAME)
-        for dns_name in (None, "", "localhost", private_dns("ip-10-0-0-2"), private_dns("i-0123456789abcdef0")):
+        for dns_name in (private_dns("ip-10-0-0-2"), private_dns("i-0123456789abcdef0")):
             with self.subTest(dns_name=dns_name):
                 live = instance(state="running", private_dns_name=dns_name)
                 self.assertEqual(self.select([row], [operation(NAME)], [live]), ([row], []))
+
+    def test_a_live_instance_that_derives_no_name_blocks_every_candidate(self):
+        row = registration(1, NAME)
+        for state in ("pending", "running", "shutting-down", "stopping", "stopped", "unknown"):
+            for dns_name in (None, "", "localhost", private_dns("IP-10-0-0-1")):
+                with self.subTest(state=state, dns_name=dns_name):
+                    live = instance(state=state, private_dns_name=dns_name)
+                    self.assertEqual(
+                        self.select([row], [operation(NAME)], [live]), ([], [("identity_unknown", row)])
+                    )
+
+    def test_a_terminated_instance_that_derives_no_name_blocks_nothing(self):
+        row = registration(1, NAME)
+        gone = instance(state="terminated", private_dns_name=None)
+        self.assertEqual(self.select([row], [operation(NAME)], [gone]), ([row], []))
+
+    def test_an_unnamed_live_instance_does_not_change_a_reason_that_is_already_decided(self):
+        unnamed = instance(state="pending", private_dns_name=None)
+        holder = instance(state="running", private_dns_name=private_dns("ip-10-0-0-1"))
+        cases = (
+            (registration(None, NAME), "unparseable"),
+            (registration(1, NAME, ephemeral=False), "not_ephemeral"),
+            (registration(1, NAME, status="active"), "not_offline"),
+        )
+        for row, reason in cases:
+            with self.subTest(reason=reason):
+                self.assertEqual(self.select([row], [operation(NAME)], [unnamed]), ([], [(reason, row)]))
+        row = registration(1, NAME)
+        self.assertEqual(self.select([row], [operation(NAME)], [unnamed, holder]), ([], [("name_in_use", row)]))
+
+    def test_an_unnamed_live_instance_leaves_a_name_that_no_ended_worker_recorded_unjudged(self):
+        unnamed = instance(state="pending", private_dns_name=None)
+        self.assertEqual(self.select([registration(1, OTHER)], [operation(NAME)], [unnamed]), ([], []))
 
     def test_a_connected_row_that_is_also_in_use_is_in_use(self):
         row = registration(1, NAME, status="active")
@@ -271,7 +304,7 @@ class RunTests(unittest.TestCase):
         fake = FakeRegistrations(registration(1, NAME), registration(2, OTHER))
         fake.on_read = lambda identifier: events.append(("read", identifier))
         real_delete = fake.delete
-        fake.delete = lambda identifier: (events.append(("delete", identifier)), real_delete(identifier))[1]
+        fake.delete = lambda identifier, deadline=None: (events.append(("delete", identifier)), real_delete(identifier))[1]
         self.run_step([registration(1, NAME), registration(2, OTHER)], fake=fake)
         self.assertEqual(events, [("read", 1), ("delete", 1), ("read", 2), ("delete", 2)])
 
@@ -284,7 +317,7 @@ class RunTests(unittest.TestCase):
     def test_a_row_that_is_gone_at_the_delete_is_deleted(self):
         # The client treats a 404 of the delete as success, so the step sees a normal return.
         fake = FakeRegistrations(registration(7, NAME))
-        fake.delete = lambda identifier: fake.deletes.append(identifier)
+        fake.delete = lambda identifier, deadline=None: fake.deletes.append(identifier)
         report, _ = self.run_step([registration(7, NAME)], fake=fake)
         self.assertEqual((report["deleted"], report["skipped"], report["failed"]), (1, 0, 0))
 
@@ -410,6 +443,27 @@ class RunTests(unittest.TestCase):
         self.assertEqual(report["reasons"], {"deferred": 2})
         self.assertIs(report["deferred"], True)
         self.assertEqual((fake.reads, fake.deletes), ([], []))
+
+    def test_a_request_that_the_wall_clock_deadline_cut_off_defers_that_row_and_the_rest(self):
+        cut_off = DeadlineRefusal("forgejo request")
+        for label, scripted in (("re-read", "read_errors"), ("delete", "delete_errors")):
+            with self.subTest(label):
+                rows = [registration(1, NAME), registration(2, OTHER), registration(3, "burst-ip-10-0-0-3")]
+                fake = FakeRegistrations(*rows)
+                getattr(fake, scripted)[2] = cut_off
+                report, _ = self.run_step(rows, fake=fake)
+                self.assertEqual((report["deleted"], report["skipped"], report["failed"]), (1, 2, 0))
+                self.assertEqual(report["reasons"], {"deferred": 2})
+                self.assertIs(report["deferred"], True)
+                self.assertEqual(fake.reads, [1, 2])
+                self.assertEqual(fake.deletes, [1] if scripted == "read_errors" else [1, 2])
+
+    def test_the_deadline_goes_to_every_request(self):
+        rows = [registration(1, NAME)]
+        fake = FakeRegistrations(*rows)
+        report = registration_cleanup.new_report(20)
+        registration_cleanup.run(fake, rows, report, always, deadline=123.0)
+        self.assertEqual(fake.deadlines, [123.0, 123.0])
 
     def test_the_budget_is_asked_before_the_re_read_and_before_the_delete(self):
         asked = []

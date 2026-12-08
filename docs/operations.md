@@ -612,6 +612,10 @@ A registration is a candidate only when all of these hold:
   no listed instance that is not `terminated` has the same name. Private
   addresses are reused, so a new worker can carry the name of an ended one. These
   rules keep its registration.
+- No listed instance that is not `terminated` derives no runner name. Such an
+  instance (for example `pending` before it has a private DNS name) may have
+  reused an ended worker's address and registered under its name, so while one
+  exists no registration is deleted in that pass.
 
 The step never matches by age, by status alone or by a name prefix, and it never
 deletes a persistent runner.
@@ -646,7 +650,10 @@ each delete. When less than `forgejo.timeout_seconds` is left, it sends nothing
 more and sets `deferred: true`. A registration that the step had selected and did
 not reach is skipped as `deferred`. A step that finds no time at its start selects
 nothing, so it counts nothing. A cleanup token that is absent or malformed stops
-the step at the first registration and sends nothing.
+the step at the first registration and sends nothing. Each request is also bounded
+by the wall clock of the pass deadline, so a slow server that drips bytes cannot
+hold the pass: a request that the deadline cuts off is skipped as `deferred` and
+stops the step like an exhausted budget.
 
 No refusal and no exception in the step changes the decision, the exit code or
 admission. The step catches an unexpected exception, counts one failure with the
@@ -692,9 +699,10 @@ log store. They are not a ledger row, an `export` field or a metric.
 | `ambiguous_name` | skipped | the name appears twice in the list; nothing proves which registration is whose |
 | `name_in_use` | skipped | an operation that is not terminal, or a listed instance that is not `terminated`, has the same name |
 | `not_offline` | skipped | the list, or the re-read, shows `active` or `idle` |
+| `identity_unknown` | skipped | a listed instance that is not `terminated` derives no runner name, so it may hold the name of an ended worker; no registration is deleted in the pass |
 | `changed` | skipped | the re-read shows another identifier, another name or a persistent runner |
 | `cap_reached` | skipped | more candidates than `cap`; the rest wait for a later pass |
-| `deferred` | skipped | the pass budget fell below `forgejo.timeout_seconds` before the re-read or the delete of a selected registration; that registration and the ones after it were not sent |
+| `deferred` | skipped | the pass budget fell below `forgejo.timeout_seconds` before the re-read or the delete of a selected registration, or the pass deadline cut a request off; that registration and the ones after it were not sent or not finished |
 | `token_missing`, `token_invalid` | skipped | the cleanup variable is absent or empty, or its value is malformed; nothing was sent |
 | `http_<status>` | failed | the re-read or the delete answered an unexpected status, for example `http_401`, `http_403` or `http_500` |
 | a refusal code in lower case | failed | another refused request, for example `forgejo_unavailable` (a transport error or a timeout), `forgejo_response_too_large` or `forgejo_redirect_refused` |

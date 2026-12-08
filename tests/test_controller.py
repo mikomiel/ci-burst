@@ -4385,7 +4385,7 @@ class WriteTransport:
         self.delete_error = delete_error
         self.requests = []
 
-    def get(self, url, headers):
+    def get(self, url, headers, deadline=None):
         self.requests.append(("GET", url, dict(headers)))
         item = self.rows.get(int(url.rsplit("/", 1)[1]))
         if item is None:
@@ -4393,7 +4393,7 @@ class WriteTransport:
         body = {"id": item.id, "name": item.name, "status": item.status, "labels": ["cloud-ci"], "ephemeral": item.ephemeral}
         return json.dumps(body).encode()
 
-    def delete(self, url, headers):
+    def delete(self, url, headers, deadline=None):
         self.requests.append(("DELETE", url, dict(headers)))
         if self.delete_error is not None:
             raise self.delete_error
@@ -4952,7 +4952,7 @@ class RegistrationCleanupTests(ControllerCase):
             reservation=540_000,
             age=self.PAST_THE_GRACE,
         )
-        aws = self.listing(instance(instance_id="i-live", operation="live"))
+        aws = self.listing(instance(instance_id="i-live", operation="live", private_dns_name=private_dns("ip-10-0-0-9")))
         result = self.pass_over(registration(7, NAME), observation=observation_demand(), aws=aws, config=config)
         self.assertEqual(result["decision"], "refused")
         self.assertIn("budget_allowance_exhausted", result["reasons"])
@@ -5069,6 +5069,23 @@ class RegistrationCleanupTests(ControllerCase):
                 result = self.pass_over(registration(7, NAME), aws=aws)
                 self.assertEqual(result["registration_cleanup"], self.report())
                 self.assertNoRequest()
+
+    def test_a_live_worker_without_a_usable_name_blocks_the_deletion_of_an_ended_name(self):
+        self.ended(NAME, "op-ended")
+        pending = self.live("op-pending", None, state="pending")
+        result = self.pass_over(registration(7, NAME), aws=self.listing(pending))
+        self.assertEqual(
+            result["registration_cleanup"], self.report(skipped=1, reasons={"identity_unknown": 1})
+        )
+        self.assertNoRequest()
+
+    def test_every_request_of_the_cleanup_carries_the_pass_deadline(self):
+        self.ended(NAME, "op-ended")
+        self.pass_over(registration(7, NAME), aws=self.listing())
+        self.assertEqual((self.client.reads, self.client.deletes), ([7], [7]))
+        self.assertEqual(len(self.client.deadlines), 2)
+        self.assertEqual(len(set(self.client.deadlines)), 1)
+        self.assertIsNotNone(self.client.deadlines[0])
 
     def test_a_console_hostname_is_never_recorded_and_never_matches(self):
         listed = self.live("op-live", None)

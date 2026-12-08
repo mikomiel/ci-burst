@@ -1236,6 +1236,106 @@ class StreamDeadlineTests(unittest.TestCase):
         self.assertEqual(list(stream), [])
 
 
+class RequestDeadlineTests(unittest.TestCase):
+    """``get`` and ``delete`` with a ``deadline`` are bounded by the wall clock, as ``stream`` is.
+
+    The server drips bytes faster than the socket timeout, so only the deadline can end the request.
+    """
+
+    DEADLINE = 0.5
+    BOUND = 3.0
+
+    def setUp(self):
+        patched = mock.patch.dict(os.environ, {"no_proxy": "127.0.0.1", "NO_PROXY": "127.0.0.1"})
+        patched.start()
+        self.addCleanup(patched.stop)
+        self._servers = []
+        self._workers = []
+        self.addCleanup(self._release)
+
+    def _release(self):
+        for server in self._servers:
+            server.close()
+        for worker in self._workers:
+            worker.join(5)
+
+    def serve(self, script):
+        server = LoopbackServer(script)
+        self._servers.append(server)
+        return server
+
+    def transport(self):
+        return UrllibTransport(timeout_seconds=1, max_response_bytes=1024, clock=time.monotonic)
+
+    def outcome(self, send, script, deadline):
+        """Run ``send(transport, url, deadline)`` in a thread; return its result or error and its duration."""
+        server = self.serve(script)
+        transport = self.transport()
+        result = {}
+
+        def run():
+            try:
+                result["value"] = send(transport, server.url, deadline)
+            except Exception as error:  # the test thread judges it
+                result["error"] = error
+
+        worker = threading.Thread(target=run, name="request-under-test", daemon=True)
+        self._workers.append(worker)
+        started = time.monotonic()
+        worker.start()
+        worker.join(self.BOUND)
+        elapsed = time.monotonic() - started
+        self.assertFalse(worker.is_alive(), "still blocked %.1f s after the deadline" % elapsed)
+        return result, elapsed
+
+    def assert_cut_off_at_the_deadline(self, send, script):
+        result, elapsed = self.outcome(send, script, time.monotonic() + self.DEADLINE)
+        refusal = result.get("error")
+        self.assertIsInstance(refusal, DeadlineRefusal, msg=repr(result))
+        self.assertEqual((refusal.reason, refusal.detail), ("pass_deadline_exceeded", "forgejo request"))
+        self.assertLess(elapsed, self.BOUND)
+
+    def test_a_body_drip_on_a_get_is_cut_off_at_the_deadline(self):
+        def script(connection, stop):
+            connection.sendall(LENGTH_HEAD)
+            drip(connection, stop, itertools.repeat(ord("x")))
+
+        self.assert_cut_off_at_the_deadline(lambda t, url, deadline: t.get(url, {}, deadline=deadline), script)
+
+    def test_a_status_line_drip_on_a_delete_is_cut_off_at_the_deadline(self):
+        def script(connection, stop):
+            drip(connection, stop, itertools.chain(b"HTTP/1.1 204", itertools.repeat(ord("x"))))
+
+        self.assert_cut_off_at_the_deadline(lambda t, url, deadline: t.delete(url, {}, deadline=deadline), script)
+
+    def test_a_deadline_that_has_passed_sends_no_request(self):
+        transport = self.transport()
+        transport._open = mock.Mock(side_effect=AssertionError("no request once the deadline has passed"))
+        for send in (transport.get, transport.delete):
+            with self.assertRaises(DeadlineRefusal):
+                send("https://forgejo.example/a", {}, deadline=time.monotonic() - 1)
+
+    def test_a_response_inside_the_deadline_is_returned_and_its_timer_is_cancelled(self):
+        def script(connection, stop):
+            connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+
+        before = set(live_watchdogs())
+        result, _ = self.outcome(
+            lambda t, url, deadline: t.get(url, {}, deadline=deadline), script, time.monotonic() + 60
+        )
+        self.assertEqual(result, {"value": b"ok"})
+        self.assertEqual(set(settled_watchdogs()) - before, set())
+
+    def test_a_get_without_a_deadline_arms_no_timer(self):
+        def script(connection, stop):
+            connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+
+        before = set(live_watchdogs())
+        server = self.serve(script)
+        self.assertEqual(self.transport().get(server.url, {}), b"ok")
+        self.assertEqual(set(live_watchdogs()), before)
+
+
 class TransportFailureTests(unittest.TestCase):
     """Every failed exchange is a stable refusal, and a body cut short is never complete.
 
@@ -1638,13 +1738,13 @@ class WriteTransport:
         self.calls = []
         self.deletes = []
 
-    def get(self, url, headers):
+    def get(self, url, headers, deadline=None):
         self.calls.append((url, dict(headers)))
         if self.error is not None:
             raise self.error
         return self.body
 
-    def delete(self, url, headers):
+    def delete(self, url, headers, deadline=None):
         self.deletes.append((url, dict(headers)))
         if self.delete_error is not None:
             raise self.delete_error
@@ -1675,6 +1775,24 @@ class RegistrationClientTests(unittest.TestCase):
         self.assertEqual(urllib.parse.urlsplit(url).query, "")
         self.assertEqual(headers["Authorization"], "token " + CLEANUP_SECRET)
         self.assertEqual(transport.deletes, [])
+
+    def test_the_deadline_reaches_the_transport_of_a_read_and_of_a_delete(self):
+        seen = []
+
+        class Recording(WriteTransport):
+            def get(self, url, headers, deadline=None):
+                seen.append(deadline)
+                return super().get(url, headers, deadline)
+
+            def delete(self, url, headers, deadline=None):
+                seen.append(deadline)
+                return super().delete(url, headers, deadline)
+
+        client = self.client(Recording(body=registration_body()))
+        client.read(17, deadline=99.0)
+        client.delete(17, deadline=99.0)
+        client.read(17)
+        self.assertEqual(seen, [99.0, 99.0, None])
 
     def test_read_of_a_registration_that_is_gone_is_none(self):
         transport = WriteTransport(error=status_refusal(404))

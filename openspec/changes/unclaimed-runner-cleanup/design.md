@@ -87,7 +87,25 @@ name could remove the live registration. Three rules together prevent that:
 
 A new worker that has not connected yet looks `offline` too. Its instance is in
 the provider listing in a non-final state, so the second rule skips it. If the
-provider read is incomplete, the whole step is skipped.
+provider read is incomplete, the pass refuses and the step does not run.
+
+Several ended operations may record one name, because the ledger keeps every
+operation and a small worker subnet hands addresses out again within days. That
+is no doubt: each of them ended, and a live worker with the name is skipped by
+the second rule. Requiring exactly one ended operation would strand more
+registrations every week.
+
+Two residuals stay, both accepted:
+
+- **One deployment per runner list.** The provider read is scoped to this
+  deployment's tags. A second deployment that registers workers in the same
+  repository from the same subnet is not in that read, so its new worker could
+  carry an ended name and look `offline` before it connects. Run at most one
+  deployment with the cleanup on per repository, or keep the cleanup off.
+- **A pass that launches.** The step judges with the inventory and ledger read
+  before the launch, so a worker launched in the same pass is not yet a holder.
+  Its registration cannot exist within the seconds between the launch and the
+  step, because the worker must boot first; the next pass lists it.
 
 ## Credential
 
@@ -122,7 +140,8 @@ environment file, and the fleet's availability.
   and the controller's service account. The operator owns the file permissions.
   The change adds no mount and no new reader.
 - **Rotation.** The operator rotates it by creating a new token for the dedicated
-  user, rendering it and restarting the unit, then revoking the old one. A
+  user and rendering it, then revoking the old one. Each `apply` run is a new
+  oneshot container, so the next pass reads the new value without a restart. A
   rotation needs no source change. A revoked or expired token makes the delete
   return `401` or `403`. That is counted as `failed`, never retried in the same
   pass, and never changes the decision.
@@ -203,7 +222,9 @@ detail. The token value never appears in a fixture.
 ## Observability
 
 The apply result carries one `registration_cleanup` object: `enabled`, `cap`,
-`deleted`, `skipped`, `failed`, and a reason for each skip and failure. The
+`deleted`, `skipped`, `failed`, and a `reasons` map that counts the skips and
+failures per reason code. The judged set is not bounded by the cap, so the
+result keeps counts, not one row per registration. The
 object never carries a token or a response body. `plan` reports the candidates
 it would delete under the same key with `enabled` and no counts of mutation.
 
@@ -215,8 +236,10 @@ store would add state with no reader that the journal does not serve.
 
 ## Rollback
 
-Remove the cleanup variable from the controller environment and restart the
-unit. The step stops and behaviour is today's. Registrations that were deleted
+Remove `[registration_cleanup] token_env` from the configuration, or the
+variable from the controller environment. The next `apply` run stops the step
+(an absent variable counts every candidate as `token_missing` and sends
+nothing), and behaviour is today's. Registrations that were deleted
 cannot be restored, and they were unusable leftovers. The ledger column stays and
 is unused. Revoke the token and remove the dedicated user.
 

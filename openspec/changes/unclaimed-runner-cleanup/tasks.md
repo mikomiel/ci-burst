@@ -11,10 +11,13 @@ names, instance identifiers and operation identifiers.
 
 ## 2. Code, tests and documentation
 
-- [ ] 2.1 Capture the private DNS name of each owned instance in the provider
+- [x] 2.1 Capture the private DNS name of each owned instance in the provider
   read, check on one real instance that the first label equals `hostname`, and derive the runner name `burst-<first label of the name>` in one
   helper. Record the derived name in a new ledger column while the provider
   still lists the instance. Never take the name from a console line.
+  Checked on 2026-12-08 on two running workers (`ip-name` hostname type): the
+  name the runner declared equals `burst-` plus the first label of the
+  instance's `PrivateDnsName`.
 - [x] 2.2 Keep `id` and `name` in `_runner_record` and in the reduced runner
   read. Keep the existing refusal for a non-object, a non-string name, an
   unknown status, a bad `labels` array and a non-boolean `ephemeral`. Add the
@@ -44,8 +47,10 @@ names, instance identifiers and operation identifiers.
 - [x] 2.9 Update the operator guide, the configuration reference and the
   security notes: the new credential, its least scope, its rotation and the
   procedure for removing it. Update `README.md` if it lists the credentials.
-- [ ] 2.10 Run the checks that `CONTRIBUTING.md` names and the repository
+- [x] 2.10 Run the checks that `CONTRIBUTING.md` names and the repository
   test suite. Record the result as PASS, FAIL or NOT RUN.
+  PASS on 2026-12-08: `check:policy` (2997 tests), `check:spec`, the unit
+  suite with the pinned SDK, and `git diff --check`.
 
 ## 3. Operator: enable the cleanup
 
@@ -68,6 +73,6 @@ These tasks are Not a source task. Each needs the operator.
 ## 4. Operator: existing leftovers
 
 - [ ] 4.1 Not a source task. Document and run the procedure for registrations
-  from before names were recorded: list with `visible=false`, keep only rows
+  from before names were recorded: list the repository's runners, keep only rows
   that are ephemeral and offline, review the list by hand, and delete each by
   id with the dedicated token. Never use `[cron.cleanup_offline_runners]`.

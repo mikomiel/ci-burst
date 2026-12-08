@@ -53,7 +53,7 @@ Registration cleanup MUST run only when a second Forgejo credential is configure
 
 #### Scenario: Counts are visible
 - **WHEN** a pass runs the cleanup
-- **THEN** the result carries `deleted`, `skipped` and `failed` and a reason for each skip and failure
+- **THEN** the result carries `deleted`, `skipped` and `failed` and a count per reason for the skips and failures
 - **AND** neither carries a token or a response body
 
 ### Requirement: The cleanup credential is separate

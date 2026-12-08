@@ -608,7 +608,7 @@ A registration is a candidate only when all of these hold:
   that report (`instance_not_retained`) has not ended.
 - The registration is ephemeral, and the list shows it `offline`.
 - The name is not ambiguous and not in use. One registration in the list carries
-  it, one ended operation recorded it, and no operation that is not terminal and
+  it, at least one ended operation recorded it, and no operation that is not terminal and
   no listed instance that is not `terminated` has the same name. Private
   addresses are reused, so a new worker can carry the name of an ended one. These
   rules keep its registration.
@@ -732,7 +732,7 @@ A registration that no recorded name matches stays, whatever its age: a worker
 that ended before the ledger recorded names (its row holds `NULL`), a worker that
 left the provider's listing without a `terminated` report, and a name that
 `ambiguous_name` skipped. Remove such a registration by hand after you review it.
-List the repository's runners with `visible=false`, keep only rows that are
+List the repository's runners, keep only rows that are
 ephemeral and `offline`, and delete each by identifier with the cleanup token.
 A worker that was just launched and has not connected yet is `offline` too, so
 leave every name that a running or starting instance derives. Never use Forgejo's

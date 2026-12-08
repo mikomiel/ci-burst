@@ -139,7 +139,7 @@ The command MUST persist what it has already emitted, MUST prune those per-insta
 
 #### Scenario: A run that stops after it replaced the textfile cannot lower a counter
 - **WHEN** a run replaces the metrics textfile and then cannot advance the record's modification time, or stops before it does
-- **THEN** the record already holds the totals of that textfile, under the modification time that it had before the run, so the brake sees it as `stale` after 600 seconds
+- **THEN** the record already holds the totals of that textfile, under the modification time that it had before that save, so the brake sees it as `stale` after 600 seconds
 - **AND** a later run writes totals that are not lower, even when a worker has left the provider's inventory in between
 
 #### Scenario: A run that read its record and cannot write its textfile cannot lower a counter
@@ -148,9 +148,9 @@ The command MUST persist what it has already emitted, MUST prune those per-insta
 - **AND** a later run writes totals that are not lower, so no counter falls
 
 #### Scenario: A later save fails after a completed save
-- **WHEN** a run completed its first save and a later save of its repeated reads fails or is interrupted
-- **THEN** the record keeps the modification time of the last completed save, and the textfile stays the one that save wrote
-- **AND** the command reports success with the note `console_retry_failed`, as the result of its completed save
+- **WHEN** a run completed its first save and an error then stops a later save of its repeated reads
+- **THEN** the record's modification time is that of the last save that advanced it
+- **AND** the command reports success with the note `console_retry_failed`
 
 #### Scenario: A record that cannot be read restarts the counters
 - **WHEN** a record exists and the run cannot read it: a read fails, even for a moment, or the path holds a link or a FIFO

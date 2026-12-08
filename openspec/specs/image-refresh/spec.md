@@ -11,10 +11,12 @@ refs.
 ## Requirements
 
 ### Requirement: Retention runs only on a proven serving image
-The refresh MUST remove build tags only after it has proven that the serving
-image is the promoted one: after the serving tag moved and the deployed ref is
-recorded, or on a run whose serving label equals the channel commit. No deletion
-may occur before that proof, so a failed promotion removes nothing.
+Retention MUST remove build tags only after the refresh has proven that the
+serving image is the promoted one: after the serving tag moved and the deployed
+ref is recorded, or on a run whose serving label equals the channel commit. No
+retention deletion may occur before that proof, so a failed promotion removes
+nothing. Dropping the temporary candidate tag after the promotion is not
+retention.
 
 #### Scenario: A promotion succeeds
 - **WHEN** the serving tag has moved to the candidate and the deployed ref is recorded
@@ -59,7 +61,7 @@ A retained ref that exists but cannot be read MUST stop deletion for that run an
 - **THEN** the run removes nothing, prunes nothing and logs a retention failure
 
 ### Requirement: Pruning is owned and retryable
-The prune MUST filter on this deployment's own build label and MUST run on every pass that reaches retention, so a refused prune is retried even when that pass removed no tag.
+The prune MUST filter on this deployment's own build label and MUST run on every pass whose retention computed its eviction plan, so a refused prune is retried even when that pass removed no tag.
 
 #### Scenario: A refused prune
 - **WHEN** the prune returns a failure

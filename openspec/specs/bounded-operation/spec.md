@@ -60,7 +60,7 @@ A live launch MUST require explicit apply, fresh qualified demand, reconciled ow
 - **AND** the launch is refused only when no configured candidate is eligible
 
 ### Requirement: Plan reports ordered placement candidates
-A plan whose decision reaches placement MUST report every configured placement pool in order — its instance type, availability-zone candidate, subnet and launch-template version — with the Spot price used for it, or an explicit null when no price was read, and MUST identify the selected pool. A pool above the configured price ceiling MUST be skipped rather than treated as a fatal error while another pool remains eligible.
+A plan whose decision reaches placement MUST report every configured placement pool in order — its instance type, availability-zone candidate, subnet and launch-template version — with the Spot price used for it, or an explicit null when no price was read, and MUST identify the selected pool when one is selected. A pool above the configured price ceiling MUST be skipped rather than treated as a fatal error while another pool remains eligible.
 
 #### Scenario: One candidate exceeds the price ceiling
 - **WHEN** a configured pool has a fresh quote above the configured maximum price

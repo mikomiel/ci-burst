@@ -102,9 +102,9 @@ The command MUST persist what it has already emitted, MUST prune those per-insta
 - **AND** the textfile carries no total that the record lacks
 
 #### Scenario: The modification time is the brake's freshness signal
-- **WHEN** a run succeeds, even when nothing changed
-- **THEN** the command MUST advance the record's modification time as the last step of the run, because that time is the brake's freshness signal
-- **AND** a run that fails MUST NOT advance it
+- **WHEN** a save of a run completes, that is the record and then the metrics textfile are replaced, even when nothing changed
+- **THEN** the command MUST advance the record's modification time as the last step of that save, because that time is the brake's freshness signal
+- **AND** a run that fails before its first completed save MUST NOT advance it, and a later save that fails keeps the time of the last completed one
 - **AND** that time marks the command's own work, which ends with it, and does not mark the publication of the metrics textfile into the collector's directory, which the unit that runs the command does afterwards
 
 #### Scenario: The record's format changes

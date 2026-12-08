@@ -28,7 +28,7 @@ The bootstrap MUST capture the exit status of the one-job runner process that en
 - **THEN** a completed process (status 0), a failure (any other status) and a timeout (124 or 137) MUST be distinguishable
 
 #### Scenario: Cleanup runs on every path
-- **WHEN** the bootstrap exits on any path: the process completed, failed or timed out, the claim window passed, or an earlier step such as registration failed
+- **WHEN** the one-job process completed, failed or timed out, or the claim window passed
 - **THEN** token cleanup, registration-file removal, sync and shutdown MUST run
 
 #### Scenario: The one-job process completes

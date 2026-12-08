@@ -199,6 +199,8 @@ python -m ci_burst status --config deployment.toml   # evidence, no mutation
 python -m ci_burst export --config deployment.toml --state-file PATH --events-file PATH --metrics-file PATH
 python -m ci_burst reap   --config deployment.toml   # expired resources, no launch
 python -m ci_burst reap   --config deployment.toml --apply
+python -m ci_burst prune-registrations --config deployment.toml          # dry run
+python -m ci_burst prune-registrations --config deployment.toml --apply  # deletes
 ```
 
 Exit codes: `0` for a completed decision, `2` for a refusal (nothing was
@@ -206,7 +208,8 @@ mutated), `1` for a provider or cleanup failure. A cleanup pass that refused at
 least one owned resource is `cleanup_degraded`, a cleanup failure, and exits
 `1`. Every command prints one JSON document with stable reason codes. `plan`,
 `status` and `export` perform no cloud mutation and no ledger write; `apply` is
-the only worker launch path; `reap` never needs Forgejo or the scaling ledger.
+the only worker launch path; `reap` never needs Forgejo or the scaling ledger;
+`prune-registrations --apply` is the only path that deletes a runner registration.
 The `image` group has its own commands and the same three exit codes; see
 [Image commands](#image-commands). `image run --apply` launches one build
 instance, never a worker.
@@ -578,6 +581,52 @@ newest row. `export` emits `ci_burst_fleet_active_registrations`,
 gauges, plus `ci_burst_fleet_observation_timestamp_seconds`; a snapshot older
 than fifteen minutes is not published as current (`fleet_stale` in the result)
 and only its timestamp remains, so an alert can fire on staleness itself.
+
+### Prune runner registrations
+
+Forgejo 17.0.1 removes an ephemeral registration only after its runner ran a job,
+so a worker that ends without one leaves an `offline` registration for ever.
+`prune-registrations` deletes those. It is its own job, timer and write token, so
+`apply` never holds a token that can delete a runner. It is off until the table
+exists; [deployment.md](deployment.md#6-install-the-units) installs it.
+
+```toml
+[registration_cleanup]
+token_env = "CI_BURST_REGISTRATION_TOKEN"  # required; not forgejo.token_env
+cap = 20                                   # 1 to 100 deletions per run
+margin_seconds = 600                       # 300 to 3600, added to the worker lifetime
+```
+
+A runner name is never an identity: a worker on a reused address registers under
+its predecessor's name. A registration is its id and uuid, and its age is the time
+this job first saw that id, kept in `registrations.json` beside the ledger. A
+candidate is ephemeral, offline, named `burst-...`, and first seen at least
+`WORKER_LIFETIME_SECONDS` (3600) plus `margin_seconds` ago. A worker alive at first
+sight ends within the lifetime (the bootstrap arms a hard stop and `reap` terminates
+expired instances), and a reused name or an id with another uuid starts a new clock.
+The rule assumes that a worker that has already started created every `burst-`
+registration, so do not enable `[registration_cleanup]` with pre-created runner
+credentials: a credential created ahead of launch can age past the threshold before
+its worker starts ([runner-setup.md](runner-setup.md#alternative-pre-registered-runner-credentials)).
+With the table, the loader refuses a `state.database` named `registrations.json`.
+
+Without `--apply` the job deletes nothing and reports `would_delete`. With it, the
+job reads each candidate again by id, oldest first, up to `cap`, and deletes it only
+when the id and uuid are unchanged and the rule still holds; a 404 means it is gone.
+The first refusal of the forge ends the run.
+
+The result carries `decision` (`disabled`, `planned`, `pruned` or `prune_failed`,
+which exits `1`), `apply`, `listed`, `tracked`, `candidates`, `would_delete`,
+`deleted`, `skipped` (id to `gone`, `id_mismatch`, `uuid_changed` or `not_eligible`),
+`failed` (id to the refusal) and `state_reset`. A refused list read exits `2` and
+leaves the state file alone. Two more refusals exit `2` before any request or write:
+a state file that resolves to the ledger, and `--apply` while `token_env` holds the
+same token as `forgejo.token_env`. A missing or unreadable state file starts every
+clock again (`state_reset: true`), which only delays a deletion.
+
+When the job is off, delete a registration by hand in the repository's Actions
+runner settings, or with `DELETE /api/v1/repos/{owner}/{repo}/actions/runners/{id}`,
+only after its worker ended.
 
 
 ## Queue contract

@@ -9,7 +9,7 @@ from unittest import mock
 
 from ci_burst.cli import build_parser, main
 from ci_burst.controller import Controller
-from ci_burst.errors import ConfigRefusal, ImageRefusal, ProviderRefusal, StateRefusal
+from ci_burst.errors import ConfigRefusal, ImageRefusal, ObservationRefusal, ProviderRefusal, StateRefusal
 
 from support import FakeAws, instance, write_config
 
@@ -178,6 +178,53 @@ class CliTests(unittest.TestCase):
         with mock.patch("ci_burst.cli._image", side_effect=error):
             code, payload = self.run_cli(["image", "plan", "--config", str(write_config(self.root))])
         self.assertEqual((code, payload), (1, {"error": {"reason": "UNEXPECTED", "detail": "RuntimeError"}}))
+
+    def test_prune_registrations_passes_the_apply_flag_and_exits_by_the_decision(self):
+        config = str(write_config(self.root))
+        for flags, name, want in (([], "planned", 0), (["--apply"], "pruned", 0), (["--apply"], "prune_failed", 1)):
+            with self.subTest(flags=flags, decision=name):
+                result = {"decision": name}
+                with mock.patch("ci_burst.registration_prune.prune", return_value=result) as prune:
+                    code, payload = self.run_cli(["prune-registrations", "--config", config, *flags])
+                self.assertEqual((code, payload), (want, result))
+                self.assertEqual(prune.call_args.kwargs, {"apply": "--apply" in flags})
+
+    def test_a_refused_registration_list_exits_two_with_the_refusal(self):
+        refusal = ObservationRefusal("FORGEJO_UNAVAILABLE", "TimeoutError")
+        with mock.patch("ci_burst.registration_prune.prune", side_effect=refusal):
+            code, payload = self.run_cli(["prune-registrations", "--config", str(write_config(self.root))])
+        self.assertEqual((code, payload), (2, {"error": refusal.as_dict()}))
+
+    def test_prune_registrations_apply_refuses_one_token_under_two_names_with_exit_two_and_prints_neither(self):
+        table = {"registration_cleanup": {"token_env": "PRUNE_TOKEN"}}
+        config, secret = str(write_config(self.root, config=table)), "sentinel-shared-token"
+        env = {"CI_BURST_TEST_TOKEN": secret, "PRUNE_TOKEN": secret}
+        with mock.patch.dict("os.environ", env), mock.patch("ci_burst.registration_prune.ForgejoObserver") as listed:
+            code, payload = self.run_cli(["prune-registrations", "--config", config, "--apply"])
+        self.assertEqual((code, payload["error"]["reason"], listed.call_count), (2, "CONFIG_INVALID", 0))
+        self.assertIn("registration_cleanup.token_env", payload["error"]["detail"])
+        self.assertNotIn(secret, json.dumps(payload))
+
+    def test_without_the_table_prune_registrations_is_disabled_and_reads_nothing(self):
+        code, payload = self.run_cli(["prune-registrations", "--config", str(write_config(self.root)), "--apply"])
+        self.assertEqual((code, payload), (0, {"decision": "disabled"}))
+        self.assertFalse((self.root / "registrations.json").exists())
+
+    def test_an_abbreviated_apply_is_a_usage_error_and_neither_reap_nor_prune_runs(self):
+        config = str(write_config(self.root))
+        targets = {"reap": "ci_burst.cli.Controller", "prune-registrations": "ci_burst.registration_prune.prune"}
+        for command, target in targets.items():
+            for flag in ("--app", "--appl"):
+                with self.subTest(command=command, flag=flag), mock.patch(target) as called:
+                    with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:
+                        main([command, "--config", config, flag])
+                    self.assertEqual((raised.exception.code, called.mock_calls), (2, []))
+
+    def test_an_abbreviated_mutating_image_flag_is_a_usage_error(self):
+        for argv in (["image", "run", "--app"], ["image", "promote", "--w"], ["image", "status", "--ref"]):
+            with self.subTest(argv=argv), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:
+                build_parser().parse_args([*argv, "--config", "deployment.toml"])
+            self.assertEqual(raised.exception.code, 2)
 
 
 if __name__ == "__main__":

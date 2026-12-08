@@ -58,7 +58,7 @@ UNIT_DIR=${CI_BURST_UNIT_DIR:-/etc/systemd/system}
 # control that are disproportionate to how rarely a unit changes. A host with a
 # different role overrides the list, so its drift report describes that host
 # instead of reporting the other role's units as missing.
-UNITS=${CI_BURST_UNITS:-"ci-burst-apply.service ci-burst-apply.timer ci-burst-refresh.service ci-burst-refresh.timer ci-burst-export.service ci-burst-export.timer"}
+UNITS=${CI_BURST_UNITS:-"ci-burst-apply.service ci-burst-apply.timer ci-burst-refresh.service ci-burst-refresh.timer ci-burst-export.service ci-burst-export.timer ci-burst-prune.service ci-burst-prune.timer"}
 
 log() { printf 'ci-burst-refresh: %s\n' "$*"; }
 # A retention refusal is worth flagging in the unit's journal: stdout lands at

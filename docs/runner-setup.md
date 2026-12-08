@@ -145,6 +145,12 @@ SecureString JSON value. A bootstrap for this alternative writes the runner
 configuration from that value and starts `one-job`; it never calls `register`.
 The trade-off is that the operator must replenish credentials for each launch.
 
+The registration prune (`prune-registrations`) assumes that a worker that has
+already started created every `burst-` registration, so do not enable
+`[registration_cleanup]` with pre-created credentials: a credential created
+ahead of launch can age past the prune threshold before its worker starts
+([operations.md § Prune runner registrations](operations.md#prune-runner-registrations)).
+
 ## 3. Network placement
 
 The worker must reach:

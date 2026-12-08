@@ -948,6 +948,24 @@ textfile collector normally reads. Change both `ExecStartPost` lines if your
 collector reads elsewhere. [operations.md](operations.md) § "Worker evidence"
 owns the event schema, the metric names and the bounds.
 
+The registration prune is optional too: it deletes the offline registrations that
+ended workers leave behind ([operations.md](operations.md#prune-runner-registrations)
+owns the rule). Its token can delete a runner, so it is never the queue token: use a
+dedicated Forgejo bot account that administers this one repository, with a
+`write:repository` token in its own env-file, and set `[registration_cleanup].token_env`:
+
+```sh
+install -o root -g root -m 0600 forgejo-registrations.env /etc/ci-burst/forgejo-registrations.env
+install -o root -g root -m 0644 deploy/ci-burst-prune.service /etc/systemd/system/
+install -o root -g root -m 0644 deploy/ci-burst-prune.timer   /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now ci-burst-prune.timer
+```
+
+The unit ships as a dry run. Read one report in `journalctl -u ci-burst-prune.service`,
+then add `Environment=CI_BURST_PRUNE_ARGS=--apply` under `[Service]` with
+`systemctl edit ci-burst-prune.service`.
+
 On the reaper host, with the same network created first:
 
 ```sh

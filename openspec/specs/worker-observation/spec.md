@@ -31,7 +31,12 @@ of console reads and a fixed number of bytes per console.
 - **THEN** that instance is skipped without failing the run
 
 ### Requirement: Closed marker vocabulary
-The command MUST recognise only a closed vocabulary: a step name from the shipped first-boot script's fixed set; the `bootstrap one-job <outcome> rc=<n>` marker with outcome `completed`, `failed` or `timeout`; the `bootstrap exiting rc=<n>` status, which now reports the one-job process's real status; and fixed failure kinds. The process marker MUST NOT be read as a Forgejo job verdict, and no console text MAY be published, so truncation MUST NOT be used as redaction.
+The command MUST recognise only a closed vocabulary of console markers and fixed failure kinds. The process marker MUST NOT be read as a Forgejo job verdict. No console text MAY be published, so truncation MUST NOT be used as redaction.
+
+#### Scenario: The vocabulary is closed
+- **WHEN** the command reads a console
+- **THEN** it recognises only: a step name from the shipped first-boot script's fixed set; the `bootstrap one-job <outcome> rc=<n>` marker with outcome `completed`, `failed` or `timeout`; the `bootstrap exiting rc=<n>` status, which now reports the one-job process's real status; the `bootstrap spot-interruption action=<action> host=<hostname> runner=<uuid|unknown>` marker; and fixed failure kinds
+- **AND** in the interruption marker, `action` is in a closed set, `host` matches the shipped hostname pattern and `runner` matches the registration identifier's pattern or the shipped `unknown` fallback
 
 #### Scenario: A worker registers
 - **WHEN** a console contains the registration step marker
@@ -49,6 +54,15 @@ The command MUST recognise only a closed vocabulary: a step name from the shippe
 
 #### Scenario: An unshipped process outcome
 - **WHEN** a console line names a one-job outcome outside `completed`, `failed` and `timeout`, or pairs an outcome with a status the bootstrap cannot emit
+- **THEN** it is ignored and never reaches the event stream
+
+#### Scenario: A Spot interruption marker
+- **WHEN** a console contains `bootstrap spot-interruption action=<action> host=<hostname> runner=<uuid|unknown>` with every value one the bootstrap can emit
+- **THEN** the instance records one `spot-interruption` event carrying that action, hostname and registration id
+- **AND** the line's other text is not published
+
+#### Scenario: An unshipped interruption value
+- **WHEN** a console line names an action outside the closed set, a hostname that does not match the shipped pattern, or a registration id that is neither the identifier's shape nor `unknown`
 - **THEN** it is ignored and never reaches the event stream
 
 ### Requirement: Failure classification publishes a kind only
@@ -80,13 +94,167 @@ identity for it.
 
 ### Requirement: Rebuildable dedupe state
 
-The command MUST persist what it has already emitted, MUST prune those
-per-instance records after a fixed retention, and MUST treat the record as
-derived observation that never influences admission, launch or termination.
+The command MUST persist what it has already emitted, MUST prune those per-instance records after a fixed retention, and MUST treat the record as derived observation. The record MUST NOT influence admission, launch or termination, except through the one read-only brake that the bounded-operation capability defines, which only withholds launches. These obligations hold for a set of export files that has one writer (requirement "One writer per set of export files").
+
+#### Scenario: The record is saved before the textfile
+- **WHEN** a run writes its outputs
+- **THEN** the command MUST save the record before it replaces the metrics textfile
+- **AND** the textfile carries no total that the record lacks
+
+#### Scenario: The modification time is the brake's freshness signal
+- **WHEN** a save of a run has replaced the record and then the metrics textfile, even when nothing changed
+- **THEN** the command MUST then advance the record's modification time, because that time is the brake's freshness signal
+- **AND** each save writes the record under the time it starts from: for the first save the time of the record that the run read, or the epoch when it read none, and for a later save the time that the previous save advanced to, so a save that stops before it advances the time leaves that starting time
+- **AND** that time marks the command's own saves, which repeated reads can follow within the same run, and does not mark the publication of the metrics textfile into the collector's directory, which the unit that runs the command does afterwards
+
+#### Scenario: The record's format changes
+- **WHEN** a change alters the record's version or a field that the brake reads
+- **THEN** it MUST ship with the matching change to the brake's reader
 
 #### Scenario: The same console is read twice
 - **WHEN** the command runs twice over the same console content
 - **THEN** the second run emits no new event for that content
+
+#### Scenario: A run with nothing new still rewrites the record
+- **WHEN** a successful run observes no new marker and no new instance
+- **THEN** the record is rewritten and its modification time advances
+- **AND** the run emits no new event
+
+#### Scenario: A refused run leaves the record alone
+- **WHEN** a run refuses with `console_read_cap_exceeded`
+- **THEN** the record is not rewritten
+- **AND** its modification time ages, so the brake sees it as `stale` after 600 seconds
+
+#### Scenario: A run that cannot write its textfile keeps the record that it saved
+- **WHEN** a run's first save wrote the record and then cannot replace the metrics textfile, so the command exits 1
+- **THEN** the record stays as the run saved it, under the modification time of the record that the run read, or under the epoch when it read none
+- **AND** the modification time ages, so the brake sees it as `stale` after 600 seconds
+- **AND** the run published its events before it saved the record, so the next run does not emit them again
+
+#### Scenario: A run that cannot write the record does not replace the textfile
+- **WHEN** the first save of a run cannot replace the record, so the command exits 1
+- **THEN** the command has not replaced the metrics textfile, so no collector reads a total that the record lacks, whether it reads the `--metrics-file` that the command writes itself or the copy that the shipped unit publishes
+- **AND** the record keeps its modification time and ages, so the brake sees it as `stale` after 600 seconds
+- **AND** the shipped unit does not publish the textfile into the collector's directory, because that step follows only a successful command, so the collector's last-run timestamp does not advance either
+
+#### Scenario: A run that stops after it replaced the textfile cannot lower a counter
+- **WHEN** a run replaces the metrics textfile and then cannot advance the record's modification time, or stops before it does
+- **THEN** the record already holds the totals of that textfile, under the time that save started from, so it ages from that time and the brake sees it as `stale` once 600 seconds have passed since then
+- **AND** a later run writes totals that are not lower, even when a worker has left the provider's inventory in between
+
+#### Scenario: A run that read its record and cannot write its textfile cannot lower a counter
+- **WHEN** a run read the record, its first save wrote it, and then the run cannot replace the metrics textfile, or an interrupt ends the run before that save replaced the textfile
+- **THEN** the textfile is the previous one, and the record holds the totals of that run under the modification time that the run read, so the brake sees it as `stale` after 600 seconds
+- **AND** a later run writes totals that are not lower, so no counter falls
+
+#### Scenario: A later save fails after a completed save
+- **WHEN** a run completed its first save and an error then stops a later save of its repeated reads
+- **THEN** the command reports success with the note `console_retry_failed`
+- **AND** the record's modification time is the one that the last advance that ran set
+
+#### Scenario: A record that cannot be read restarts the counters
+- **WHEN** a record exists and the run cannot read it: a read fails, even for a moment, or the path holds a link or a FIFO
+- **THEN** the command treats it as a record that does not decode: it notes `state_rebuilt`, starts from an empty record and saves a regular file in its place
+- **AND** the emitted history and the cumulative counters start again, as when the record is deleted, so the textfile of an earlier run can hold higher totals until a run replaces it
+- **AND** the run saves the new record under the epoch, so a run that then cannot write its textfile leaves no fresh heartbeat
+- **AND** the record carries neither the records nor the modification time of a link's target
+
+#### Scenario: An event file that cannot be read fails the run
+- **WHEN** the first save of a run finds an event file that it cannot read, or a link, a FIFO or a directory at the event path, whether or not the run has new events
+- **THEN** the command exits 1 before it replaces the event file, the record or the textfile
+- **AND** it opens the path without blocking, so a FIFO with no writer cannot stop it
+- **AND** only a missing event file is an empty stream
+
+#### Scenario: A later save cannot read the event file
+- **WHEN** a run completed its first save and a later save finds an event file that it cannot read, or a link, a FIFO or a directory at the event path
+- **THEN** that save replaces none of the event file, the record and the textfile
+- **AND** the command reports success with the note `console_retry_failed`
+
+#### Scenario: The unit cannot publish the textfile
+- **WHEN** a run completes and writes the record, and the shipped unit then cannot publish the textfile into the collector's directory
+- **THEN** the record's modification time has advanced, so the brake sees the record as `fresh`
+- **AND** a hold still rests on the record, because the evidence in it was read
+- **AND** the collector's copy of the textfile is not replaced, so its last-run timestamp does not advance
+
+#### Scenario: The record is deleted
+- **WHEN** the record is deleted
+- **THEN** the controller reports the evidence state `missing` and admits as it would without the brake
+- **AND** the next run rebuilds records from the consoles that it reads within its per-run read budget (`MAX_CONSOLE_READS`, 16, live workers first) among the owned instances that the provider still lists, stamped with that run's time
+- **AND** a console that it defers past that budget (`console_read_deferred`) waits for a later run while the provider still lists the instance
+- **AND** the emitted history and the cumulative counters are lost as before
+
+#### Scenario: A record that names a member twice is dropped whole
+- **WHEN** the record holds a JSON object that names a member twice, at any level, or one of the constants `NaN`, `Infinity` and `-Infinity`
+- **THEN** the command treats the file as one that does not decode: it drops it whole, notes `state_rebuilt` and starts from an empty record
+- **AND** the emitted history and the cumulative counters start again, as when the record is deleted
+- **AND** the brake's reader refuses the same files, so the command never keeps such a record and rewrites it with a fresh modification time
+
+#### Scenario: A repeated instance key does not turn a registered worker into a hold
+- **WHEN** the record names one instance key twice, a registered record first and a futile record last, beside two other futile records, and the command runs over those three finished workers, which fit within its per-run read budget (`MAX_CONSOLE_READS`)
+- **THEN** the command drops the file whole and reads the consoles of the three workers again
+- **AND** when the console that it reads still shows the registration evidence, the worker is recorded as registered and the controller's reader finds no hold in the record that the run writes
+
+#### Scenario: A record whose registration evidence is damaged is kept
+- **WHEN** the record of an instance lacks `registered`, `steps`, `emitted`, `job_process` or `spot_interruption`, as a record that an older version wrote does, or holds a `job_process` or `spot_interruption` of a shape that the command does not write, a `steps` or `emitted` list with an element that is not text, or a `registered` flag that is not true or false
+- **THEN** the command keeps the record with its valid values, its emitted markers and its counted flags, whether or not the provider still lists the instance
+- **AND** it reads a `registered` flag that is not true or false as before this change: a value that Python counts as true is true
+- **AND** no counter counts the launch, or what a counted flag already counts, again, and the run does not emit again a marker that it emitted before
+
+#### Scenario: A published marker shows the registration
+- **WHEN** the field that held registration evidence lost its value, and the record's `emitted` names the published marker of it (the registration step, a later step, a one-job process outcome or a Spot interruption notice)
+- **THEN** the command and the brake's reader take that marker as registration evidence
+- **AND** a record whose registration step was published is registered, and no counter counts that registration again
+
+#### Scenario: A damaged record that shows no registration loses its exit marker
+- **WHEN** a damaged record holds an exit marker and shows no registration evidence after the command kept its valid values
+- **THEN** the command clears its exit marker and notes `state_rebuilt`
+- **AND** the brake's reader finds no evidence in that record, because a worker that has ended is not read again and the record with its exit marker would be a futile launch that nobody observed
+
+#### Scenario: A damaged record that still shows registration stays registered
+- **WHEN** a damaged record still shows registration evidence: a `registered` flag, the registration step, a step that the shipped first-boot script prints only after registration, a one-job process outcome, a Spot interruption notice or a published marker of one of these
+- **THEN** the command keeps its exit marker, and the brake's reader classifies the ended worker as registered
+- **AND** three older futile workers do not hold
+
+#### Scenario: A damaged record of a worker that had not ended is read again
+- **WHEN** a damaged record shows a worker that has not ended, and the provider lists the instance
+- **THEN** the run reads its console again within its per-run read budget, and the console can fill the damaged keys and supply the exit marker
+- **AND** the run does not emit again an exit marker that it emitted before
+- **AND** a worker whose console shows the exit marker, and that shows no registration evidence, counts as futile when it has ended, on what the console shows now
+
+#### Scenario: A damaged record that the run does not read is no evidence
+- **WHEN** more damaged records of workers that had not ended, and that the provider now lists as terminated, remain than the per-run read budget allows
+- **THEN** the run reads at most `MAX_CONSOLE_READS` consoles and notes `console_read_deferred`
+- **AND** it keeps the other records, and they are no evidence
+
+#### Scenario: Lost evidence is not recovered
+- **WHEN** the damaged value of an ended worker was its only registration marker, the record holds no published marker of it, and three other workers are futile
+- **THEN** the record is no evidence, and the three other workers can hold
+
+#### Scenario: A record dated after the clock is kept
+- **WHEN** the command loads a record whose `seen` is after the clock
+- **THEN** it keeps the record, its registration and its emitted markers
+- **AND** the brake reads the file as `malformed`, so the gate is open, until the clock reaches that date or a console read dates the record again
+- **AND** it drops the record's exit marker, so a worker that registers before that date is not outranked by a futile record with a wrong date
+
+#### Scenario: A value that the command keeps with its evidence is no damage
+- **WHEN** a record holds a Spot notice whose registration identifier the command normalises, or a `steps` list with a name outside the vocabulary
+- **THEN** the command keeps the record with the evidence that it carries and with its exit marker
+
+#### Scenario: A bad provider state, operation or exit code leaves the record in place
+- **WHEN** a record holds a `state`, `operation` or `exit_code` that the command cannot keep
+- **THEN** the command keeps the record with that value replaced by null
+- **AND** the brake's reader reads a null `state` or `operation` as no evidence for that record
+- **AND** it reads a null `exit_code` as no futile evidence, while registration evidence in the same record still classifies the worker as registered
+
+#### Scenario: The brake can read what the command writes
+- **WHEN** the command writes a record for a worker that ended after printing the exit marker and no registration evidence
+- **THEN** the controller's reader classifies that worker as futile
+- **AND** it classifies a worker that registered as registered
+
+#### Scenario: The brake accepts every marker the command writes
+- **WHEN** the command writes a record with a one-job process outcome or a Spot interruption notice, including a notice whose registration id is null
+- **THEN** the controller's reader accepts the file
+- **AND** it classifies the worker as registered
 
 ### Requirement: Stable metrics textfile
 
@@ -289,3 +457,41 @@ non-terminal candidates exceed `MAX_CONSOLE_READS` (16), with
 #### Scenario: Turnover is not a bound violation
 - **WHEN** the number of owned instances exceeds the configured limit but every one is reported `terminated`
 - **THEN** the command does not refuse
+
+### Requirement: One writer per set of export files
+
+A deployment MUST give each set of export files (the record, the event file, the metrics textfile and the collector file the unit publishes it to) one writer: the shipped unit `ci-burst-export.service`, which systemd runs one at a time. A command run outside the unit MUST name its own record, event file and textfile and MUST NOT write the unit's collector file.
+
+#### Scenario: A manual export of the unit's files
+- **WHEN** an operator wants an export of the unit's set of export files
+- **THEN** they run `systemctl start ci-burst-export.service`, and systemd does not start a second instance while one runs
+
+#### Scenario: A record changed by anything other than the command is outside the operator contract
+- **WHEN** an operator or another tool edits the record, or a record loses some of its fields
+- **THEN** the change is outside the operator contract, and the command and the brake make no promise about it beyond the checks that this specification already requires
+
+### Requirement: Interruption evidence identifies the worker
+The `spot-interruption` event MUST identify the instance, the worker hostname and the runner registration id when the worker knows it, and MUST carry the fixed `reason` value `spot_interruption` for a consumer to filter on. A value the worker cannot establish MUST be published as the shipped `unknown` fallback rather than inferred.
+
+#### Scenario: A worker observes the interruption notice
+- **WHEN** the bootstrap reads the two-minute interruption notice and attempts to end its one job
+- **THEN** the event stream carries one `spot-interruption` event for that instance with its reason, action, hostname and registration id
+- **AND** no free console text is published
+
+#### Scenario: The registration id was not captured
+- **WHEN** the worker cannot capture its registration id (for example a missing or malformed registration file)
+- **THEN** the console marker carries `unknown` and the event carries `null` for the registration id
+- **AND** the instance, hostname, action and reason are still published
+
+#### Scenario: The notice cannot be read
+- **WHEN** the token, the notice read or the marker fails
+- **THEN** no `spot-interruption` event is written for that worker
+- **AND** the instance's other markers and the worker's lifetime bounds are unchanged
+
+### Requirement: Interruption evidence is not a job verdict
+The `spot-interruption` event MUST NOT state or imply a Forgejo job result, a job verdict or a retry decision, and MUST NOT carry a Forgejo task or job identity, which a worker cannot know. Because every value in the event stream comes from a console that no party is trusted to write, a consumer MUST treat the event as one input among the job's own evidence.
+
+#### Scenario: A consumer reads the marker
+- **WHEN** a consumer evaluates a lost job
+- **THEN** the marker is one input beside the job's own evidence, never a substitute for it
+- **AND** no success, failure or retry field is added to the event

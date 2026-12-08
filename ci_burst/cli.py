@@ -1,7 +1,8 @@
 """Command line interface.
 
 Observation is the default: ``plan``, ``status`` and ``export`` perform no
-mutation. Only ``apply`` may launch, and only ``reap --apply`` may terminate.
+mutation. Only ``apply`` may launch, only ``reap --apply`` may terminate, and
+only ``prune-registrations --apply`` may delete a runner registration.
 Output is one JSON document with stable reason codes and no credentials, tokens,
 user data or raw provider payloads.
 
@@ -19,7 +20,7 @@ import json
 import sys
 import time
 
-from . import image_promote, image_status
+from . import image_promote, image_status, registration_prune
 from .aws import ImageAws
 from .config import load, loads
 from .controller import Controller
@@ -29,7 +30,7 @@ from .forgejo import ForgejoSource
 from .image_pipeline import IMAGE_CONFIG_CHANGED, ImagePipeline, write_event
 from .image_state import ImageState
 
-FAILED_DECISIONS = ("launch_failed", "cleanup_failed", "cleanup_degraded", "uncertain")
+FAILED_DECISIONS = ("launch_failed", "cleanup_failed", "cleanup_degraded", "uncertain", "prune_failed")
 #: A build that ended badly. Only the image group reports it.
 IMAGE_FAILED_DECISIONS = ("failed",)
 
@@ -48,6 +49,9 @@ def build_parser():
     reap = commands.add_parser("reap", help="independent expiry cleanup; never launches")
     reap.add_argument("--config", required=True, help="path to the deployment TOML file")
     reap.add_argument("--apply", action="store_true", help="request termination of expired owned instances")
+    prune = commands.add_parser("prune-registrations", help="delete the offline registrations of ended workers")
+    prune.add_argument("--config", required=True, help="path to the deployment TOML file")
+    prune.add_argument("--apply", action="store_true", help="delete them; without it, a dry run")
     export = commands.add_parser(
         "export",
         help="write bounded worker console evidence and a metrics textfile; never mutates",
@@ -104,6 +108,8 @@ def main(argv=None):
             result = _image(config, arguments)
         elif arguments.command == "export":
             result = _export(config, arguments)
+        elif arguments.command == "prune-registrations":
+            result = registration_prune.prune(config, apply=arguments.apply)
         else:
             controller = Controller(config)
             if arguments.command == "plan":

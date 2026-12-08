@@ -1,0 +1,40 @@
+# One bounded run per invocation: delete the offline runner registrations that
+# ended ephemeral workers left behind (docs/operations.md, "Prune runner
+# registrations", owns the rule). This is its own unit because it is the one job
+# that holds a Forgejo token with write access: apply must never hold one, and a
+# hung prune must not delay admission. The unit receives the deployment TOML
+# read-only, the state directory writable (the job writes only registrations.json
+# there), forgejo.env (the queue read token, which lists the registrations),
+# forgejo-registrations.env (the prune's own write token) and no AWS credential.
+#
+# The unit ships as a dry run: CI_BURST_PRUNE_ARGS is empty. After one reviewed
+# report, turn deletion on with a drop-in, which keeps this file equal to the
+# repository copy that the refresh check compares:
+#
+#   systemctl edit ci-burst-prune.service
+#     [Service]
+#     Environment=CI_BURST_PRUNE_ARGS=--apply
+#
+# TimeoutStartSec bounds a run: systemd ignores RuntimeMaxSec for Type=oneshot.
+# The tokens come from env-files, which are visible in `podman inspect`.
+[Unit]
+Description=ci-burst prune-registrations (delete offline registrations of ended workers)
+Documentation=https://github.com/mikomiel/ci-burst/blob/main/docs/operations.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+TimeoutStartSec=300
+TimeoutStopSec=15
+KillMode=process
+Environment=CI_BURST_PRUNE_ARGS=
+ExecStart=/usr/bin/podman run --rm --replace --init --network ci-burst --name ci-burst-prune \
+    --read-only \
+    --tmpfs /tmp:rw,nosuid,nodev,noexec,size=32m \
+    --volume /etc/ci-burst/deployment.toml:/etc/ci-burst/deployment.toml:ro \
+    --volume /var/lib/ci-burst:/var/lib/ci-burst:rw \
+    --env-file /etc/ci-burst/forgejo.env \
+    --env-file /etc/ci-burst/forgejo-registrations.env \
+    localhost/ci-burst:latest prune-registrations --config /etc/ci-burst/deployment.toml $CI_BURST_PRUNE_ARGS
+ExecStopPost=-/usr/bin/podman rm --force --ignore --time 5 ci-burst-prune

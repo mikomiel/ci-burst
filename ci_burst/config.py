@@ -235,6 +235,15 @@ class ImageConfig:
 
 
 @dataclass(frozen=True)
+class RegistrationCleanupConfig:
+    """The optional prune of ended workers' runner registrations; docs/operations.md owns the keys."""
+
+    token_env: str
+    cap: int
+    margin_seconds: int
+
+
+@dataclass(frozen=True)
 class Config:
     deployment: str
     path: Path
@@ -245,6 +254,8 @@ class Config:
     budget: BudgetConfig
     state: StateConfig
     image: ImageConfig = field(default_factory=ImageConfig)
+    #: ``None`` when the ``[registration_cleanup]`` table is absent: no prune.
+    registration_cleanup: RegistrationCleanupConfig | None = None
 
     def require_worker_lifetime(self):
         """Refuse admission unless ``aws.max_lifetime_seconds`` is the lifetime the worker bootstrap arms.
@@ -712,6 +723,22 @@ def _image(raw, aws_profile, forgejo_token_env, worker_template, ledger_director
     )
 
 
+def _registration_cleanup(raw, forgejo_token_env):
+    """Return the validated prune configuration, or ``None`` when its table is absent."""
+    if "registration_cleanup" not in raw:
+        return None
+    where = "registration_cleanup"
+    table = _table(raw[where], where, ("token_env", "cap", "margin_seconds"))
+    token_env = _string(table, "token_env", where, pattern=_ENV_NAME, pattern_name="ENV_NAME")
+    if token_env == forgejo_token_env:
+        _fail(f"{where}.token_env", "must differ from forgejo.token_env: the prune never uses the queue token")
+    cap = _integer(table, "cap", where, minimum=1, maximum=100, required=False)
+    margin_seconds = _integer(table, "margin_seconds", where, minimum=0, maximum=3600, required=False)
+    return RegistrationCleanupConfig(
+        token_env=token_env, cap=_default(cap, 20), margin_seconds=_default(margin_seconds, 600)
+    )
+
+
 def load(path):
     """Load and validate a configuration file, or raise ``ConfigRefusal``."""
     config_path = Path(path)
@@ -737,7 +764,11 @@ def loads(text, path):
     except tomllib.TOMLDecodeError as error:
         raise ConfigRefusal("CONFIG_INVALID", f"TOML: {error}") from None
 
-    _table(raw, "config", ("deployment", "controller", "forgejo", "worker", "aws", "budget", "state", "image"))
+    _table(
+        raw,
+        "config",
+        ("deployment", "controller", "forgejo", "worker", "aws", "budget", "state", "image", "registration_cleanup"),
+    )
 
     deployment = _string(raw, "deployment", "config", pattern=_DEPLOYMENT, pattern_name="a tag-safe name")
 
@@ -867,4 +898,5 @@ def loads(text, path):
         budget=budget,
         state=state,
         image=_image(raw, profile, forgejo.token_env, aws.launch_template_name, database.parent),
+        registration_cleanup=_registration_cleanup(raw, forgejo.token_env),
     )

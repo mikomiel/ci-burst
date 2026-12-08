@@ -1,0 +1,137 @@
+"""Delete the runner registrations that ended ephemeral workers leave offline.
+
+Forgejo removes an ephemeral registration only after its runner ran a job, so a
+worker that ends without one leaves an ``offline`` registration for ever. The
+runner name is never an identity: a worker on a reused address registers under
+its predecessor's name. A registration is its id and uuid, and its age is the
+time this job first saw that id.
+
+Why a registration that is offline ``WORKER_LIFETIME_SECONDS`` plus the margin
+after first sight belongs to a dead worker: a worker alive at first sight dies
+within the lifetime (the bootstrap arms a hard stop, and the controller reaps
+expired instances); a reused name registers a new id with a new clock; an id
+that returns with another uuid starts a new clock too, and the uuid is read
+again before every delete; losing the state file only restarts the clocks.
+Without ``apply`` nothing is deleted.
+"""
+
+import json
+import time
+from pathlib import Path
+
+from .config import WORKER_LIFETIME_SECONDS
+from .errors import ObservationRefusal
+from .export import _write_atomic
+from .forgejo import ForgejoObserver, ForgejoRegistrations
+
+#: Beside the scaling ledger: ``{"version": 1, "seen": {"<id>": {"uuid": ..., "first_seen": <epoch>}}}``.
+STATE_FILE = "registrations.json"
+#: ``deploy/runner/bootstrap.sh`` registers ``burst-<hostname>``; no other name is this fleet's.
+NAME_PREFIX = "burst-"
+
+
+def prune(config, *, apply=False, clock=time.time, observer=None, client=None):
+    """Run once and return the report. ``observer`` and ``client`` are the test seams."""
+    settings = config.registration_cleanup
+    if settings is None:
+        return {"decision": "disabled"}
+    path = Path(config.state.database).parent / STATE_FILE
+    now = int(clock())
+    # A refusal of the list escapes here, before the state file is read or written.
+    listed = (observer or ForgejoObserver(config)).registrations()
+    stored, state_reset = _read_state(path)
+    ours = [registration for registration in listed if _ours(registration)]
+    tracked = {registration.id: _first_seen(registration, stored, now) for registration in ours}
+    threshold = WORKER_LIFETIME_SECONDS + settings.margin_seconds
+    due = sorted(
+        (r for r in ours if r.status == "offline" and now - tracked[r.id][1] >= threshold),
+        key=lambda r: (tracked[r.id][1], r.id),
+    )
+    chosen = due[: settings.cap]
+    report = {
+        "apply": apply,
+        "listed": len(listed),
+        "candidates": len(due),
+        "would_delete": [] if apply else [registration.id for registration in chosen],
+        "deleted": [],
+        "skipped": {},
+        "failed": {},
+        "state_reset": state_reset,
+    }
+    if apply and chosen:
+        client = client or ForgejoRegistrations(
+            config.forgejo.base_url,
+            config.forgejo.repository,
+            settings.token_env,
+            timeout_seconds=config.forgejo.timeout_seconds,
+            max_response_bytes=config.forgejo.max_response_bytes,
+        )
+        _delete(chosen, client, tracked, report)
+    _write_state(path, tracked)
+    report["tracked"] = len(tracked)
+    report["decision"] = "prune_failed" if report["failed"] else ("pruned" if apply else "planned")
+    return report
+
+
+def _ours(registration):
+    """The shape of this fleet's workers: ephemeral, and named by the bootstrap."""
+    return registration.ephemeral and registration.name.startswith(NAME_PREFIX)
+
+
+def _first_seen(registration, stored, now):
+    """Keep the time of first sight while the uuid matches; any other uuid starts a new clock."""
+    uuid, first_seen = stored.get(registration.id, (None, now))
+    return (uuid, first_seen) if uuid == registration.uuid else (registration.uuid, now)
+
+
+def _delete(chosen, client, tracked, report):
+    """Read each registration again by id and delete it; the first refusal ends the loop."""
+    for registration in chosen:
+        try:
+            current = client.read(registration.id)
+            reason = _skip_reason(registration, current)
+            if reason is None:
+                client.delete(registration.id)
+        except ObservationRefusal as refusal:
+            report["failed"][str(registration.id)] = refusal.as_dict()
+            return
+        if reason is None:
+            report["deleted"].append(registration.id)
+        else:
+            report["skipped"][str(registration.id)] = reason
+        if reason in (None, "gone"):
+            del tracked[registration.id]
+
+
+def _skip_reason(listed, current):
+    """Why the second read forbids the delete, or ``None``."""
+    if current is None:
+        return "gone"
+    if current.uuid != listed.uuid:
+        return "uuid_changed"
+    if not _ours(current) or current.status != "offline":
+        return "not_eligible"
+    return None
+
+
+def _read_state(path):
+    """Return ``({id: (uuid, first_seen)}, state_reset)``; a missing file is empty, an unusable one is reset."""
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+        if document["version"] != 1:
+            raise ValueError("version")
+        stored = {}
+        for key, entry in document["seen"].items():
+            if not isinstance(entry["uuid"], str) or type(entry["first_seen"]) is not int:
+                raise ValueError("entry")
+            stored[int(key)] = (entry["uuid"], entry["first_seen"])
+        return stored, False
+    except FileNotFoundError:
+        return {}, False
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return {}, True
+
+
+def _write_state(path, tracked):
+    seen = {str(key): {"uuid": uuid, "first_seen": first_seen} for key, (uuid, first_seen) in tracked.items()}
+    _write_atomic(path, json.dumps({"version": 1, "seen": seen}, sort_keys=True) + "\n")

@@ -206,11 +206,43 @@ class ExportUnitTests(unittest.TestCase):
         self.assertNotIn("--restart", self.exec_start)
 
 
+class PruneUnitTests(unittest.TestCase):
+    """The one unit that holds a write token: its own env-file, no cloud credential, a dry run as shipped."""
+
+    def setUp(self):
+        self.service = unit("ci-burst-prune.service")
+        self.exec_start = self.service["Service"]["execstart"]
+        self.code = re.sub(r"(?m)^#.*$", "", (DEPLOY / "ci-burst-prune.service").read_text(encoding="utf-8"))
+
+    def test_is_a_bounded_one_shot_that_receives_both_tokens_the_state_and_no_cloud_credential(self):
+        self.assertEqual(self.service["Service"]["type"], "oneshot")
+        # RuntimeMaxSec has no effect on Type=oneshot, so the start timeout is the bound.
+        self.assertGreater(int(self.service["Service"]["timeoutstartsec"]), 0)
+        self.assertEqual(_cleanup_argv(self.service)[-1], "ci-burst-prune")
+        for part in (
+            "--name ci-burst-prune",
+            "--read-only",
+            "--env-file /etc/ci-burst/forgejo.env",
+            "--env-file /etc/ci-burst/forgejo-registrations.env",
+            "/etc/ci-burst/deployment.toml:/etc/ci-burst/deployment.toml:ro",
+            "/var/lib/ci-burst:/var/lib/ci-burst:rw",
+        ):
+            self.assertIn(part, self.exec_start)
+        for absent in ("RuntimeMaxSec", "/aws", "SuccessExitStatus", "||", "&&", "sh -c", "ci-burst-apply"):
+            self.assertNotIn(absent, self.code)
+
+    def test_ships_as_a_dry_run_that_a_drop_in_turns_into_apply(self):
+        self.assertEqual(self.service["Service"]["environment"], "CI_BURST_PRUNE_ARGS=")
+        self.assertTrue(self.exec_start.endswith("--config /etc/ci-burst/deployment.toml $CI_BURST_PRUNE_ARGS"))
+        self.assertNotIn("--apply", self.code)
+
+
 class TimerTests(unittest.TestCase):
     def test_each_timer_drives_its_own_unit_at_the_documented_interval(self):
         for name, service, interval in (
             ("ci-burst-apply.timer", "ci-burst-apply.service", "60s"),
             ("ci-burst-export.timer", "ci-burst-export.service", "60s"),
+            ("ci-burst-prune.timer", "ci-burst-prune.service", "15min"),
             ("ci-burst-reap.timer", "ci-burst-reap.service", "5min"),
         ):
             with self.subTest(timer=name):
@@ -220,7 +252,7 @@ class TimerTests(unittest.TestCase):
                 self.assertEqual(timer["Install"]["wantedby"], "timers.target")
 
     def test_every_unit_has_a_timer(self):
-        for service in ("ci-burst-apply", "ci-burst-export", "ci-burst-reap"):
+        for service in ("ci-burst-apply", "ci-burst-export", "ci-burst-prune", "ci-burst-reap"):
             with self.subTest(service=service):
                 self.assertTrue((DEPLOY / f"{service}.service").is_file())
                 self.assertTrue((DEPLOY / f"{service}.timer").is_file())
@@ -253,6 +285,9 @@ class RefreshTests(unittest.TestCase):
         self.assertIn("Environment=CI_BURST_TARGET=controller", text)
         self.assertIn('Environment="CI_BURST_UNITS=ci-burst-apply.service', text)
         self.assertIn("ci-burst-export.service", text)
+        # The unit list of the controller and the script's default both name the prune.
+        self.assertIn("ci-burst-prune.service ci-burst-prune.timer", text)
+        self.assertIn("ci-burst-prune.service ci-burst-prune.timer", self.script)
 
     def test_records_the_channel_observation_only_after_a_successful_fetch(self):
         self.assertIn('"$STATE/source-sha.tmp"', self.script)
@@ -680,7 +715,8 @@ class RefreshBehaviourTests(unittest.TestCase):
     def test_reports_units_current_when_they_match(self):
         for unit in ("ci-burst-apply.service", "ci-burst-apply.timer",
                      "ci-burst-refresh.service", "ci-burst-refresh.timer",
-                     "ci-burst-export.service", "ci-burst-export.timer"):
+                     "ci-burst-export.service", "ci-burst-export.timer",
+                     "ci-burst-prune.service", "ci-burst-prune.timer"):
             self._installed_unit(unit)
         completed = self.run_script()
         self.assertEqual(completed.returncode, 0, completed.stderr)

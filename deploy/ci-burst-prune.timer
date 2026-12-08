@@ -1,0 +1,15 @@
+# About every 15 minutes, from the end of the previous run, so two runs never
+# overlap. A registration stays offline for over an hour before the job may delete
+# it, so a finer schedule would only repeat the same read.
+[Unit]
+Description=Run ci-burst prune-registrations about every 15 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=15min
+RandomizedDelaySec=60s
+AccuracySec=30s
+Unit=ci-burst-prune.service
+
+[Install]
+WantedBy=timers.target

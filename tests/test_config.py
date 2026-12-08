@@ -129,6 +129,50 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(raised.exception.reason, "CONFIG_INVALID")
         self.assertEqual(raised.exception.detail, "controller: unknown key(s) claim_grace")
 
+    def test_min_queue_wait_defaults_to_off(self):
+        self.assertEqual(load(write_config(self.root)).controller.min_queue_wait_seconds, 0)
+
+    def test_accepts_the_min_queue_wait_range(self):
+        for value in (0, 1, 300, 3600):
+            with self.subTest(value=value):
+                config = load(write_config(self.root, config={"controller": {"min_queue_wait_seconds": value}}))
+                self.assertEqual(config.controller.min_queue_wait_seconds, value)
+
+    def test_refuses_a_min_queue_wait_that_is_out_of_range_or_not_an_integer(self):
+        cases = (
+            (-1, "must be between 0 and 3600"),
+            (3601, "must be between 0 and 3600"),
+            (300.0, "must be an integer"),
+            ("300", "must be an integer"),
+            (True, "must be an integer"),
+        )
+        for value, problem in cases:
+            with self.subTest(value=value):
+                path = write_config(self.root, config={"controller": {"min_queue_wait_seconds": value}})
+                with self.assertRaises(ConfigRefusal) as raised:
+                    load(path)
+                self.assertEqual(raised.exception.reason, "CONFIG_INVALID")
+                self.assertEqual(raised.exception.detail, f"controller.min_queue_wait_seconds: {problem}")
+
+    def test_the_controller_table_refuses_a_near_miss_of_the_queue_wait_key(self):
+        path = write_config(self.root, config={"controller": {"min_queue_wait": 300}})
+        with self.assertRaises(ConfigRefusal) as raised:
+            load(path)
+        self.assertEqual(raised.exception.reason, "CONFIG_INVALID")
+        self.assertEqual(raised.exception.detail, "controller: unknown key(s) min_queue_wait")
+
+    def test_the_ledger_may_not_be_named_like_the_queue_wait_record_while_the_wait_is_set(self):
+        ledger = {"state": {"database": "queue-seen.json"}}
+        with self.assertRaises(ConfigRefusal) as raised:
+            load(write_config(self.root, config={**ledger, "controller": {"min_queue_wait_seconds": 1}}))
+        self.assertEqual(raised.exception.reason, "CONFIG_INVALID")
+        self.assertIn("state.database: must not be named queue-seen.json", raised.exception.detail)
+        # With the wait off the record is never written, so the name stays allowed.
+        for controller in ({}, {"min_queue_wait_seconds": 0}):
+            with self.subTest(controller=controller):
+                config = load(write_config(self.root, config={**ledger, "controller": controller}))
+                self.assertEqual(config.state.database.name, "queue-seen.json")
+
     def test_refuses_zero_instances(self):
         path = write_config(self.root, config={"controller": {"max_instances": 0}})
         with self.assertRaises(ConfigRefusal) as raised:

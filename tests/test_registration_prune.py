@@ -1,6 +1,7 @@
 """The registration prune: identity is the id and uuid, age counts from first sight, a dry run is the default."""
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -210,6 +211,16 @@ class PruneTests(unittest.TestCase):
         observer = listing(reg(1))
         with self.assertRaises(ConfigRefusal) as raised:
             self.run_prune(observer, config=config)
+        self.assertEqual((raised.exception.reason, ledger.read_bytes()), ("CONFIG_INVALID", b"synthetic ledger bytes"))
+        self.assertEqual(observer.registrations.call_count, 0)
+
+    def test_a_state_file_that_is_a_hard_link_to_the_ledger_is_refused_before_anything_is_listed_or_written(self):
+        ledger = self.root / "state.sqlite3"
+        ledger.write_bytes(b"synthetic ledger bytes")
+        os.link(ledger, self.state)  # a hard link resolves to no other path: only the file identity shows it
+        observer = listing(reg(1))
+        with self.assertRaises(ConfigRefusal) as raised:
+            self.run_prune(observer)
         self.assertEqual((raised.exception.reason, ledger.read_bytes()), ("CONFIG_INVALID", b"synthetic ledger bytes"))
         self.assertEqual(observer.registrations.call_count, 0)
 

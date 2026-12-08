@@ -27,6 +27,7 @@ written, not the lifetime that the tag loses.
 import hashlib
 import json
 import math
+import os
 import time
 import uuid
 from dataclasses import dataclass, replace
@@ -41,11 +42,11 @@ from .aws import (
     Template,
     is_capacity_failure,
 )
-from .config import ZoneCandidate
+from .config import QUEUE_SEEN_FILE, ZoneCandidate
 from .cost import CostModel
 from .credit import evidence as credit_evidence
-from .errors import DeadlineRefusal, PASS_DEADLINE_EXCEEDED, ProviderRefusal, Refusal, StateRefusal
-from .export import default_record_path
+from .errors import ConfigRefusal, DeadlineRefusal, PASS_DEADLINE_EXCEEDED, ProviderRefusal, Refusal, StateRefusal
+from .export import _write_atomic, default_record_path
 from .forgejo import ForgejoObserver
 from .launch_evidence import read_launch_evidence
 from .ledger import Ledger, current_window
@@ -99,6 +100,10 @@ INSTANCE_RETENTION_SECONDS = 60 * 60
 #: operation in any other state covers none, although it can still hold a slot.
 COVERING_STATES = ("starting", "running")
 
+#: When the controller first saw each waiting job, beside the ledger: the record of the
+#: ``controller.min_queue_wait_seconds`` hold (``Controller._queue_wait``).
+QUEUE_SEEN_VERSION = 1
+
 COST_SCOPE_NOTE = (
     "Tracked cost estimates compute at the Spot price taken when the launch was accepted, plus the "
     "hourly incidental rate recorded when the operation was admitted; the forward commitment prices "
@@ -134,6 +139,24 @@ def _frozen_deployment(operation):
             if isinstance(value, str) and value:
                 return value
     return None
+
+
+def _read_queue_seen(path):
+    """The stored first-seen times, or ``None`` when the file is missing, unreadable or invalid.
+
+    One bad entry makes the whole file invalid: the caller then treats every job as just seen, which
+    can only delay a launch.
+    """
+    try:
+        record = json.loads(path.read_bytes())
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(record, dict) or type(record.get("version")) is not int or record["version"] != QUEUE_SEEN_VERSION:
+        return None
+    seen = record.get("seen")
+    if not isinstance(seen, dict) or any(type(value) is not int or value < 0 for value in seen.values()):
+        return None
+    return seen
 
 
 @dataclass(frozen=True)
@@ -195,6 +218,7 @@ class Controller:
             self.ledger.close()
 
     def _plan(self):
+        self._require_record_apart_from_ledger()
         result = self._base("plan")
         result["inventory_note"] = "apply reconciles the cloud inventory; plan reads only durable state"
         state = self._read_state(required=False)
@@ -221,7 +245,9 @@ class Controller:
             result["decision"] = "refused"
             return result
         result["observation"] = observation.as_dict()
-        decision, _ = self._decide(observation, slot, recorded)
+        aged_at = self.clock() if self.config.controller.min_queue_wait_seconds else None  # see ``apply``
+        held = self._queue_wait(observation, result, aged_at, record=False)
+        decision, _ = self._decide(observation, slot, recorded, aged_at, held=held)
         result.update(decision)
         if result["decision"] == "launch_ready":
             result["decision"] = "would_launch"
@@ -234,6 +260,7 @@ class Controller:
         # Before the writer lock and the ledger: an intent recorded or resent under another lifetime would carry an
         # expiry that the worker's own timers do not keep (#138).
         self.config.require_worker_lifetime()
+        self._require_record_apart_from_ledger()
         deadline = self.clock() + self.config.controller.pass_deadline_seconds
         # The writer lock precedes the connect: an earlier-schema file is copied
         # and upgraded by that connect, and that mutation may not race a second
@@ -297,8 +324,14 @@ class Controller:
                     return self._deferred(result, PHASE_OBSERVE)
                 return result
             result["observation"] = observation.as_dict()
+            # Before the decision, whatever it ends in: a job first seen while the slot is busy
+            # still starts its wait.
+            # One reading ages the wait and the claim grace, so the write cannot move the grace boundary.
+            # With the wait off there is no write and no reading here: ``_recent_launches`` reads the clock itself.
+            aged_at = self.clock() if self.config.controller.min_queue_wait_seconds else None
+            held = self._queue_wait(observation, result, aged_at, record=True)
             try:
-                decision, plans = self._decide(observation, slot, recorded, deadline=deadline)
+                decision, plans = self._decide(observation, slot, recorded, aged_at, deadline=deadline, held=held)
             except DeadlineRefusal:
                 return self._deferred(result, PHASE_ADMISSION)
             # Every earlier mutating phase returns on its own action and the
@@ -685,15 +718,16 @@ class Controller:
                 plans.append(CandidatePlan(candidate, instance_type, template, quote, None))
         return plans
 
-    def _recent_launches(self, slot):
+    def _recent_launches(self, slot, aged_at):
         """Count the launches that each still cover one waiting job.
 
         A launch is recent while its operation is booting or running and was
         created less than the claim grace ago. The age is the ledger's own
-        creation time against the controller clock, so a restart neither
+        creation time against the controller clock (``aged_at``, the pass's one
+        reading, when the wait is set), so a restart neither
         forgets a launch nor extends its grace.
         """
-        now = self.clock()
+        now = self.clock() if aged_at is None else aged_at
         grace = self.config.controller.claim_grace_seconds
         return sum(
             1
@@ -701,26 +735,79 @@ class Controller:
             if operation["state"] in COVERING_STATES and now - operation["created_at"] < grace
         )
 
-    def _decide(self, observation, slot, recorded, *, deadline=None):
+    def _require_record_apart_from_ledger(self):
+        """Refuse a ledger that is the queue-wait record (``loads`` refuses its name) before anything opens."""
+        ledger = self.config.state.database
+        path = ledger.parent / QUEUE_SEEN_FILE
+        if self.config.controller.min_queue_wait_seconds and (
+            path.resolve() == ledger.resolve()
+            or (os.path.exists(path) and os.path.exists(ledger) and os.path.samefile(path, ledger))  # a hard link
+        ):
+            raise ConfigRefusal("CONFIG_INVALID", f"state.database: resolves to the queue-wait file {QUEUE_SEEN_FILE}")
+
+    def _queue_wait(self, observation, result, aged_at, *, record):
+        """Count the waiting jobs that have not yet waited ``min_queue_wait_seconds``.
+
+        Forgejo gives a job no queued-at time, so the controller keeps the time of the pass that first
+        saw each eligible waiting job, in ``queue-seen.json`` beside the ledger:
+        ``{"version": 1, "seen": {"<job id>:<attempt>": <epoch seconds>}}``. Only ``apply`` writes it
+        (``record``), under the ledger's writer lock. It keeps the jobs that still wait, starts a new
+        job at the current time and drops the rest, and writes only when that changes the file.
+        ``plan`` reads the file and never writes it, so a job that it has not met is just seen. A
+        missing, unreadable or invalid file counts as empty and the result reports
+        ``queue_seen_reset``; that can only delay a launch. A stored time after the clock (the clock
+        stepped back) counts as now, so a hold never outlasts the setting. A file that cannot be
+        written refuses the pass, because the next pass would otherwise see every job as new and
+        never launch. With the setting at zero the file is neither read nor written.
+        """
+        wait = self.config.controller.min_queue_wait_seconds
+        if wait == 0:
+            return 0
+        # A new first sight is stored rounded up and aged rounded down, so no job waits less than ``wait``.
+        now = math.ceil(aged_at)
+        path = self.config.state.database.parent / QUEUE_SEEN_FILE
+        stored = _read_queue_seen(path)
+        if stored is None:
+            result["queue_seen_reset"] = True
+        previous = stored or {}
+        keys = [f"{attempt.job_id}:{attempt.attempt}" for attempt in observation.attempts]
+        seen = {key: min(previous.get(key, now), now) for key in keys}
+        if record and (stored is None or seen != previous):
+            try:
+                _write_atomic(path, json.dumps({"version": QUEUE_SEEN_VERSION, "seen": seen}, sort_keys=True) + "\n")
+            except OSError as error:
+                raise StateRefusal("QUEUE_SEEN_UNWRITABLE", type(error).__name__) from None
+        return sum(1 for key in keys if math.floor(aged_at) - seen[key] < wait)
+
+    def _decide(self, observation, slot, recorded, aged_at, *, deadline=None, held=0):
         """Return the decision block and the ordered candidate plans behind it.
 
         ``recorded`` is the ledger's operations of this scope, from the
         operation identifier to its instance identifier (``_recorded_operations``).
+        ``held`` is how many of the waiting jobs the queue-wait hold keeps back
+        (``_queue_wait``); ``demand`` counts the rest.
+        ``aged_at`` is the one clock reading that the hold and the claim grace age by; with the wait off it is
+        ``None`` and ``_recent_launches`` reads the clock.
         """
         self._check_deadline(deadline, PHASE_ADMISSION)
         reasons, notes = [], []
         limit = slot["limit"]
         instances = slot["instances"]
         free = limit - instances
-        recent = self._recent_launches(slot)
+        recent = self._recent_launches(slot, aged_at)
+        demand = observation.demand - held
         decision = {
             "reasons": reasons,
             "notes": notes,
-            "demand": observation.demand,
+            "demand": demand,
             "recent_launches": recent,
             "free_instances": free,
             "launch_count": 0,
         }
+        wait = self.config.controller.min_queue_wait_seconds
+        if wait:
+            decision["queue_wait_seconds"] = wait
+            decision["queue_wait_held"] = held
         if instances > limit:
             # Lowering the limit never evicts a worker. It only stops admission
             # until enough workers terminate on their own lifetime.
@@ -733,14 +820,14 @@ class Controller:
             decision["decision"] = "wait"
             reasons.append("slot_busy")
             return decision, ()
-        if observation.demand == 0:
+        if demand == 0:
             decision["decision"] = "wait"
-            reasons.append("no_runnable_demand")
+            reasons.append("queue_wait_not_reached" if held else "no_runnable_demand")
             return decision, ()
         # Each recent launch covers one waiting job, so only the rest is
         # requested. The slot limit, the allowance and the price checks below
         # still bound that rest.
-        uncovered = max(0, observation.demand - recent)
+        uncovered = max(0, demand - recent)
         if uncovered == 0:
             decision["decision"] = "wait"
             reasons.append("awaiting_claim")

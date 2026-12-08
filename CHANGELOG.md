@@ -9,6 +9,19 @@ The version, this file and the release tag are maintained by
 conventional commits on `main`; [CONTRIBUTING.md](CONTRIBUTING.md#releases)
 owns the release boundary. Do not edit a released section by hand.
 
+## [0.14.0](https://github.com/mikomiel/ci-burst/compare/v0.13.1...v0.14.0) (2026-12-08)
+
+
+### Added
+
+* **controller:** launch only for jobs that waited min_queue_wait_seconds ([#262](https://github.com/mikomiel/ci-burst/issues/262)) ([c58745b](https://github.com/mikomiel/ci-burst/commit/c58745b50ae13077b6fc884ff28c830551479978))
+* **prune:** delete ended workers' offline registrations by id and age ([#149](https://github.com/mikomiel/ci-burst/issues/149)) ([#261](https://github.com/mikomiel/ci-burst/issues/261)) ([a0d1491](https://github.com/mikomiel/ci-burst/commit/a0d14910243a532381ab6a0d763754a31f2f20de))
+
+
+### Fixed
+
+* **refresh:** read the retained set strictly and fail on a short keep list ([#258](https://github.com/mikomiel/ci-burst/issues/258)) ([495e05b](https://github.com/mikomiel/ci-burst/commit/495e05b54bc7020d73f2491b9a7538fd7bcc312d)), closes [#257](https://github.com/mikomiel/ci-burst/issues/257)
+
 ## [0.13.1](https://github.com/mikomiel/ci-burst/compare/v0.13.0...v0.13.1) (2026-12-04)
 
 

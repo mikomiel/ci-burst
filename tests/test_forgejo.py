@@ -1604,6 +1604,10 @@ class RegistrationClientTests(unittest.TestCase):
             self.assertEqual(url, "https://forgejo.example/api/v1/repos/owner/repo/actions/runners/17")
             self.assertEqual(headers["Authorization"], "token " + PRUNE_SECRET)
 
+    def test_a_read_answer_keeps_its_own_id_so_the_caller_can_compare_it_with_the_request(self):
+        transport = WriteTransport(body=json.dumps(listed(18)).encode())
+        self.assertEqual(self.client(transport).read(17), Registration(18, "uuid-18", "burst-host-a", "offline", True))
+
     def test_a_404_means_gone_and_every_other_failure_is_refused_as_it_is(self):
         gone = WriteTransport(error=status_refusal(404), delete_error=status_refusal(404))
         self.assertIsNone(self.client(gone).read(17))

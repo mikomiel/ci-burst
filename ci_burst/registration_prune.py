@@ -10,22 +10,21 @@ Why a registration that is offline ``WORKER_LIFETIME_SECONDS`` plus the margin
 after first sight belongs to a dead worker: a worker alive at first sight dies
 within the lifetime (the bootstrap arms a hard stop, and the controller reaps
 expired instances); a reused name registers a new id with a new clock; an id
-that returns with another uuid starts a new clock too, and the uuid is read
-again before every delete; losing the state file only restarts the clocks.
+that returns with another uuid starts a new clock too, and the id and uuid are
+read again before every delete; losing the state file only restarts the clocks.
 Without ``apply`` nothing is deleted.
 """
 
 import json
+import os
 import time
 from pathlib import Path
 
-from .config import WORKER_LIFETIME_SECONDS
-from .errors import ObservationRefusal
+from .config import REGISTRATION_STATE_FILE as STATE_FILE, WORKER_LIFETIME_SECONDS
+from .errors import ConfigRefusal, ObservationRefusal
 from .export import _write_atomic
 from .forgejo import ForgejoObserver, ForgejoRegistrations
 
-#: Beside the scaling ledger: ``{"version": 1, "seen": {"<id>": {"uuid": ..., "first_seen": <epoch>}}}``.
-STATE_FILE = "registrations.json"
 #: ``deploy/runner/bootstrap.sh`` registers ``burst-<hostname>``; no other name is this fleet's.
 NAME_PREFIX = "burst-"
 
@@ -35,10 +34,20 @@ def prune(config, *, apply=False, clock=time.time, observer=None, client=None):
     settings = config.registration_cleanup
     if settings is None:
         return {"decision": "disabled"}
-    path = Path(config.state.database).parent / STATE_FILE
-    now = int(clock())
+    ledger = Path(config.state.database)
+    path = ledger.parent / STATE_FILE
+    # Both refusals come before any request, read or write.
+    if path.resolve() == ledger.resolve():
+        raise ConfigRefusal(
+            "CONFIG_INVALID", f"state.database: the prune's state file {STATE_FILE} resolves to the ledger"
+        )
+    if apply and _holds_the_queue_token(config, settings):
+        raise ConfigRefusal(
+            "CONFIG_INVALID", "registration_cleanup.token_env: must hold a different token than forgejo.token_env"
+        )
     # A refusal of the list escapes here, before the state file is read or written.
     listed = (observer or ForgejoObserver(config)).registrations()
+    now = int(clock())  # after the list: a first sight is never earlier than the answer that shows the registration
     stored, state_reset = _read_state(path)
     ours = [registration for registration in listed if _ours(registration)]
     tracked = {registration.id: _first_seen(registration, stored, now) for registration in ours}
@@ -71,6 +80,12 @@ def prune(config, *, apply=False, clock=time.time, observer=None, client=None):
     report["tracked"] = len(tracked)
     report["decision"] = "prune_failed" if report["failed"] else ("pruned" if apply else "planned")
     return report
+
+
+def _holds_the_queue_token(config, settings):
+    """True when both token variables hold one non-empty value: the prune would write with the queue token."""
+    queue = os.environ.get(config.forgejo.token_env)
+    return bool(queue) and queue == os.environ.get(settings.token_env)
 
 
 def _ours(registration):
@@ -107,6 +122,8 @@ def _skip_reason(listed, current):
     """Why the second read forbids the delete, or ``None``."""
     if current is None:
         return "gone"
+    if current.id != listed.id:
+        return "id_mismatch"
     if current.uuid != listed.uuid:
         return "uuid_changed"
     if not _ours(current) or current.status != "offline":
@@ -133,5 +150,6 @@ def _read_state(path):
 
 
 def _write_state(path, tracked):
+    """Write ``{"version": 1, "seen": {"<id>": {"uuid": ..., "first_seen": <epoch>}}}`` beside the ledger."""
     seen = {str(key): {"uuid": uuid, "first_seen": first_seen} for key, (uuid, first_seen) in tracked.items()}
     _write_atomic(path, json.dumps({"version": 1, "seen": seen}, sort_keys=True) + "\n")

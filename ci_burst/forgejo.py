@@ -715,7 +715,10 @@ class ForgejoRegistrations:
         self._environ = environ if environ is not None else os.environ
 
     def read(self, runner_id):
-        """Return the registration with this identifier, or ``None`` when it is gone (404)."""
+        """Return the registration that the server answers with, or ``None`` when it is gone (404).
+
+        The answer keeps its own ``id``, so the caller can see an answer about another registration.
+        """
         try:
             body = self._transport.get(self._api(runner_id), self._headers())
         except ObservationRefusal as refusal:

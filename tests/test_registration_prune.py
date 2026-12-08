@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from ci_burst.config import WORKER_LIFETIME_SECONDS, load
-from ci_burst.errors import ObservationRefusal
+from ci_burst.errors import ConfigRefusal, ObservationRefusal
 from ci_burst.forgejo import Registration
 from ci_burst.registration_prune import STATE_FILE, prune
 
@@ -68,13 +68,24 @@ class PruneTests(unittest.TestCase):
         self.clock.advance(1)
         self.assertEqual(self.run_prune(listing(reg(1)))["would_delete"], [1])
 
+    def test_the_clock_is_read_once_after_the_list_returns(self):
+        self.seed(id2=THRESHOLD - 30)  # old enough only when the clock is read after a list that took thirty seconds
+        start = int(self.clock.now)
+
+        def slow_list():
+            self.clock.advance(30)
+            return (reg(1), reg(2))
+
+        report = self.run_prune(mock.Mock(registrations=slow_list))
+        self.assertEqual((report["would_delete"], self.stored()["1"]["first_seen"]), ([2], start + 30))
+
     def test_the_threshold_is_inclusive_a_future_first_sight_is_never_old_and_the_margin_is_configured(self):
         for age, expected in ((THRESHOLD, [1]), (THRESHOLD - 1, []), (-THRESHOLD, [])):
             with self.subTest(age=age):
                 self.seed(id1=age)
                 self.assertEqual(self.run_prune(listing(reg(1)))["would_delete"], expected)
-        self.seed(id1=WORKER_LIFETIME_SECONDS)
-        for margin, expected in ((0, [1]), (1, [])):
+        self.seed(id1=WORKER_LIFETIME_SECONDS + 300)
+        for margin, expected in ((300, [1]), (301, [])):
             with self.subTest(margin=margin):
                 config = self.load(margin_seconds=margin)
                 self.assertEqual(self.run_prune(listing(reg(1)), config=config)["would_delete"], expected)
@@ -124,6 +135,14 @@ class PruneTests(unittest.TestCase):
                 # A registration that is gone is forgotten; any other keeps its clock.
                 self.assertEqual("1" in self.stored(), reason != "gone")
 
+    def test_apply_skips_an_answer_for_another_id_even_when_its_uuid_matches(self):
+        self.seed(id1=THRESHOLD)
+        client = mock.Mock(read=mock.Mock(return_value=reg(2, uuid="uuid-1")), delete=mock.Mock())
+        report = self.run_prune(listing(reg(1)), client, apply=True)
+        self.assertEqual((report["skipped"], report["deleted"]), ({"1": "id_mismatch"}, []))
+        self.assertEqual(client.delete.call_count, 0)
+        self.assertIn("1", self.stored())  # a skipped registration keeps its clock
+
     def test_a_refusal_ends_the_loop_and_the_state_is_still_saved(self):
         for failure in ({"delete_error": REFUSAL}, {"read_error": REFUSAL}):
             with self.subTest(**failure):
@@ -172,6 +191,34 @@ class PruneTests(unittest.TestCase):
         config = load(write_config(self.root))
         report = self.run_prune(listing(error=AssertionError("listed")), apply=True, config=config)
         self.assertEqual((report, self.state.exists()), ({"decision": "disabled"}, False))
+
+    def test_a_state_file_that_is_the_ledger_is_refused_before_anything_is_listed_or_written(self):
+        ledger = self.root / STATE_FILE
+        ledger.write_bytes(b"synthetic ledger bytes")
+        link = self.root / "state.sqlite3"  # not named like the state file, so the loader accepts it
+        link.symlink_to(ledger)
+        cleanup = {"registration_cleanup": {"token_env": "PRUNE_TOKEN"}}
+        config = load(write_config(self.root, config={"state": {"database": str(link)}, **cleanup}))
+        observer = listing(reg(1))
+        with self.assertRaises(ConfigRefusal) as raised:
+            self.run_prune(observer, config=config)
+        self.assertEqual((raised.exception.reason, ledger.read_bytes()), ("CONFIG_INVALID", b"synthetic ledger bytes"))
+        self.assertEqual(observer.registrations.call_count, 0)
+
+    def test_apply_refuses_one_token_under_two_names_before_any_request_and_never_prints_it(self):
+        self.seed(id1=THRESHOLD)
+        before, secret = self.state.read_bytes(), "sentinel-shared-token"
+        observer, client = listing(reg(1)), writer(reg(1))
+        with mock.patch.dict("os.environ", {"CI_BURST_TEST_TOKEN": secret, "PRUNE_TOKEN": secret}):
+            with self.assertRaises(ConfigRefusal) as raised:
+                self.run_prune(observer, client, apply=True)
+            self.assertEqual(self.state.read_bytes(), before)
+            self.assertEqual(self.run_prune(listing(reg(1)))["decision"], "planned")  # a dry run is not refused
+        self.assertNotIn(secret, json.dumps(raised.exception.as_dict()))
+        calls = (observer.registrations.call_count, client.read.call_count, client.delete.call_count)
+        self.assertEqual(calls, (0, 0, 0))
+        with mock.patch.dict("os.environ", {"CI_BURST_TEST_TOKEN": secret, "PRUNE_TOKEN": "sentinel-another-token"}):
+            self.assertEqual(self.run_prune(listing(reg(1)), client, apply=True)["deleted"], [1])
 
     def test_the_default_write_client_uses_the_prune_token_and_no_other(self):
         self.seed(id1=THRESHOLD)

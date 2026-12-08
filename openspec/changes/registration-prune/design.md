@@ -8,14 +8,14 @@ that can delete a runner. `docs/operations.md` owns the keys and the report; `do
 owns the install.
 
 A registration is its `id` and `uuid`. For each registration that is ephemeral and named
-`burst-...`, the job records when it first saw that id with its uuid in `registrations.json`
+`burst-...`, the job records when, after the list, it first saw that id with its uuid in `registrations.json`
 beside the ledger, in a dry run too; that time starts the age. The name is a filter only: the
 bootstrap names this fleet's runners `burst-<hostname>`, and a worker on a reused address
 registers under its predecessor's name. The job deletes a registration only when:
 
 - it is ephemeral, offline now and named `burst-...`;
-- its age is at least the worker lifetime (3600 s) plus `margin_seconds`;
-- a second read by id shows the same uuid and the first condition still holds.
+- its age is at least the worker lifetime (3600 s) plus `margin_seconds` (at least 300 s);
+- a second read by id shows the same id and uuid and the first condition still holds.
 
 It deletes at most `cap` registrations per run, oldest first. Without `--apply` it sends no
 delete request and reports `would_delete`. The unit ships with an empty `CI_BURST_PRUNE_ARGS`;
@@ -32,9 +32,10 @@ returns with another uuid does the same, and the second read refuses a uuid that
 
 - A refused list ends the run with exit 2 and leaves the state file as it was. A refused second
   read or delete ends the loop (`prune_failed`, exit 1), saves the state and leaves the retry to the next run.
+- A `state.database` named `registrations.json`, or a state file that resolves to it, is refused before any write.
 - The queue token lists the registrations. A dedicated token, named by `token_env`, re-reads and
   deletes; the configuration refuses a `token_env` equal to `forgejo.token_env`. The unit holds
-  no AWS credential.
+  no AWS credential. `--apply` also refuses a `token_env` that holds the same value as `forgejo.token_env`.
 - The job trusts the operator's configuration, Forgejo's answers and the state file it writes. A
   missing or corrupt state file only restarts every age, which delays a deletion and never causes one.
 

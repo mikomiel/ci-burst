@@ -69,6 +69,10 @@ _MAX_INSTANCE_TYPES = 4
 #: literal; a test compares the two. ``apply`` admits only under it (``Config.require_worker_lifetime``, #138).
 WORKER_LIFETIME_SECONDS = 3600
 
+#: The prune's state file, beside the scaling ledger (``registration_prune.py`` owns its format). The ledger may
+#: not have this name: the prune would replace the database with JSON.
+REGISTRATION_STATE_FILE = "registrations.json"
+
 #: How many basis paths one image build may hash. Each path is one raw read
 #: from the forge before any build starts, so the bound keeps that predictable.
 _MAX_BASIS_PATHS = 32
@@ -723,7 +727,7 @@ def _image(raw, aws_profile, forgejo_token_env, worker_template, ledger_director
     )
 
 
-def _registration_cleanup(raw, forgejo_token_env):
+def _registration_cleanup(raw, forgejo_token_env, ledger):
     """Return the validated prune configuration, or ``None`` when its table is absent."""
     if "registration_cleanup" not in raw:
         return None
@@ -733,7 +737,13 @@ def _registration_cleanup(raw, forgejo_token_env):
     if token_env == forgejo_token_env:
         _fail(f"{where}.token_env", "must differ from forgejo.token_env: the prune never uses the queue token")
     cap = _integer(table, "cap", where, minimum=1, maximum=100, required=False)
-    margin_seconds = _integer(table, "margin_seconds", where, minimum=0, maximum=3600, required=False)
+    # The worker lifetime only schedules the start of the shutdown, so the margin must cover the shutdown.
+    margin_seconds = _integer(table, "margin_seconds", where, minimum=300, maximum=3600, required=False)
+    if ledger.name == REGISTRATION_STATE_FILE:
+        _fail(
+            "state.database",
+            f"must not be named {REGISTRATION_STATE_FILE} while [{where}] is set: the prune writes its state there",
+        )
     return RegistrationCleanupConfig(
         token_env=token_env, cap=_default(cap, 20), margin_seconds=_default(margin_seconds, 600)
     )
@@ -898,5 +908,5 @@ def loads(text, path):
         budget=budget,
         state=state,
         image=_image(raw, profile, forgejo.token_env, aws.launch_template_name, database.parent),
-        registration_cleanup=_registration_cleanup(raw, forgejo.token_env),
+        registration_cleanup=_registration_cleanup(raw, forgejo.token_env, database),
     )

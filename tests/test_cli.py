@@ -195,6 +195,16 @@ class CliTests(unittest.TestCase):
             code, payload = self.run_cli(["prune-registrations", "--config", str(write_config(self.root))])
         self.assertEqual((code, payload), (2, {"error": refusal.as_dict()}))
 
+    def test_prune_registrations_apply_refuses_one_token_under_two_names_with_exit_two_and_prints_neither(self):
+        table = {"registration_cleanup": {"token_env": "PRUNE_TOKEN"}}
+        config, secret = str(write_config(self.root, config=table)), "sentinel-shared-token"
+        env = {"CI_BURST_TEST_TOKEN": secret, "PRUNE_TOKEN": secret}
+        with mock.patch.dict("os.environ", env), mock.patch("ci_burst.registration_prune.ForgejoObserver") as listed:
+            code, payload = self.run_cli(["prune-registrations", "--config", config, "--apply"])
+        self.assertEqual((code, payload["error"]["reason"], listed.call_count), (2, "CONFIG_INVALID", 0))
+        self.assertIn("registration_cleanup.token_env", payload["error"]["detail"])
+        self.assertNotIn(secret, json.dumps(payload))
+
     def test_without_the_table_prune_registrations_is_disabled_and_reads_nothing(self):
         code, payload = self.run_cli(["prune-registrations", "--config", str(write_config(self.root)), "--apply"])
         self.assertEqual((code, payload), (0, {"decision": "disabled"}))

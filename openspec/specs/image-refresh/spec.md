@@ -50,15 +50,15 @@ A retained ref that exists but cannot be read MUST stop deletion for that run an
 
 #### Scenario: An unparsable state document
 - **WHEN** the deployment-state document exists and does not parse
-- **THEN** the run removes nothing and logs a retention failure
+- **THEN** retention removes nothing and logs a retention failure
 
 #### Scenario: A corrupted deployed ref
 - **WHEN** the recorded deployed ref is not a 40-hex commit
-- **THEN** the run removes nothing and logs a retention failure
+- **THEN** retention removes nothing and logs a retention failure
 
 #### Scenario: A state path that is not a readable document
 - **WHEN** the deployment-state path exists but is a directory, a device or a dangling symlink
-- **THEN** the run removes nothing, prunes nothing and logs a retention failure
+- **THEN** retention removes nothing, prunes nothing and logs a retention failure
 
 ### Requirement: Pruning is owned and retryable
 The prune MUST filter on this deployment's own build label and MUST run on every pass whose retention computed its eviction plan, so a refused prune is retried even when that pass removed no tag.
@@ -76,7 +76,7 @@ Retention MUST compute every name it intends to remove before removing the first
 
 #### Scenario: A membership lookup fails
 - **WHEN** reading the retained or window set fails for a reason other than "no match"
-- **THEN** the run removes nothing, prunes nothing and logs a retention failure
+- **THEN** retention removes nothing, prunes nothing and logs a retention failure
 
 ### Requirement: A retention failure does not misreport the deployment
 A refused untag or prune MUST be logged with its reason and the number of tags still on the host, at warning level in the refresh unit's journal, and MUST NOT change the exit status, because the promotion has already succeeded and the serving image is correct. It MUST NOT be treated as an alert condition in this change.
@@ -87,4 +87,4 @@ A refused untag or prune MUST be logged with its reason and the number of tags s
 
 #### Scenario: A scratch file cannot be allocated or written
 - **WHEN** the retention step cannot create or write its temporary files
-- **THEN** the run removes nothing, logs a retention failure and still completes successfully
+- **THEN** retention removes nothing, logs a retention failure and still completes successfully

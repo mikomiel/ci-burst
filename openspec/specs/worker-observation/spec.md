@@ -105,7 +105,7 @@ The command MUST persist what it has already emitted, MUST prune those per-insta
 - **WHEN** a save of a run completes, that is the record and then the metrics textfile are replaced, even when nothing changed
 - **THEN** the command MUST advance the record's modification time as the last step of that save, because that time is the brake's freshness signal
 - **AND** a run that fails before its first completed save MUST NOT advance it, and a later save that fails keeps the time of the last completed one
-- **AND** that time marks the command's own work, which ends with it, and does not mark the publication of the metrics textfile into the collector's directory, which the unit that runs the command does afterwards
+- **AND** that time marks the command's own saves, which repeated reads can follow within the same run, and does not mark the publication of the metrics textfile into the collector's directory, which the unit that runs the command does afterwards
 
 #### Scenario: The record's format changes
 - **WHEN** a change alters the record's version or a field that the brake reads
@@ -126,7 +126,7 @@ The command MUST persist what it has already emitted, MUST prune those per-insta
 - **AND** its modification time ages, so the brake sees it as `stale` after 600 seconds
 
 #### Scenario: A run that cannot write its textfile keeps the record that it saved
-- **WHEN** a run saved the record and then cannot replace the metrics textfile, so the command exits 1
+- **WHEN** a run's first save wrote the record and then cannot replace the metrics textfile, so the command exits 1
 - **THEN** the record stays as the run saved it, under the modification time of the record that the run read, or under the epoch when it read none
 - **AND** the modification time ages, so the brake sees it as `stale` after 600 seconds
 - **AND** the run published its events before it saved the record, so the next run does not emit them again
@@ -143,9 +143,14 @@ The command MUST persist what it has already emitted, MUST prune those per-insta
 - **AND** a later run writes totals that are not lower, even when a worker has left the provider's inventory in between
 
 #### Scenario: A run that read its record and cannot write its textfile cannot lower a counter
-- **WHEN** a run read the record, saved it, and then cannot replace the metrics textfile, or an interrupt ends the run before it replaced the textfile
+- **WHEN** a run read the record, its first save wrote it, and then the run cannot replace the metrics textfile, or an interrupt ends the run before that save replaced the textfile
 - **THEN** the textfile is the previous one, and the record holds the totals of that run under the modification time that the run read, so the brake sees it as `stale` after 600 seconds
 - **AND** a later run writes totals that are not lower, so no counter falls
+
+#### Scenario: A later save fails after a completed save
+- **WHEN** a run completed its first save and a later save of its repeated reads fails or is interrupted
+- **THEN** the record keeps the modification time of the last completed save, and the textfile stays the one that save wrote
+- **AND** the command reports success with the note `console_retry_failed`, as the result of its completed save
 
 #### Scenario: A record that cannot be read restarts the counters
 - **WHEN** a record exists and the run cannot read it: a read fails, even for a moment, or the path holds a link or a FIFO

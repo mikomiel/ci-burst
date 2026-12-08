@@ -4480,6 +4480,10 @@ class RegistrationCleanupTests(ControllerCase):
     def assertNoRequest(self):
         self.assertEqual((self.client.reads, self.client.deletes), ([], []))
 
+    def decision_without_cleanup(self):
+        """The decision of the same pass when the cleanup finds no registration to judge."""
+        return self.pass_over()["decision"]
+
     def real_client(self, transport, environ=None):
         return ForgejoRegistrations(
             self.config.forgejo.base_url,
@@ -4552,15 +4556,26 @@ class RegistrationCleanupTests(ControllerCase):
         self.assertEqual(without["registration_cleanup"], self.report(deleted=1))
         launched = self.pass_over(registration(8, OTHER), observation=observation_demand())
         self.assertEqual(launched["decision"], "launched")
-        self.assertEqual(launched["registration_cleanup"], self.report())
+        self.assertEqual(launched["registration_cleanup"], self.report(after_launch=True))
 
-    def test_a_failed_launch_keeps_its_decision_and_the_cleanup_still_reports(self):
+    def test_a_pass_that_launched_sends_no_cleanup_request(self):
+        # A worker launched in this pass is in no inventory the step holds; it could register under an ended
+        # worker's reused name before the list is read. The next pass judges it.
+        self.ended(NAME, "op-a")
+        result = self.pass_over(registration(7, NAME), observation=observation_demand())
+        self.assertEqual(result["decision"], "launched")
+        self.assertEqual(result["registration_cleanup"], self.report(after_launch=True))
+        self.assertNoRequest()
+
+    def test_a_failed_launch_keeps_its_decision_and_skips_the_cleanup(self):
+        # A pass of several launches can fail after an earlier one was accepted, so it skips the step too.
         self.ended(NAME, "op-a")
         aws = self.listing()
         aws.run_error = ProviderRefusal("AWS_REFUSED", "InsufficientInstanceCapacity")
         result = self.pass_over(registration(7, NAME), aws=aws, observation=observation_demand())
         self.assertEqual(result["decision"], "launch_failed")
-        self.assertEqual(result["registration_cleanup"], self.report(deleted=1))
+        self.assertEqual(result["registration_cleanup"], self.report(after_launch=True))
+        self.assertNoRequest()
 
     # -- what is never matched ---------------------------------------------
     def test_a_registration_that_no_recorded_name_matches_is_left_whatever_its_age(self):
@@ -4772,13 +4787,12 @@ class RegistrationCleanupTests(ControllerCase):
         self.ended(NAME, "op-a")
         client = FakeRegistrations(registration(7, NAME))
         client.delete_errors[7] = ObservationRefusal("FORGEJO_UNEXPECTED_STATUS", "HTTP 503")
-        result = self.pass_over(registration(7, NAME), client=client, observation=observation_demand())
+        result = self.pass_over(registration(7, NAME), client=client)
         self.assertEqual(result["registration_cleanup"], self.report(failed=1, reasons={"http_503": 1}))
-        # One try, and the launch happened as it would with the cleanup off.
+        # One try, and the pass decided as it would with the cleanup off: no launch, no other mutation.
         self.assertEqual(client.deletes, [7])
-        self.assertEqual(result["decision"], "launched")
-        self.assertEqual(len(result["launches"]), 1)
-        self.assertEqual(len(self.aws.mutations()), 1)
+        self.assertEqual(result["decision"], self.decision_without_cleanup())
+        self.assertEqual(self.aws.mutations(), [])
 
     def test_every_refused_status_of_the_delete_is_a_failure_with_its_own_reason(self):
         self.ended(NAME, "op-a")
@@ -4820,23 +4834,23 @@ class RegistrationCleanupTests(ControllerCase):
             raise RuntimeError("detail of the defect")
 
         client.on_read = explode
-        result = self.pass_over(registration(7, NAME), client=client, observation=observation_demand())
+        result = self.pass_over(registration(7, NAME), client=client)
         self.assertEqual(
             result["registration_cleanup"],
             self.report(failed=1, reasons={"step_error": 1}, error="RuntimeError"),
         )
         self.assertNotIn("detail of the defect", json.dumps(result))
-        self.assertEqual(result["decision"], "launched")
+        self.assertEqual(result["decision"], self.decision_without_cleanup())
 
     def test_a_missing_cleanup_token_skips_every_registration_and_sends_nothing(self):
         self.ended(NAME, "op-a")
         self.ended(OTHER, "op-b")
         rows = (registration(7, NAME), registration(8, OTHER))
         transport = WriteTransport(rows)
-        result = self.pass_over(*rows, client=self.real_client(transport, environ={}), observation=observation_demand())
+        result = self.pass_over(*rows, client=self.real_client(transport, environ={}))
         self.assertEqual(result["registration_cleanup"], self.report(skipped=2, reasons={"token_missing": 2}))
         self.assertEqual(transport.requests, [])
-        self.assertEqual(result["decision"], "launched")
+        self.assertEqual(result["decision"], self.decision_without_cleanup())
         # The variable's name may be reported by the refusal; the result keeps the reason only.
         self.assertNotIn(CLEANUP_ENV, json.dumps(result))
 

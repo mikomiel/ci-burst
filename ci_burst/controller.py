@@ -325,8 +325,8 @@ class Controller:
             if self._deadline_reached(deadline):
                 return self._deferred(result, PHASE_LAUNCH)
             launched = self._launch(result, decision, plans, account)
-            runners = self._fleet_evidence(observation, launched, deadline=deadline)
-            self._cleanup_registrations(runners, launched, recorded, instances, deadline)
+            self._fleet_evidence(observation, launched, deadline=deadline)
+            self._skip_cleanup_after_launch(launched)
             return launched
         finally:
             self.ledger.close()
@@ -660,6 +660,17 @@ class Controller:
                     )
         except Exception as error:  # noqa: BLE001 - no failure of this step may change the pass
             registration_cleanup.fail(report, error)
+
+    def _skip_cleanup_after_launch(self, result):
+        """Report that a pass which sent a launch request ran no cleanup.
+
+        A worker that this pass launched is in neither the inventory nor the ledger names the step would judge with,
+        so it could register under an ended worker's name before the step reads the list. The next pass lists it.
+        """
+        cleanup = self.config.registration_cleanup
+        if cleanup.enabled:
+            report = result["registration_cleanup"] = registration_cleanup.new_report(cleanup.cap)
+            report["after_launch"] = True
 
     def _plan_registration_cleanup(self, result, recorded):
         """Report the registrations that ``apply`` would try to delete, and send nothing that changes Forgejo.

@@ -98,17 +98,24 @@ is no doubt: each of them ended, and a live worker with the name is skipped by
 the second rule. Requiring exactly one ended operation would strand more
 registrations every week.
 
-Two residuals stay, both accepted:
+Three residuals stay, all accepted:
 
 - **One deployment per runner list.** The provider read is scoped to this
   deployment's tags. A second deployment that registers workers in the same
   repository from the same subnet is not in that read, so its new worker could
   carry an ended name and look `offline` before it connects. Run at most one
   deployment with the cleanup on per repository, or keep the cleanup off.
-- **A pass that launches.** The step judges with the inventory and ledger read
-  before the launch, so a worker launched in the same pass is not yet a holder.
-  Its registration cannot exist within the seconds between the launch and the
-  step, because the worker must boot first; the next pass lists it.
+- **A slow proxy handshake.** The wall-clock watchdog attaches to the socket
+  once it is connected. A proxy that drips its `CONNECT` answer is bounded only
+  by the socket timeout, as the observer's reads already are.
+- **A body cut at the deadline.** A `200` answer without `Content-Length` or
+  chunking that the watchdog cuts can be counted `unparseable` instead of
+  `deferred`. Either way nothing is deleted and the next pass tries again.
+
+A pass that sent a launch request runs no cleanup at all. A worker it started
+is in neither the inventory nor the recorded names the step judges with, and
+launches are serial, so an early worker could register under a reused name
+before the list is read. The next pass lists it.
 
 ## Credential
 

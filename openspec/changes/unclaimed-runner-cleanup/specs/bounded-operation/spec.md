@@ -51,6 +51,11 @@ Registration cleanup MUST run only when a second Forgejo credential is configure
 - **THEN** the step is skipped without a request
 - **AND** the result reports it as deferred
 
+#### Scenario: The pass launched
+- **WHEN** `apply` sent a launch request in the pass, whether or not it succeeded
+- **THEN** the step sends no request
+- **AND** the result reports that it was skipped after the launch
+
 #### Scenario: Counts are visible
 - **WHEN** a pass runs the cleanup
 - **THEN** the result carries `deleted`, `skipped` and `failed` and a count per reason for the skips and failures

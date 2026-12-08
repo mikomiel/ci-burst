@@ -645,6 +645,11 @@ the cleanup is on.
    deleted. Any other answer counts as failed, and nothing is retried in the
    pass.
 
+A pass that sent a launch request runs no cleanup: a worker it started is in no
+inventory the step could judge with. The result then carries the report with
+zero counts and `after_launch: true`, and a later pass without a launch does the
+work.
+
 The step asks the pass budget before it starts, before each re-read and before
 each delete. When less than `forgejo.timeout_seconds` is left, it sends nothing
 more and sets `deferred: true`. A registration that the step had selected and did
@@ -684,7 +689,8 @@ object, and no other field of the document changes:
 
 `deleted` includes a registration that was already gone. `skipped` and `failed`
 count registrations, and `reasons` counts how many of each reason they carry. The
-key `deferred` (`true`) appears when the pass budget cut the step short, and
+key `deferred` (`true`) appears when the pass budget cut the step short,
+`after_launch` (`true`) when the pass launched and skipped the step, and
 `error` appears with `step_error` and names an exception class. When the snapshot
 gave no list, the counts are zero and `fleet.available` says why. With the cleanup
 off, the key is absent.

@@ -243,7 +243,8 @@ The command MUST persist what it has already emitted, MUST prune those per-insta
 #### Scenario: A bad provider state, operation or exit code leaves the record in place
 - **WHEN** a record holds a `state`, `operation` or `exit_code` that the command cannot keep
 - **THEN** the command keeps the record with that value replaced by null
-- **AND** the brake's reader reads the null as no evidence for that record
+- **AND** the brake's reader reads a null `state` or `operation` as no evidence for that record
+- **AND** it reads a null `exit_code` as no futile evidence, while registration evidence in the same record still classifies the worker as registered
 
 #### Scenario: The brake can read what the command writes
 - **WHEN** the command writes a record for a worker that ended after printing the exit marker and no registration evidence

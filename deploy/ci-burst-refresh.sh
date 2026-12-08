@@ -162,7 +162,7 @@ retained_tag_suffixes() {
             *[!0-9a-f]*|"") return 1 ;;
         esac
         [ "${#deployed}" -eq 40 ] || return 1
-        printf 'sha-%s\n' "$(printf '%s' "$deployed" | cut -c1-12)"
+        printf 'sha-%.12s\n' "$deployed"
     fi
     state_document=$STATE/deployment-state.json
     # Only a genuinely absent path is an absent protection list. A directory, a

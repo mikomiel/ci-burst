@@ -1,4 +1,5 @@
 import io
+import itertools
 import json
 import os
 import sqlite3
@@ -2867,6 +2868,17 @@ class QueueWaitTests(ControllerCase):
                 self.assertEqual(gated, baseline)
                 self.assertEqual(baseline["decision"], "would_launch")
 
+    def test_with_the_wait_off_the_claim_grace_is_read_inside_the_decision_as_before_the_setting(self):
+        # The worker is a second inside its grace when the observation returns. From then on the clock moves a
+        # second per reading, so an early reading would count the worker as covering and the decision's would not.
+        self.seed(state="running", operation_id="covering", instance_id="i-covering", age=self.GRACE - 1)
+        self.aws.instances_result = [instance(instance_id="i-covering", operation="covering", state="running")]
+        controller = self.build(observation=observation_demand(1), aws=self.aws, config=self.fleet(0))
+        readings = itertools.count(self.clock.now)
+        controller.clock = lambda: next(readings) if self.observer.calls else self.clock.now
+        result = controller.apply()
+        self.assertEqual((result["decision"], result["recent_launches"]), ("launched", 0))
+
     # -- the wait ------------------------------------------------------------------------
     def test_a_job_that_is_new_to_the_controller_is_held_and_its_wait_starts(self):
         result = self.pass_of("apply", 0)
@@ -2979,6 +2991,15 @@ class QueueWaitTests(ControllerCase):
         self.clock.advance(self.WAIT)
         self.assertEqual(self.pass_of("apply", 0)["decision"], "launched")
 
+    def test_a_job_first_seen_late_in_a_second_never_waits_less_than_the_setting(self):
+        self.clock.advance(0.9)
+        self.pass_of("apply", 0)  # stored rounded up, so the whole seconds can only under-count the wait
+        self.clock.advance(self.WAIT - 0.8)  # 299.2 seconds later: truncated, 300 whole seconds apart; as stored, 299
+        for command in ("plan", "apply"):
+            self.assert_held(self.pass_of(command, 0), 1)
+        self.clock.advance(1.5)
+        self.assertEqual(self.pass_of("apply", 0)["decision"], "launched")
+
     # -- a file that cannot be trusted ---------------------------------------------------
     def test_a_file_that_is_not_the_record_resets_and_holds(self):
         old = int(self.clock.now) - 1000
@@ -3065,6 +3086,19 @@ class QueueWaitTests(ControllerCase):
                     getattr(self.build(observation=self.waiting(0), aws=self.aws, config=config), command)()
                 self.assertEqual(raised.exception.reason, "CONFIG_INVALID")
                 self.assertIn("state.database", raised.exception.detail)
+                self.assertEqual((ledger.read_bytes(), sorted(os.listdir(self.root))), (b"synthetic ledger", files))
+
+    def test_a_record_that_is_a_hard_link_to_the_ledger_is_refused_before_anything_is_opened_read_or_written(self):
+        config = self.fleet()
+        ledger = config.state.database
+        ledger.write_bytes(b"synthetic ledger")
+        os.link(ledger, self.seen_path())  # a hard link resolves to no other path: only the file identity shows it
+        files = sorted(os.listdir(self.root))
+        for command in ("plan", "apply"):
+            with self.subTest(command=command):
+                with self.assertRaises(ConfigRefusal) as raised:
+                    getattr(self.build(observation=self.waiting(0), aws=self.aws, config=config), command)()
+                self.assertEqual(raised.exception.reason, "CONFIG_INVALID")
                 self.assertEqual((ledger.read_bytes(), sorted(os.listdir(self.root))), (b"synthetic ledger", files))
 
 

@@ -37,7 +37,9 @@ def prune(config, *, apply=False, clock=time.time, observer=None, client=None):
     ledger = Path(config.state.database)
     path = ledger.parent / STATE_FILE
     # Both refusals come before any request, read or write.
-    if path.resolve() == ledger.resolve():
+    if path.resolve() == ledger.resolve() or (
+        os.path.exists(path) and os.path.exists(ledger) and os.path.samefile(path, ledger)  # a hard link
+    ):
         raise ConfigRefusal(
             "CONFIG_INVALID", f"state.database: the prune's state file {STATE_FILE} resolves to the ledger"
         )

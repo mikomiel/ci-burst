@@ -25,7 +25,8 @@ resolution is one apply interval (about 60 seconds).
   seen while the slot is busy still starts its wait.
 - A ledger named `queue-seen.json` is refused at load while N is above 0; `plan` and
   `apply` refuse a ledger path that resolves to it before they open or write anything.
-- One clock reading per pass ages held jobs and claim grace; a slow write moves neither.
+- With N above 0, one clock reading per pass ages held jobs and claim grace; a slow write moves neither.
+  A first sight is stored rounded up and aged rounded down, so no job waits less than N.
 
 ## Trust, alternatives and gaps
 

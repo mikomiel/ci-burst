@@ -173,6 +173,12 @@ class ConfigTests(unittest.TestCase):
                 config = load(write_config(self.root, config={**ledger, "controller": controller}))
                 self.assertEqual(config.state.database.name, "queue-seen.json")
 
+    def test_the_record_name_is_refused_in_any_letter_case_while_the_wait_is_set(self):
+        values = {"state": {"database": "Queue-Seen.json"}, "controller": {"min_queue_wait_seconds": 1}}
+        with self.assertRaises(ConfigRefusal) as raised:
+            load(write_config(self.root, config=values))
+        self.assertIn("state.database: must not be named queue-seen.json", raised.exception.detail)
+
     def test_refuses_zero_instances(self):
         path = write_config(self.root, config={"controller": {"max_instances": 0}})
         with self.assertRaises(ConfigRefusal) as raised:
@@ -860,6 +866,12 @@ class RegistrationCleanupConfigTests(unittest.TestCase):
         self.assertIn("state.database: must not be named registrations.json", raised.exception.detail)
         # Without the table the prune never writes there, so the name stays allowed.
         self.assertEqual(load(write_config(self.root, config=ledger)).state.database.name, "registrations.json")
+
+    def test_the_prune_state_file_name_is_refused_in_any_letter_case(self):
+        values = {"state": {"database": "Registrations.json"}, "registration_cleanup": {"token_env": "PRUNE_TOKEN"}}
+        with self.assertRaises(ConfigRefusal) as raised:
+            load(write_config(self.root, config=values))
+        self.assertIn("state.database: must not be named registrations.json", raised.exception.detail)
 
     def test_the_token_variable_is_required_named_and_never_the_queue_token(self):
         # The base configuration names CI_BURST_TEST_TOKEN for forgejo.token_env.

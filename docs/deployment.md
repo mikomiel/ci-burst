@@ -507,6 +507,9 @@ pass_deadline_seconds = 240
 # running covers one waiting job for this long, so the next pass does not launch
 # another worker for the same job.
 claim_grace_seconds = 300
+# Optional, integer 0..3600, default 0 (off). A burst worker takes a queued job
+# only after it has waited this long, so persistent runners absorb short waits.
+min_queue_wait_seconds = 0
 
 [aws]
 region = "eu-central-1"
@@ -572,6 +575,12 @@ and it matters only when `controller.max_instances` is above `1`, because one
 slot already stops a second launch while a worker is outstanding. § Fleet size
 and fan-out in [operations.md](operations.md#fleet-size-and-fan-out) owns the
 rule.
+
+`controller.min_queue_wait_seconds` is optional: an integer from `0` to `3600`,
+default `0` (off). `300` is the production suggestion. The controller measures the
+wait from the first `apply` pass that saw the job (a resolution of 60 seconds) and
+keeps those times in `queue-seen.json` beside the ledger, so a restart keeps them;
+`plan` never writes it. [operations.md](operations.md#configuration) owns the rule.
 
 `budget.allowance` caps tracked spend in the anchored window.
 `budget.incidental_per_hour` is the estimated non-compute cost of one

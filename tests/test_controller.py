@@ -2791,6 +2791,245 @@ class ClaimGraceTests(ControllerCase):
             self.assertEqual(result["launch_count"], 1)
 
 
+class QueueWaitTests(ControllerCase):
+    """``controller.min_queue_wait_seconds`` keeps a job from a launch until it has waited that long.
+
+    Forgejo reports no queued-at time, so the controller keeps the time that it first saw each waiting
+    job in ``queue-seen.json`` beside the ledger. Only ``apply`` writes the file. Every pass below runs on
+    a controller and a ledger that are built afresh, as a restarted process would be.
+    """
+
+    WAIT = 300
+
+    def setUp(self):
+        super().setUp()
+        self.aws = FakeAws(spot_quote=quote(clock=self.clock))
+
+    def fleet(self, wait=WAIT, max_instances=4):
+        values = {"max_instances": max_instances, "min_queue_wait_seconds": wait}
+        return load(write_config(self.root, config={"controller": values}))
+
+    def waiting(self, *job_ids):
+        """An observation of waiting jobs with these identifiers, each on its first attempt."""
+        everyone = observation_demand(max(job_ids, default=-1) + 1)
+        return replace(everyone, attempts=tuple(a for a in everyone.attempts if a.job_id in job_ids))
+
+    def pass_of(self, command, *job_ids, config=None):
+        self.aws.spot_quote_value = quote(clock=self.clock)
+        controller = self.build(observation=self.waiting(*job_ids), aws=self.aws, config=config or self.fleet())
+        return getattr(controller, command)()
+
+    def seen_path(self):
+        return self.root / "queue-seen.json"
+
+    def first_seen(self):
+        return json.loads(self.seen_path().read_text(encoding="utf-8"))
+
+    def launches(self):
+        return [call for call in self.aws.calls if call[0] == "run_spot"]
+
+    def assert_held(self, result, held, *, reason="queue_wait_not_reached"):
+        self.assertEqual(result["decision"], "wait", result)
+        self.assertEqual(result["reasons"], [reason])
+        self.assertEqual((result["queue_wait_seconds"], result["queue_wait_held"]), (self.WAIT, held))
+        self.assertEqual(result["launch_count"], 0)
+
+    # -- the setting at zero changes nothing --------------------------------------------------
+    def test_the_default_adds_no_field_and_never_reads_or_writes_the_file(self):
+        # A file that no pass may read or write: read, it would be reported as reset.
+        junk = b"not json"
+        for command in ("plan", "apply"):
+            for observation in (observation_empty(), observation_demand(1), observation_demand(3)):
+                with self.subTest(command=command, demand=observation.demand):
+                    self.setUp()
+                    self.seen_path().write_bytes(junk)
+                    result = getattr(self.build(observation=observation, aws=self.aws), command)()
+                    for key in ("queue_wait_seconds", "queue_wait_held", "queue_seen_reset"):
+                        self.assertNotIn(key, result)
+                    self.assertEqual(result["demand"], observation.demand)
+                    launch = {"plan": "would_launch", "apply": "launched"}[command]
+                    self.assertEqual(result["decision"], launch if observation.demand else "wait")
+                    self.assertEqual(self.seen_path().read_bytes(), junk)
+
+    def test_once_every_job_has_waited_the_decision_is_the_one_without_the_setting(self):
+        # The hold adds its two fields and changes nothing else for a job that is old enough.
+        for jobs in (1, 3):
+            with self.subTest(jobs=jobs):
+                self.setUp()
+                ids = range(jobs)
+                baseline = self.pass_of("plan", *ids, config=self.fleet(0))
+                old = int(self.clock.now) - self.WAIT
+                record = {"version": 1, "seen": {f"{job}:1": old for job in ids}}
+                self.seen_path().write_text(json.dumps(record), encoding="utf-8")
+                gated = self.pass_of("plan", *ids)
+                self.assertEqual((gated.pop("queue_wait_seconds"), gated.pop("queue_wait_held")), (self.WAIT, 0))
+                self.assertEqual(gated, baseline)
+                self.assertEqual(baseline["decision"], "would_launch")
+
+    # -- the wait ------------------------------------------------------------------------
+    def test_a_job_that_is_new_to_the_controller_is_held_and_its_wait_starts(self):
+        result = self.pass_of("apply", 0)
+        self.assert_held(result, 1)
+        self.assertEqual(result["demand"], 0)
+        self.assertTrue(result["queue_seen_reset"], "there was no file yet")
+        self.assertEqual(self.aws.mutations(), [])
+        self.assertEqual(self.first_seen(), {"version": 1, "seen": {"0:1": int(self.clock.now)}})
+
+    def test_the_same_job_launches_once_it_has_waited_the_setting(self):
+        started = int(self.clock.now)
+        self.pass_of("apply", 0)
+        self.clock.advance(self.WAIT - 1)
+        for command in ("plan", "apply"):
+            with self.subTest(command=command, waited=self.WAIT - 1):
+                held = self.pass_of(command, 0)
+                self.assert_held(held, 1)
+                self.assertNotIn("queue_seen_reset", held)
+        self.assertEqual(self.launches(), [])
+        self.clock.advance(1)
+        planned = self.pass_of("plan", 0)
+        launched = self.pass_of("apply", 0)
+        self.assertEqual(planned["decision"], "would_launch")
+        self.assertEqual(launched["decision"], "launched")
+        for result in (planned, launched):
+            self.assertEqual((result["demand"], result["queue_wait_held"], result["launch_count"]), (1, 0, 1))
+        self.assertEqual(len(self.launches()), 1)
+        # The time of the first pass is never refreshed, so the wait is not restarted.
+        self.assertEqual(self.first_seen()["seen"], {"0:1": started})
+
+    def test_a_job_that_left_the_queue_is_dropped_and_starts_over_when_it_returns(self):
+        started = int(self.clock.now)
+        self.pass_of("apply", 0, 1)
+        self.assertEqual(self.first_seen()["seen"], {"0:1": started, "1:1": started})
+        self.clock.advance(60)
+        self.pass_of("apply", 1)
+        self.assertEqual(self.first_seen()["seen"], {"1:1": started})
+        self.clock.advance(60)
+        self.pass_of("apply", 0, 1)
+        self.assertEqual(self.first_seen()["seen"], {"0:1": started + 120, "1:1": started})
+        self.pass_of("apply")
+        self.assertEqual(self.first_seen(), {"version": 1, "seen": {}})
+
+    def test_a_job_first_seen_while_the_slot_is_busy_still_starts_its_wait(self):
+        self.seed(state="running", operation_id="busy", instance_id="i-busy", age=self.PAST_THE_GRACE)
+        self.aws.instances_result = [instance(instance_id="i-busy", operation="busy", state="running")]
+        result = self.pass_of("apply", 0, config=self.fleet(max_instances=1))
+        self.assert_held(result, 1, reason="slot_busy")
+        self.assertEqual(self.first_seen()["seen"], {"0:1": int(self.clock.now)})
+
+    def test_only_the_jobs_that_have_waited_count_as_demand(self):
+        self.pass_of("apply", 0)
+        self.clock.advance(200)
+        self.pass_of("apply", 0, 1, 2)
+        self.clock.advance(100)
+        result = self.pass_of("apply", 0, 1, 2)
+        self.assertEqual(result["decision"], "launched")
+        self.assertEqual((result["demand"], result["queue_wait_held"], result["launch_count"]), (1, 2, 1))
+        self.assertEqual(len(result["observation"]["demand_attempts"]), 3)
+        self.assertEqual(len(self.launches()), 1)
+
+    def test_held_jobs_are_reported_beside_the_claim_grace(self):
+        self.pass_of("apply", 0)
+        self.clock.advance(self.WAIT)
+        launched = self.pass_of("apply", 0, 1, 2)
+        self.assertEqual(launched["decision"], "launched")
+        self.aws.instances_result = [instance(operation=launched["operation"], state="running")]
+        self.clock.advance(60)
+        covered = self.pass_of("apply", 0, 1, 2)
+        # The one old job is covered by the recent launch; the two new ones are still held.
+        self.assert_held(covered, 2, reason="awaiting_claim")
+        self.assertEqual((covered["demand"], covered["recent_launches"]), (1, 1))
+
+    def test_a_refused_queue_read_leaves_the_record_alone(self):
+        self.pass_of("apply", 0)
+        before = self.seen_path().read_bytes()
+        controller = self.build(aws=self.aws, config=self.fleet())
+        controller.observer = FakeObserver(error=ObservationRefusal("FORGEJO_UNAVAILABLE"))
+        self.assertEqual(controller.apply()["decision"], "refused")
+        self.assertEqual(self.seen_path().read_bytes(), before)
+
+    def test_a_time_after_the_clock_counts_as_now(self):
+        record = {"version": 1, "seen": {"0:1": int(self.clock.now) + 86_400}}
+        self.seen_path().write_text(json.dumps(record), encoding="utf-8")
+        held = self.pass_of("apply", 0)
+        self.assert_held(held, 1)
+        self.assertNotIn("queue_seen_reset", held)
+        self.assertEqual(self.first_seen()["seen"], {"0:1": int(self.clock.now)})
+        self.clock.advance(self.WAIT)
+        self.assertEqual(self.pass_of("apply", 0)["decision"], "launched")
+
+    # -- a file that cannot be trusted ---------------------------------------------------
+    def test_a_file_that_is_not_the_record_resets_and_holds(self):
+        old = int(self.clock.now) - 1000
+        valid = {"version": 1, "seen": {"0:1": old}}
+        cases = {
+            "not json": b"not json",
+            "empty": b"",
+            "not text": b"\xff\xfe\x00",
+            "nested past the decoder": b"[" * 100_000,
+            "not an object": b"[]",
+            "another version": json.dumps({**valid, "version": 2}).encode(),
+            "no times": json.dumps({"version": 1}).encode(),
+            "times in a list": json.dumps({"version": 1, "seen": [old]}).encode(),
+            "a time that is a float": json.dumps({"version": 1, "seen": {"0:1": float(old)}}).encode(),
+            "a time that is a boolean": json.dumps({"version": 1, "seen": {"0:1": True}}).encode(),
+            "a time below zero": json.dumps({"version": 1, "seen": {"0:1": -1}}).encode(),
+            "one bad time spoils the rest": json.dumps({"version": 1, "seen": {"0:1": old, "1:1": "x"}}).encode(),
+        }
+        for name, content in cases.items():
+            with self.subTest(name):
+                self.setUp()
+                self.seen_path().write_bytes(content)
+                planned = self.pass_of("plan", 0)
+                self.assert_held(planned, 1)
+                self.assertTrue(planned["queue_seen_reset"])
+                self.assertEqual(self.seen_path().read_bytes(), content, "plan does not repair it")
+                applied = self.pass_of("apply", 0)
+                self.assert_held(applied, 1)
+                self.assertTrue(applied["queue_seen_reset"])
+                self.assertEqual(self.first_seen(), {"version": 1, "seen": {"0:1": int(self.clock.now)}})
+                self.assertEqual(self.aws.mutations(), [])
+
+    def test_a_file_that_cannot_be_read_is_reset_for_plan(self):
+        self.seen_path().mkdir()
+        planned = self.pass_of("plan", 0)
+        self.assert_held(planned, 1)
+        self.assertTrue(planned["queue_seen_reset"])
+
+    # -- who writes it ---------------------------------------------------------------------
+    def test_plan_never_writes_the_file(self):
+        absent = self.pass_of("plan", 0)
+        self.assert_held(absent, 1)
+        self.assertTrue(absent["queue_seen_reset"])
+        self.assertFalse(self.seen_path().exists())
+        # A record that names a job that left and lacks a new one stays as it is.
+        planted = json.dumps({"version": 1, "seen": {"0:1": int(self.clock.now) - 300, "9:1": 5}}).encode()
+        self.seen_path().write_bytes(planted)
+        os.utime(self.seen_path(), ns=(1, 1))
+        planned = self.pass_of("plan", 0, 1)
+        self.assertEqual(planned["decision"], "would_launch")
+        self.assertEqual((planned["demand"], planned["queue_wait_held"]), (1, 1))
+        self.assertNotIn("queue_seen_reset", planned)
+        self.assertEqual(self.seen_path().read_bytes(), planted)
+        self.assertEqual(self.seen_path().stat().st_mtime_ns, 1)
+        self.assertEqual(self.aws.mutations(), [])
+
+    def test_the_write_leaves_no_temporary_file_and_a_failed_write_keeps_the_record(self):
+        def temporary_files():
+            return [name for name in os.listdir(self.root) if name.startswith(".ci-burst-")]
+
+        self.pass_of("apply", 0)
+        self.assertEqual(temporary_files(), [])
+        before = self.seen_path().read_bytes()
+        with mock.patch("ci_burst.export.os.replace", side_effect=OSError("example")):
+            with self.assertRaises(StateRefusal) as raised:
+                self.pass_of("apply", 0, 1)
+        # Refusing keeps the next pass from seeing every job as new for ever.
+        self.assertEqual((raised.exception.reason, raised.exception.detail), ("QUEUE_SEEN_UNWRITABLE", "OSError"))
+        self.assertEqual(self.seen_path().read_bytes(), before)
+        self.assertEqual(temporary_files(), [])
+        self.assertEqual(self.aws.mutations(), [])
+
+
 class FutileLaunchTests(ControllerCase):
     """Repeated futile launches hold admission until their evidence ages out.
 

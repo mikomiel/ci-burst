@@ -67,14 +67,29 @@ Optional keys: `forgejo.timeout_seconds` (10), `forgejo.max_response_bytes`
 `aws.availability_zones`, `aws.instance_types` (an ordered list of at most four
 type names), `controller.max_instances` (an integer in `1..12`, default `1`),
 `controller.pass_deadline_seconds` (an integer in `30..290`, default `240`),
-`controller.claim_grace_seconds` (an integer in `60..1800`, default `300`).
+`controller.claim_grace_seconds` (an integer in `60..1800`, default `300`),
+`controller.min_queue_wait_seconds` (an integer in `0..3600`, default `0`).
 Relative state paths resolve against the configuration file directory. Unknown
 keys, floating-point money, a template-version alias, a non-`https` Forgejo URL,
 a `controller.max_instances` outside `1..12`, a
 `controller.pass_deadline_seconds` outside `30..290`, a
 `controller.claim_grace_seconds` outside `60..1800` or not an integer, a
+`controller.min_queue_wait_seconds` outside `0..3600` or not an integer, a
 malformed zone-candidate list (`ZONE_CANDIDATES_INVALID`) and a malformed
 instance-type list (`INSTANCE_TYPES_INVALID`) are refused.
+
+`controller.min_queue_wait_seconds` holds a job back from a launch until it has
+waited that many seconds in the Forgejo queue, so persistent runners can absorb a
+short wait. Forgejo gives a job no queued-at time, so the controller measures the
+wait from the first pass that saw it (a resolution of one `apply` interval, about
+60 seconds). `apply` keeps those times in `queue-seen.json` beside the ledger,
+replaced atomically under the writer lock; `plan` never writes it. A missing,
+unreadable or invalid file counts as empty, which only delays launches, and the
+pass reports `queue_seen_reset`; a file that cannot be written refuses the pass
+(`QUEUE_SEEN_UNWRITABLE`). `demand` counts the jobs that have waited long enough
+and `queue_wait_held` the rest; with none old enough the decision waits with
+`queue_wait_not_reached`. With the default `0` the file is not read or written
+and no field is added.
 
 The optional `[image]` tables configure the automated warm-image build and are
 absent by default. [deployment.md](deployment.md#the-image-tables-optional) owns
@@ -1908,7 +1923,8 @@ launches = min(max(0, waiting jobs - recent launches), free slots, affordable wo
   § Cost tracking and the allowance.
 
 A zero bound is not an error. No free slot waits with `slot_busy`, no demand waits
-with `no_runnable_demand`, demand that recent launches already cover waits with
+with `no_runnable_demand` (or `queue_wait_not_reached` when every eligible job
+is still inside `min_queue_wait_seconds`), demand that recent launches already cover waits with
 `awaiting_claim`, repeated futile launches refuse with `recent_launches_futile`
 (§ Futile launch hold), and no affordable worker refuses with
 `budget_allowance_exhausted`. When the allowance allows fewer launches than both
@@ -1980,8 +1996,8 @@ bootstrap; range `60..1800`; there is no off value).
   neither forgets a launch nor extends its grace.
 - When no demand is left uncovered the decision is `wait` with `awaiting_claim`
   and a `launch_count` of `0`, and no launch intent, reservation or instance is
-  created. `slot_busy` and `no_runnable_demand` keep precedence and still report
-  `recent_launches`.
+  created. `slot_busy`, `no_runnable_demand` and `queue_wait_not_reached` keep
+  precedence and still report `recent_launches`.
 - Every decision that admission computes reports `recent_launches`, the number it
   counted. A result that ends before admission computes a decision (an owned-state
   discrepancy, an invalid state, a changed scope or a refused observation), and a
@@ -2099,7 +2115,7 @@ considered and every one is futile, the decision is `refused` with the single
 reason `recent_launches_futile` and a `launch_count` of `0`. No template, price
 or budget is read for that decision, and no intent, reservation or instance is
 created. The command exits 2, as it does for any refusal. `slot_busy`,
-`no_runnable_demand`, `awaiting_claim` and an owned-state discrepancy keep
+`no_runnable_demand`, `queue_wait_not_reached`, `awaiting_claim` and an owned-state discrepancy keep
 precedence.
 
 Every decision that reaches the hold reports `launch_evidence` with the evidence

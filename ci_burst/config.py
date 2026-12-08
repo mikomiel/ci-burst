@@ -111,11 +111,17 @@ class ControllerConfig:
     another worker for the same job. Its default equals the claim window of the
     published bootstrap; there is no off value, because a grace of zero would
     remove the protection against a repeat launch.
+
+    ``min_queue_wait_seconds`` is how long a waiting job must have been in the
+    queue before a launch may cover it; Forgejo reports no queued-at time, so the
+    controller measures it from the pass that first saw the job. The default of
+    zero turns the hold off.
     """
 
     max_instances: int
     pass_deadline_seconds: int
     claim_grace_seconds: int
+    min_queue_wait_seconds: int
 
 
 @dataclass(frozen=True)
@@ -744,7 +750,7 @@ def loads(text, path):
     controller_table = _table(
         raw.get("controller", {}),
         "controller",
-        ("max_instances", "pass_deadline_seconds", "claim_grace_seconds"),
+        ("max_instances", "pass_deadline_seconds", "claim_grace_seconds", "min_queue_wait_seconds"),
     )
     max_instances = _integer(
         controller_table, "max_instances", "controller", minimum=1, maximum=12, required=False
@@ -765,10 +771,19 @@ def loads(text, path):
         maximum=1800,
         required=False,
     )
+    min_queue_wait_seconds = _integer(
+        controller_table,
+        "min_queue_wait_seconds",
+        "controller",
+        minimum=0,
+        maximum=3600,
+        required=False,
+    )
     controller = ControllerConfig(
         max_instances=1 if max_instances is None else max_instances,
         pass_deadline_seconds=240 if pass_deadline_seconds is None else pass_deadline_seconds,
         claim_grace_seconds=300 if claim_grace_seconds is None else claim_grace_seconds,
+        min_queue_wait_seconds=0 if min_queue_wait_seconds is None else min_queue_wait_seconds,
     )
 
     forgejo_table = _table(

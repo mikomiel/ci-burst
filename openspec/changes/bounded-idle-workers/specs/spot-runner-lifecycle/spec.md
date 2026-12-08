@@ -21,7 +21,15 @@ The approved worker image/template MUST register a repository-scoped ephemeral F
 - **AND** its maximum lifetime and independent expiry cleanup remain the outer bound
 
 ### Requirement: One-job process status is preserved through cleanup
-The bootstrap MUST capture the exit status of the one-job runner process that ends the job attempt before its unconditional cleanup, emit exactly one bounded marker naming that status, and exit with it, so the console exit marker reports the real process status. A poll that finds no task and leaves the claim window open is not a job attempt and MUST NOT emit that marker. A completed process (status 0), a failure (any other status) and a timeout (124 or 137) MUST be distinguishable. Token cleanup, registration-file removal, sync and shutdown MUST run on every path, including a failed or timed-out process and a claim timeout.
+The bootstrap MUST capture the exit status of the one-job runner process that ends the job attempt before its unconditional cleanup, emit exactly one bounded marker naming that status, and exit with it, so the console exit marker reports the real process status. A poll that finds no task and leaves the claim window open is not a job attempt and MUST NOT emit that marker.
+
+#### Scenario: Process outcomes are distinguishable
+- **WHEN** the one-job process ends
+- **THEN** a completed process (status 0), a failure (any other status) and a timeout (124 or 137) MUST be distinguishable
+
+#### Scenario: Cleanup runs on every path
+- **WHEN** the bootstrap exits on any path, before or after registration: a setup step failed, the one-job process completed, failed or timed out, or the claim window passed
+- **THEN** token cleanup, registration-file removal, sync and shutdown MUST run
 
 #### Scenario: The one-job process completes
 - **WHEN** the runner process exits 0

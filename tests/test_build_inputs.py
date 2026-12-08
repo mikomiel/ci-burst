@@ -686,6 +686,14 @@ class WorkerBuildInputsTests(unittest.TestCase):
         self.assertIn("build_inputs=/etc/ci-burst/build-inputs.txt", self.script)
         self.assertLess(self.publish, self.ready)
 
+    def test_installs_and_probes_the_bash_json_parser_before_ready(self):
+        install = self.script.split("apt-get install -y --no-install-recommends ", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("shfmt", shlex.split(install.replace("\\\n", " ")))
+        probe = self.script.index("runuser -u runner -- /usr/bin/shfmt --to-json -ln bash")
+        refusal = self.script.index('if [ "$miss" -ne 0 ]; then')
+        self.assertLess(probe, refusal)
+        self.assertLess(refusal, self.ready)
+
     def test_records_versions_checksums_packages_and_the_script_hash(self):
         section = self.script[self.script.index("script_path=$0"): self.ready]
         for marker in (

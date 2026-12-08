@@ -57,6 +57,10 @@ them.
   be confirmed, print a warning and poll once: an empty first poll is a claim
   timeout.
 
+- [ ] 1.12 Remove the registration file on the exit-trap path as well, so a setup
+  step that fails after registration also removes it, and test that path
+  (issue #256).
+
 ## 2. Reader
 
 - [x] 2.1 Add `claim-timeout` to `STEP_NAMES` in `ci_burst/export.py`. Leave

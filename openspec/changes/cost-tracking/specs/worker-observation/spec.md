@@ -4,13 +4,11 @@
 
 ### Requirement: Stable metrics textfile
 
-The command MUST write one Prometheus textfile atomically, MUST expose counters
-that do not fall when an instance terminates or when a per-instance record
-expires, and MUST expose a per-run timestamp that a consumer can use to detect a
-stopped exporter. Cumulative counters MUST be persisted separately from the
-expiring per-instance records. When the ledger is readable, the textfile MUST
-also expose tracked spend, forward commitment, allowance and remaining allowance
-as gauges in micro-units of currency.
+The command MUST write one Prometheus textfile atomically, MUST expose counters that do not fall when an instance terminates or when a per-instance record expires, and MUST expose a per-run timestamp that a consumer can use to detect a stopped exporter. Cumulative counters MUST be persisted separately from the expiring per-instance records. When the ledger is readable, the textfile MUST also expose cost gauges.
+
+#### Scenario: The ledger is readable
+- **WHEN** the ledger can be read
+- **THEN** the textfile MUST expose tracked spend, forward commitment, allowance and remaining allowance as gauges in micro-units of currency
 
 #### Scenario: A successful run
 - **WHEN** the command completes

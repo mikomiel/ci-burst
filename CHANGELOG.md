@@ -9,6 +9,13 @@ The version, this file and the release tag are maintained by
 conventional commits on `main`; [CONTRIBUTING.md](CONTRIBUTING.md#releases)
 owns the release boundary. Do not edit a released section by hand.
 
+## [0.13.1](https://github.com/mikomiel/ci-burst/compare/v0.13.0...v0.13.1) (2026-12-04)
+
+
+### Fixed
+
+* **runner-image:** install and verify shfmt ([#251](https://github.com/mikomiel/ci-burst/issues/251)) ([2a89d64](https://github.com/mikomiel/ci-burst/commit/2a89d64934abe54d76820079af3ee00a72ce8c64))
+
 ## [0.13.0](https://github.com/mikomiel/ci-burst/compare/v0.12.1...v0.13.0) (2026-12-03)
 
 

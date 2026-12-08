@@ -160,11 +160,15 @@ The command MUST persist what it has already emitted, MUST prune those per-insta
 - **AND** the record carries neither the records nor the modification time of a link's target
 
 #### Scenario: An event file that cannot be read fails the run
-- **WHEN** the event file exists and the first save of a run cannot read it, or the path holds a link, a FIFO or a directory, whether or not the run has new events
+- **WHEN** the first save of a run finds an event file that it cannot read, or a link, a FIFO or a directory at the event path, whether or not the run has new events
 - **THEN** the command exits 1 before it replaces the event file, the record or the textfile
-- **AND** when a later save cannot read it, that save replaces none of them and the command reports success with the note `console_retry_failed`
 - **AND** it opens the path without blocking, so a FIFO with no writer cannot stop it
 - **AND** only a missing event file is an empty stream
+
+#### Scenario: A later save cannot read the event file
+- **WHEN** a run completed its first save and a later save finds an event file that it cannot read, or a link, a FIFO or a directory at the event path
+- **THEN** that save replaces none of the event file, the record and the textfile
+- **AND** the command reports success with the note `console_retry_failed`
 
 #### Scenario: The unit cannot publish the textfile
 - **WHEN** a run completes and writes the record, and the shipped unit then cannot publish the textfile into the collector's directory

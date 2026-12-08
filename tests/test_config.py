@@ -779,3 +779,53 @@ class ImageConfigTests(unittest.TestCase):
                 with self.assertRaises(ConfigRefusal) as raised:
                     loads(broken, path)
                 self.assertEqual(raised.exception.reason, "CONFIG_INVALID")
+
+
+class RegistrationCleanupConfigTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def _load(self, table):
+        config = None if table is None else {"registration_cleanup": table}
+        return load(write_config(self.root, config=config)).registration_cleanup
+
+    def assertRefused(self, table, fragment):
+        with self.assertRaises(ConfigRefusal) as raised:
+            self._load(table)
+        self.assertEqual(raised.exception.reason, "CONFIG_INVALID")
+        self.assertIn(fragment, raised.exception.detail)
+
+    def test_an_absent_table_disables_the_prune(self):
+        self.assertIsNone(self._load(None))
+
+    def test_the_defaults_and_the_accepted_range_of_each_key(self):
+        settings = self._load({"token_env": "PRUNE_TOKEN"})
+        self.assertEqual((settings.token_env, settings.cap, settings.margin_seconds), ("PRUNE_TOKEN", 20, 600))
+        for key, low, high in (("cap", 1, 100), ("margin_seconds", 300, 3600)):
+            for value in (low, high):
+                self.assertEqual(getattr(self._load({"token_env": "PRUNE_TOKEN", key: value}), key), value)
+            for value in (low - 1, high + 1, True):
+                with self.subTest(key=key, refused=value):
+                    self.assertRefused({"token_env": "PRUNE_TOKEN", key: value}, f"registration_cleanup.{key}:")
+
+    def test_the_ledger_may_not_be_named_like_the_prune_state_file_while_the_prune_is_configured(self):
+        ledger = {"state": {"database": "registrations.json"}}
+        with self.assertRaises(ConfigRefusal) as raised:
+            load(write_config(self.root, config={**ledger, "registration_cleanup": {"token_env": "PRUNE_TOKEN"}}))
+        self.assertEqual(raised.exception.reason, "CONFIG_INVALID")
+        self.assertIn("state.database: must not be named registrations.json", raised.exception.detail)
+        # Without the table the prune never writes there, so the name stays allowed.
+        self.assertEqual(load(write_config(self.root, config=ledger)).state.database.name, "registrations.json")
+
+    def test_the_token_variable_is_required_named_and_never_the_queue_token(self):
+        # The base configuration names CI_BURST_TEST_TOKEN for forgejo.token_env.
+        cases = (
+            ({}, "registration_cleanup.token_env: is required"),
+            ({"token_env": "lower"}, "registration_cleanup.token_env: must match ENV_NAME"),
+            ({"token_env": 5}, "registration_cleanup.token_env: must be a non-empty string"),
+            ({"token_env": "CI_BURST_TEST_TOKEN"}, "must differ from forgejo.token_env"),
+            ({"token_env": "PRUNE_TOKEN", "surprise": 1}, "registration_cleanup: unknown key(s) surprise"),
+        )
+        for table, fragment in cases:
+            with self.subTest(table=table):
+                self.assertRefused(table, fragment)

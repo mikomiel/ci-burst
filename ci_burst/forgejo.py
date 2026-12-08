@@ -1,11 +1,12 @@
-"""Qualified, read-only observation of one Forgejo repository.
+"""Qualified observation of one Forgejo repository: read-only, except one registration delete.
 
 The adapter knows two interfaces: a JSON array of ``ActionRunJob`` records from
 the repository runner-jobs endpoint, from which demand is derived, and a JSON
 array of runner registrations from the repository runners endpoint, from which
-the fleet snapshot is derived. Both are read-only: the adapter performs no
+the fleet snapshot is derived. Both are read-only: the observer performs no
 mutation, sets no job fields, and never treats an unreadable or unexpected
-response as an empty queue. Live provisioning additionally requires the operator
+response as an empty queue. ``ForgejoRegistrations`` is the one writer: it deletes
+one registration. Live provisioning additionally requires the operator
 to declare ``live-verified`` in configuration; the bundled contracts are
 validated against synthetic fixtures.
 """
@@ -129,8 +130,19 @@ class Runners:
     ephemeral_offline: int
 
 
+@dataclass(frozen=True)
+class Registration:
+    """One runner registration: ``id`` and ``uuid`` identify it, the reusable ``name`` does not."""
+
+    id: int
+    uuid: str
+    name: str
+    status: str
+    ephemeral: bool
+
+
 class UrllibTransport:
-    """Bounded HTTPS GET with redirects refused.
+    """Bounded HTTPS GET and DELETE with redirects refused.
 
     Redirects are refused outright: the request carries an Authorization
     header, and following a cross-origin redirect would disclose it. TLS
@@ -167,7 +179,14 @@ class UrllibTransport:
           ``FORGEJO_RESPONSE_TRUNCATED`` for fewer bytes than ``Content-Length``
           promised, ``FORGEJO_UNAVAILABLE`` for an incomplete chunked body.
         """
-        request = _request(urllib.request.Request, url, headers=headers, method="GET")
+        return self._exchange("GET", url, headers, 200)
+
+    def delete(self, url, headers):
+        """Send one DELETE; only a 204 succeeds. The refusals are ``get``'s, so a 404 is the caller's to judge."""
+        self._exchange("DELETE", url, headers, 204)
+
+    def _exchange(self, method, url, headers, accepted):
+        request = _request(urllib.request.Request, url, headers=headers, method=method)
         try:
             with self._open(request) as response:
                 status = response.status
@@ -177,7 +196,7 @@ class UrllibTransport:
             raise _transport_refusal(error) from None
         if len(body) > self._limit:
             raise ObservationRefusal("FORGEJO_RESPONSE_TOO_LARGE", f"limit {self._limit} bytes")
-        if status != 200:
+        if status != accepted:
             raise ObservationRefusal("FORGEJO_UNEXPECTED_STATUS", f"HTTP {status}")
         framing.require_complete(len(body), "FORGEJO_RESPONSE_TRUNCATED")
         return body
@@ -529,6 +548,11 @@ class ForgejoObserver:
         records = _parse_runners(body)
         return _reduce_runners(records)
 
+    def registrations(self):
+        """The ``runners`` list with identities; a record without a usable id or uuid, or a repeated id, refuses it."""
+        body = self._transport.get(self.runners_endpoint(), self._headers(self._token()))
+        return _parse_registrations(body)
+
     def _worker_label_names(self):
         names = set()
         for label in self._config.worker.labels:
@@ -666,6 +690,71 @@ def _source_refusal(refusal):
     return refusal
 
 
+class ForgejoRegistrations:
+    """Re-read and delete one runner registration by id; the only writer to Forgejo.
+
+    Separate from ``ForgejoObserver`` on purpose, as ``ForgejoSource`` is: it takes
+    the name of its own token variable, so the queue token never reaches a delete.
+    Only the name of the variable appears in a refusal, never the token.
+    """
+
+    def __init__(
+        self,
+        base_url,
+        repository,
+        token_env,
+        transport=None,
+        environ=None,
+        timeout_seconds=10,
+        max_response_bytes=1_048_576,
+    ):
+        self._base_url = base_url
+        self._owner, self._repository = repository.split("/", 1)
+        self._token_env = token_env
+        self._transport = transport or UrllibTransport(timeout_seconds, max_response_bytes)
+        self._environ = environ if environ is not None else os.environ
+
+    def read(self, runner_id):
+        """Return the registration that the server answers with, or ``None`` when it is gone (404).
+
+        The answer keeps its own ``id``, so the caller can see an answer about another registration.
+        """
+        try:
+            body = self._transport.get(self._api(runner_id), self._headers())
+        except ObservationRefusal as refusal:
+            if _not_found(refusal):
+                return None
+            raise
+        return _registration(_decode_json(body, "FORGEJO_RUNNERS_INVALID_JSON"), runner_id)
+
+    def delete(self, runner_id):
+        """Return ``True`` when the server deleted the registration, ``False`` on a 404: it was already gone."""
+        try:
+            self._transport.delete(self._api(runner_id), self._headers())
+        except ObservationRefusal as refusal:
+            if not _not_found(refusal):
+                raise
+            return False
+        return True
+
+    def _api(self, runner_id):
+        if type(runner_id) is not int or runner_id < 1:
+            raise ObservationRefusal("FORGEJO_RUNNERS_UNEXPECTED_SHAPE", "runner id must be a positive integer")
+        return f"{self._base_url}/api/v1/repos/{self._owner}/{self._repository}/actions/runners/{runner_id}"
+
+    def _headers(self):
+        token = self._environ.get(self._token_env)
+        if not token:
+            raise ObservationRefusal("FORGEJO_TOKEN_MISSING", self._token_env)
+        if not _TOKEN_SHAPE.fullmatch(token):
+            raise ObservationRefusal("FORGEJO_TOKEN_INVALID", self._token_env)
+        return {"Authorization": f"token {token}", "Accept": "application/json", "User-Agent": "ci-burst/0.1"}
+
+
+def _not_found(refusal):
+    return refusal.reason == "FORGEJO_UNEXPECTED_STATUS" and refusal.detail == "HTTP 404"
+
+
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 
 
@@ -768,6 +857,25 @@ def _runner_record(record, index):
     if type(ephemeral) is not bool:
         raise ObservationRefusal("FORGEJO_RUNNERS_UNEXPECTED_SHAPE", f"{where}.ephemeral must be a boolean")
     return status, ephemeral
+
+
+def _registration(record, index):
+    """One list entry or one by-id answer: ``_runner_record``'s checks, plus the id and the uuid."""
+    status, ephemeral = _runner_record(record, index)
+    where = f"runner {index}"
+    runner_id, uuid = record.get("id"), record.get("uuid")
+    if type(runner_id) is not int or runner_id < 1:
+        raise ObservationRefusal("FORGEJO_RUNNERS_UNEXPECTED_SHAPE", f"{where}.id must be a positive integer")
+    if not isinstance(uuid, str) or not uuid:
+        raise ObservationRefusal("FORGEJO_RUNNERS_UNEXPECTED_SHAPE", f"{where}.uuid must be a non-empty string")
+    return Registration(runner_id, uuid, record["name"], status, ephemeral)
+
+
+def _parse_registrations(body):
+    registrations = tuple(_registration(record, index) for index, record in enumerate(_parse_runners(body)))
+    if len({registration.id for registration in registrations}) != len(registrations):
+        raise ObservationRefusal("FORGEJO_RUNNERS_UNEXPECTED_SHAPE", "a registration id appears twice")
+    return registrations
 
 
 def _reduce_runners(records):

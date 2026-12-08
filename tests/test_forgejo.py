@@ -18,7 +18,9 @@ from ci_burst.errors import DeadlineRefusal, ObservationRefusal
 from ci_burst.forgejo import (
     _WATCHDOG_THREAD,
     ForgejoObserver,
+    ForgejoRegistrations,
     ForgejoSource,
+    Registration,
     UrllibTransport,
     _RefuseRedirects,
     _Watchdog,
@@ -60,6 +62,13 @@ def runner_list(*statuses):
             for index, status in enumerate(statuses)
         ]
     ).encode()
+
+
+def listed(identifier=1, **overrides):
+    """One registration as Forgejo lists it. An override of ``...`` drops that key."""
+    base = {"id": identifier, "uuid": f"uuid-{identifier}", "name": "burst-host-a", "status": "offline"}
+    record = {**base, "labels": ["cloud-ci"], "ephemeral": True, **overrides}
+    return {key: value for key, value in record.items() if value is not ...}
 
 
 class FakeResponse:
@@ -527,6 +536,35 @@ class ObserverTests(unittest.TestCase):
     def test_observation_dict_has_no_secret(self):
         observation, _ = self.observe(fixture("jobs_runnable.json"))
         self.assertNotIn("secret-token", json.dumps(observation.as_dict()))
+
+    def registrations(self, records):
+        transport = StubTransport(body=json.dumps(records).encode())
+        observer = ForgejoObserver(self.config, transport=transport, environ={"CI_BURST_TEST_TOKEN": "queue-secret"})
+        return observer.registrations(), transport
+
+    def test_registrations_keep_their_identity_in_order_and_come_from_the_queue_read(self):
+        rows, transport = self.registrations([listed(7), listed(3, name="steady", status="active", ephemeral=False)])
+        self.assertEqual(
+            rows,
+            (
+                Registration(7, "uuid-7", "burst-host-a", "offline", True),
+                Registration(3, "uuid-3", "steady", "active", False),
+            ),
+        )
+        ((url, headers),) = transport.calls
+        self.assertEqual(url, ForgejoObserver(self.config).runners_endpoint())
+        self.assertEqual(headers["Authorization"], "token queue-secret")
+        self.assertEqual(self.registrations([])[0], ())
+
+    def test_a_row_without_a_usable_id_or_uuid_or_a_repeated_id_refuses_the_whole_list(self):
+        bad = [[listed(1, id=value)] for value in (..., 0, -3, 1.5, "7", True, None)]
+        bad += [[listed(1, uuid=value)] for value in (..., "", 7, None)]
+        bad.append([listed(1), listed(2), listed(1, uuid="other")])
+        for records in bad:
+            with self.subTest(records=records):
+                with self.assertRaises(ObservationRefusal) as raised:
+                    self.registrations(records)
+                self.assertEqual(raised.exception.reason, "FORGEJO_RUNNERS_UNEXPECTED_SHAPE")
 
 
 class ForgejoContractMatrixTests(unittest.TestCase):
@@ -1530,6 +1568,112 @@ class WatchdogTests(unittest.TestCase):
         with mock.patch.object(http.client.HTTPSConnection, "connect", connect):
             connection.connect()
         self.assertEqual(connected.shutdowns, [socket.SHUT_RDWR])
+
+
+PRUNE_ENV = "CI_BURST_TEST_PRUNE_TOKEN"
+PRUNE_SECRET = "sentinel-prune-secret"
+
+
+class WriteTransport(StubTransport):
+    """``StubTransport`` with the one other verb the registration client uses."""
+
+    def __init__(self, body=b"", error=None, delete_error=None):
+        super().__init__(body, error)
+        self.delete_error, self.deletes = delete_error, []
+
+    def delete(self, url, headers):
+        self.deletes.append((url, dict(headers)))
+        if self.delete_error is not None:
+            raise self.delete_error
+
+
+class RegistrationClientTests(unittest.TestCase):
+    """The only writer: it re-reads and deletes one registration by id, with a token of its own."""
+
+    def client(self, transport, environ=None):
+        environ = {PRUNE_ENV: PRUNE_SECRET} if environ is None else environ
+        return ForgejoRegistrations("https://forgejo.example", "owner/repo", PRUNE_ENV, transport, environ)
+
+    def test_read_and_delete_address_one_registration_with_the_prune_token(self):
+        transport = WriteTransport(body=json.dumps(listed(17)).encode())
+        client = self.client(transport)
+        self.assertEqual(client.read(17), Registration(17, "uuid-17", "burst-host-a", "offline", True))
+        self.assertIs(client.delete(17), True)
+        self.assertEqual((len(transport.calls), len(transport.deletes)), (1, 1))
+        for url, headers in transport.calls + transport.deletes:
+            self.assertEqual(url, "https://forgejo.example/api/v1/repos/owner/repo/actions/runners/17")
+            self.assertEqual(headers["Authorization"], "token " + PRUNE_SECRET)
+
+    def test_a_read_answer_keeps_its_own_id_so_the_caller_can_compare_it_with_the_request(self):
+        transport = WriteTransport(body=json.dumps(listed(18)).encode())
+        self.assertEqual(self.client(transport).read(17), Registration(18, "uuid-18", "burst-host-a", "offline", True))
+
+    def test_a_404_means_gone_and_every_other_failure_is_refused_as_it_is(self):
+        gone = WriteTransport(error=status_refusal(404), delete_error=status_refusal(404))
+        self.assertIsNone(self.client(gone).read(17))
+        self.assertIs(self.client(gone).delete(17), False)
+        for failure in (status_refusal(403), status_refusal(500), ObservationRefusal("FORGEJO_UNAVAILABLE", "x")):
+            for call in ("read", "delete"):
+                with self.subTest(call=call, failure=failure.detail):
+                    with self.assertRaises(ObservationRefusal) as raised:
+                        getattr(self.client(WriteTransport(error=failure, delete_error=failure)), call)(17)
+                    self.assertIs(raised.exception, failure)
+
+    def test_a_read_answer_that_is_not_a_usable_registration_is_refused(self):
+        for body, reason in (
+            (b"not json", "FORGEJO_RUNNERS_INVALID_JSON"),
+            (json.dumps(listed(17, uuid=...)).encode(), "FORGEJO_RUNNERS_UNEXPECTED_SHAPE"),
+        ):
+            with self.subTest(body=body[:30]):
+                with self.assertRaises(ObservationRefusal) as raised:
+                    self.client(WriteTransport(body=body)).read(17)
+                self.assertEqual(raised.exception.reason, reason)
+
+    def test_an_id_that_is_not_a_positive_integer_is_refused_before_any_request(self):
+        transport = WriteTransport(body=json.dumps(listed(1)).encode())
+        for identifier in (None, 0, True, 1.0, "1/../2", [1]):
+            for call in ("read", "delete"):
+                with self.subTest(call=call, identifier=identifier):
+                    with self.assertRaises(ObservationRefusal):
+                        getattr(self.client(transport), call)(identifier)
+        self.assertEqual((transport.calls, transport.deletes), ([], []))
+
+    def test_only_its_own_variable_is_read_and_a_bad_token_is_refused_without_a_request_or_its_value(self):
+        environ = RecordingEnviron({PRUNE_ENV: PRUNE_SECRET, APPLY_TOKEN_ENV: "queue", TOKEN_ENV: "image"})
+        self.client(WriteTransport(body=json.dumps(listed(17)).encode()), environ).read(17)
+        self.assertEqual(set(environ.reads), {PRUNE_ENV})
+        cases = [({APPLY_TOKEN_ENV: "queue"}, "FORGEJO_TOKEN_MISSING"), ({PRUNE_ENV: ""}, "FORGEJO_TOKEN_MISSING")]
+        cases += [({PRUNE_ENV: PRUNE_SECRET + bad}, "FORGEJO_TOKEN_INVALID") for bad in ("\n", " x", "\r\nX: 1", "é")]
+        for environ, reason in cases:
+            for call in ("read", "delete"):
+                with self.subTest(call=call, reason=reason, environ=environ):
+                    transport = WriteTransport()
+                    with self.assertRaises(ObservationRefusal) as raised:
+                        getattr(self.client(transport, environ), call)(17)
+                    self.assertEqual((raised.exception.reason, raised.exception.detail), (reason, PRUNE_ENV))
+                    self.assertEqual((transport.calls, transport.deletes), ([], []))
+                    self.assertNotIn("sentinel", json.dumps(raised.exception.as_dict()))
+
+
+class TransportDeleteTests(unittest.TestCase):
+    URL = "https://forgejo.example/api/v1/repos/owner/repo/actions/runners/17"
+
+    def test_delete_sends_a_delete_and_accepts_only_a_204(self):
+        verbs = []
+
+        class Recording(StubUrllibTransport):
+            def _open(self, request):
+                verbs.append(request.get_method())
+                return super()._open(request)
+
+        self.assertIsNone(Recording(204, b"").delete(self.URL, {}))
+        self.assertEqual(verbs, ["DELETE"])
+        for status in (200, 202, 301, 403, 404, 500):
+            with self.subTest(status=status):
+                with self.assertRaises(ObservationRefusal) as raised:
+                    Recording(status, b"").delete(self.URL, {})
+                refusal = raised.exception.as_dict()
+                self.assertEqual(refusal, {"reason": "FORGEJO_UNEXPECTED_STATUS", "detail": f"HTTP {status}"})
 
 
 if __name__ == "__main__":

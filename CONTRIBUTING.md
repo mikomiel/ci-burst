@@ -190,7 +190,7 @@ authorized by a release.
 
 ## Checks
 
-Use Node.js 22.12+, Python 3.12+ and the committed planning lockfile:
+Use Node.js 22.20+, Python 3.12+ and the committed planning lockfile:
 
 ```sh
 npm ci --ignore-scripts

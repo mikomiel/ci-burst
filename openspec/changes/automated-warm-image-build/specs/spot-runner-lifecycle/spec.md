@@ -4,15 +4,7 @@
 
 ### Requirement: Explicitly pinned launch prerequisites
 
-Live provisioning MUST use an operator-prepared launch template with an explicit numeric
-version and literal immutable image ID. Region and deployment identity MUST be explicit. A
-candidate MAY pin its own numeric template version. The controller MUST NOT create or widen
-VPCs, subnets, security groups, IAM, buckets, launch templates, credentials or
-bootstrap-secret infrastructure. When the operator has
-set `[image].enabled = true`, the controller MAY create, tag and delete worker images, their
-snapshots, tagged builder instances and non-default launch-template versions, and MAY stage and
-delete a source archive under an operator-provided private bucket prefix, under the
-`image-build` capability. A timer MUST NOT move the production launch-template pin.
+Live provisioning MUST use an operator-prepared launch template with an explicit numeric version and literal immutable image ID. Region and deployment identity MUST be explicit. A candidate MAY pin its own numeric template version. The controller MUST NOT create or widen VPCs, subnets, security groups, IAM, buckets, launch templates, credentials or bootstrap-secret infrastructure, except as the opt-in image build below allows.
 
 #### Scenario: Approved immutable template
 - **WHEN** the configured template version resolves to the approved image and worker contract
@@ -31,6 +23,15 @@ delete a source archive under an operator-provided private bucket prefix, under 
 #### Scenario: Image creation without opt-in
 - **WHEN** `[image].enabled` is absent or false
 - **THEN** the controller creates no image, snapshot, builder instance, launch-template version or staged archive
+
+#### Scenario: Image creation with opt-in
+- **WHEN** the operator has set `[image].enabled = true`
+- **THEN** the controller MAY create, tag and delete worker images, their snapshots, tagged builder instances and non-default launch-template versions
+- **AND** it MAY stage and delete a source archive under an operator-provided private bucket prefix, under the `image-build` capability
+
+#### Scenario: A timer does not move the pin
+- **WHEN** a timer runs
+- **THEN** it MUST NOT move the production launch-template pin
 
 #### Scenario: A created version does not become the pin
 - **WHEN** an image build creates a new launch-template version

@@ -35,6 +35,12 @@ template publication and no cloud change.
 - [x] 3.3 `docs/runner-setup.md` states what the watcher does, what a failed read
   leaves in place, and that the marker is worker evidence.
 - [x] 3.4 `npm run check:policy` and `npm run check:spec` pass on the change.
-- [ ] 3.5 Operator: publish launch-template version 5 (which also carries the
+- [x] 3.5 Operator: publish launch-template version 5 (which also carries the
   one-job process-status change), then record the runtime evidence of one real
-  Spot interruption in the event stream. Not a source task.
+  Spot interruption in the event stream. Not a source task. Recorded on
+  2026-11-25: the published template version carrying these bootstrap bytes
+  (a later version number than 5) is the one in use, and a real Spot
+  interruption that day produced the marker in the event stream. A second
+  worker reclaimed in the same minutes left no marker; issue #225 tracks that
+  gap, so the marker stays evidence that is present on some interruptions, not
+  a guarantee.

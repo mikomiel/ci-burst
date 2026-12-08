@@ -378,9 +378,13 @@ instance identifiers and 32-character hexadecimal operation identifiers.
 
 ## 6. Operator
 
-- [ ] 6.1 Not a source task. Where the gate is wanted, run the new image and
+- [x] 6.1 Not a source task. Where the gate is wanted, run the new image and
   confirm that the export unit runs on its timer and writes the record where the
   apply unit reads it, so `launch_evidence` reports `fresh`, not `missing` or
   `unreadable`.
-- [ ] 6.2 Not a source task. Observe for 24 hours that `launch_evidence` stays
+- [x] 6.2 Not a source task. Observe for 24 hours that `launch_evidence` stays
   `fresh` and the gate stays open on a healthy pool, then record the result.
+  Recorded on 2026-12-07 on release 0.13.x: every apply pass of the preceding
+  24 hours (180) read `launch_evidence` as `fresh`, none refused with
+  `recent_launches_futile`, and the pool kept launching and registering
+  workers.

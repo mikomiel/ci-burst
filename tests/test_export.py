@@ -2041,7 +2041,7 @@ class LaunchEvidenceContractTests(ExportCase):
         self.reads_before = state.get("console_reads", 0)
         owned = [self.owned(worker, 1)] + [self.owned(retry, index + 2) for index, retry in enumerate(retries)]
         exporter = self.build(owned, consoles or {})
-        ticks = [0.0, *elapsed]
+        ticks = [0.0, 0.0, 0.0, *elapsed]  # the first two are the start of the one first read and its check
         exporter.monotonic = lambda: ticks.pop(0) if len(ticks) > 1 else ticks[0]
         exporter.aws.on_console_output = None if hook is None else (lambda: hook(exporter))
         result = self.run_export(exporter, now=NOW + 60)
@@ -2091,7 +2091,7 @@ class LaunchEvidenceContractTests(ExportCase):
         self.assertIn("console_read_deferred", result["notes"])
         owned = [self.owned("i-0123456789abcf000", 1), self.owned(oldest, 2), self.owned(later, 3)]
         exporter = self.build(owned, {})
-        ticks = [0.0, 0.0, REPEATED_READ_SECONDS]
+        ticks = [0.0, 0.0, 0.0, REPEATED_READ_SECONDS]  # this run has no first read, only the start of that phase
         exporter.monotonic = lambda: ticks.pop(0) if len(ticks) > 1 else ticks[0]
         exporter.aws.on_console_output = lambda: refuse_the_oldest(exporter)
         self.run_export(exporter, now=NOW + 120)
@@ -3746,6 +3746,20 @@ class FirstReadTests(ExportCase):
         self.assertIn("console_read_failed", result["notes"])
         self.assertIn("console_read_deferred", result["notes"])
         self.assertEqual(list(self.records()), [self.ANSWERS])
+
+    def test_slow_first_reads_stop_in_time_to_save_those_that_answered(self):
+        # A run that the unit's start timeout stops saves nothing, so reads must not use that timeout up.
+        workers = [f"i-0123456789abcdef{index}" for index in range(5)]
+        exporter = self.build([instance(worker) for worker in workers], {worker: CLEAN_BOOT for worker in workers})
+        elapsed = [0.0]
+        exporter.monotonic = lambda: elapsed[0]
+        exporter.aws.on_console_output = lambda: elapsed.__setitem__(0, elapsed[0] + 50)
+
+        result = self.run_export(exporter)
+
+        self.assertEqual(set(self.records()), set(workers[:3]))
+        self.assertIn("console_read_deferred", result["notes"])
+        self.assertNotIn("console_read_failed", result["notes"])
 
     def test_a_run_in_which_no_first_read_answers_refuses_and_writes_nothing(self):
         with self.assertRaises(ProviderRefusal):

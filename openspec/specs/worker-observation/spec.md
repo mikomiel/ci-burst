@@ -36,12 +36,16 @@ of console reads and a fixed number of bytes per console, and keep the end of a 
 
 ### Requirement: A refused read costs only its own worker
 
-The run MUST read each console by itself and publish the reads that answered. It MUST refuse and write nothing when no first read answers. A record MUST hold in `console` what the last read of its worker gave: `read` for text, `empty` for none, `failed` for a refused or unanswered read. A failed read MUST NOT create a record or remove an earlier observation. An absent marker MUST NOT be taken as proof that nothing happened.
+The run MUST read each console by itself, start no first read after a fixed time bound and publish the reads that answered. It MUST refuse and write nothing when no first read answers. A record MUST hold in `console` what the last read of its worker gave: `read` for text, `empty` for none, `failed` for a refused or unanswered read. A failed read MUST NOT create a record or remove an earlier observation. An absent marker MUST NOT be taken as proof that nothing happened.
 
 #### Scenario: One first read is refused
 - **WHEN** the provider refuses one first read of a run and answers another
 - **THEN** the run publishes the answered read and reports `console_read_failed` and `console_read_deferred`
 - **AND** a record that the refused worker already has holds `failed` and keeps its markers
+
+#### Scenario: First reads are slow
+- **WHEN** the time bound of the first reads ends before every first read has started
+- **THEN** the run publishes the answered reads and reports `console_read_deferred`
 
 #### Scenario: No first read answers
 - **WHEN** the provider refuses every first read of a run

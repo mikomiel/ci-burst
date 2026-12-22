@@ -447,7 +447,9 @@ signal, and the run must not be read as complete evidence.
 
 Each console is read by its own call, so one refused read costs only that worker:
 the run publishes the others and notes `console_read_failed` and
-`console_read_deferred`. When no first read answers, the run refuses and writes
+`console_read_deferred`. No first read starts 120 seconds or more after the first
+one, so stalled reads do not use up the start timeout of the unit; the workers
+left wait for a later run (`console_read_deferred`). When no first read answers, the run refuses and writes
 nothing, so the record ages and a provider outage is not reported as a quiet
 fleet. Each worker's record holds in `console` what its last read gave: `read`
 (text), `empty` (no text) or `failed` (refused, or a repeated read that did not

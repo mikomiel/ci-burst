@@ -82,6 +82,12 @@ from .ledger import NONTERMINAL, TERMINAL, Ledger, current_window
 #: live evidence itself cannot be covered in one run.
 MAX_CONSOLE_READS = 16
 
+#: No first read starts this many seconds or more after the first one started, on
+#: a monotonic clock. A read can take 40 seconds to fail, and a run that the
+#: export unit stops at its start timeout saves nothing, so stalled reads leave the
+#: remaining workers for a later run.
+FIRST_READ_SECONDS = 120
+
 #: The repeated reads of one run end within this many seconds of their start, on
 #: a monotonic clock: a read still in flight then is abandoned. A run therefore
 #: lasts at most this much longer than the release without repeated reads, so
@@ -935,7 +941,10 @@ class Exporter:
         reading = first[:MAX_CONSOLE_READS]
         # One call for each worker, so that a refused read costs only that worker.
         consoles, read, refused = {}, [], None
+        phase_started = self.monotonic()
         for item in reading:
+            if self.monotonic() - phase_started >= FIRST_READ_SECONDS:
+                break
             try:
                 consoles.update(self.aws.console_output([item.instance_id]))
                 read.append(item)

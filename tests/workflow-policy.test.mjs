@@ -131,6 +131,28 @@ test('release-please observes automated merges and requires its token', () => {
   assert.equal(step.env, undefined);
 });
 
+test('the release publishes the image before the GitHub release and runs no own code', () => {
+  const w = workflow('release.yml');
+  assert.deepEqual(w.on, { push: { tags: ['v*.*.*'] }, workflow_dispatch: null });
+  assert.deepEqual(w.permissions, {});
+  assert.deepEqual(Object.keys(w.jobs), ['verify', 'image', 'finalize']);
+  const { verify, image, finalize } = w.jobs;
+  assert.deepEqual([verify.needs, image.needs, finalize.needs], [undefined, 'verify', ['verify', 'image']]);
+  assert.deepEqual(verify.permissions, { contents: 'read' });
+  assert.deepEqual(image.permissions, {
+    contents: 'read', packages: 'write', 'id-token': 'write', attestations: 'write',
+  });
+  assert.deepEqual(finalize.permissions, { contents: 'write' });
+  for (const [name, job] of Object.entries(w.jobs)) {
+    assert.equal(job.if, undefined, `${name} must not run after a failed job`);
+    const [step, ...unexpected] = job.steps;
+    assert.deepEqual(unexpected, []);
+    assert.match(step.uses, new RegExp(`^mikomiel/merge-guard/actions/release-${name}@[a-f0-9]{40}$`));
+  }
+  assert.deepEqual(image.steps[0].with, { image: 'ghcr.io/mikomiel/ci-burst' });
+  assert.deepEqual(finalize.steps[0].with, { files: 'false' });
+});
+
 // The container image job is a build proof, not a publication path. These
 // checks read the effective YAML, so quoting, bracket access and defaults are
 // all resolved before they are judged; the Python suite keeps only the narrow

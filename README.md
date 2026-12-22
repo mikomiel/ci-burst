@@ -69,7 +69,7 @@ also owns the queue contract, the worker image/template contract, labels,
 cost scope, identities, rollback and status semantics. To build the
 operator-owned worker prerequisites, including the IAM role, SSM parameter and
 bootstrap, follow [docs/runner-setup.md](docs/runner-setup.md); an optional warm-cache
-layer for that image, built by hand, is in [docs/warm-image.md](docs/warm-image.md).
+layer for that image, which a person builds with a script, is in [docs/warm-image.md](docs/warm-image.md).
 Once those exist, the
 [deployment walkthrough](docs/deployment.md) sequences the control-plane
 identities, hosts, configuration, scheduling and live qualification. The

@@ -122,6 +122,30 @@ A timeout or lost launch response MUST be treated as uncertain creation rather t
 - **THEN** the intent and reservation remain outstanding
 - **AND** no replacement launch is admitted
 
+#### Scenario: AWS rejects the first request with a code that proves no instance
+- **WHEN** the first request ends with a client error that AWS documents as a rejection, such as a vCPU limit, a full subnet or an unsupported type
+- **THEN** the operation is `failed` and its reservation is released
+
+#### Scenario: AWS keeps the Spot request open
+- **WHEN** the first request ends with `SpotMaxPriceTooLow`
+- **THEN** the operation is `uncertain`, because the open request can still start an instance
+
+### Requirement: Evidence-based close of an unresolved launch
+An operator command MUST close an operation without a confirmed instance only when 15 minutes have passed since its expiry and complete provider reads show no open one-time Spot request created since it and no instance, in any state, with its client token or ownership tags. Otherwise it MUST refuse with a reason and change nothing. Without `--apply` it MUST NOT write. A close MUST hold the writer lock from before the reads, charge a full worker lifetime and keep the row.
+
+#### Scenario: Nothing was launched
+- **WHEN** the wait has passed and the complete reads show neither an instance nor an open Spot request
+- **THEN** a run without `--apply` reports `would_close` and a run with it closes the operation
+- **AND** the operation no longer stops admission
+
+#### Scenario: The launch could still have an instance
+- **WHEN** the wait has not passed, a read is incomplete, an open Spot request can belong to the launch or an instance in any state does
+- **THEN** the operation keeps its state, token and reservation
+
+#### Scenario: An instance appears after the close
+- **WHEN** a later inventory shows an instance with the closed operation's tag
+- **THEN** no launch is admitted and expiry cleanup selects the instance
+
 ### Requirement: Narrow resource ownership
 Every launch MUST atomically tag its deployment, operation and expiry. Discovery and cleanup MUST select only that ownership scope. Resources with missing, contradictory or foreign ownership MUST NOT be terminated by the controller.
 

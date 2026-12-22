@@ -15,8 +15,7 @@ Retention MUST remove build tags only after the refresh has proven that the
 serving image is the promoted one: after the serving tag moved and the deployed
 ref is recorded, or on a run whose serving label equals the channel commit. No
 retention deletion may occur before that proof, so a failed promotion removes
-nothing. Dropping the temporary candidate tag after the promotion is not
-retention.
+nothing. Dropping the run's own candidate name is not retention.
 
 #### Scenario: A promotion succeeds
 - **WHEN** the serving tag has moved to the candidate and the deployed ref is recorded
@@ -24,7 +23,7 @@ retention.
 
 #### Scenario: A promotion fails
 - **WHEN** the build, the smoke run or the serving-tag move fails
-- **THEN** no tag is removed and no image is pruned
+- **THEN** no build tag or serving name is removed and no image is pruned
 
 ### Requirement: The retained set is explicit
 Retention MUST keep `latest`, `previous`, the `sha-<12>` tag of the deployed ref recorded on the host, the `sha-<12>` tag of every 40-hex ref the deployment-state document names, and the newest `CI_BURST_RETAIN_BUILDS` builds overall by image creation time. It MUST remove only `sha-<12>` tags outside that set, and each removal MUST name the image and the one full `IMAGE:TAG` name to remove, so every other name on that image stays resolvable.
@@ -55,6 +54,10 @@ A retained ref that exists but cannot be read MUST stop deletion for that run an
 #### Scenario: A corrupted deployed ref
 - **WHEN** the recorded deployed ref is not a 40-hex commit
 - **THEN** retention removes nothing and logs a retention failure
+
+#### Scenario: A deployed ref that is not a regular file
+- **WHEN** the deployed-ref path exists but is not a regular file
+- **THEN** the run does not read it, so it cannot block on it, and retention removes nothing
 
 #### Scenario: A state path that is not a readable document
 - **WHEN** the deployment-state path exists but is a directory, a device or a dangling symlink
@@ -88,3 +91,14 @@ A refused untag or prune MUST be logged with its reason and the number of tags s
 #### Scenario: A scratch file cannot be allocated or written
 - **WHEN** the retention step cannot create or write its temporary files
 - **THEN** retention removes nothing, logs a retention failure and still completes successfully
+
+### Requirement: A run that does not promote leaves no candidate image
+On every exit the refresh MUST remove the candidate name, so an image that only that name holds is deleted. It MUST NOT remove any other name, so an image that `latest`, `previous` or a build tag names stays. A termination signal MUST stop the run, and the same cleanup MUST apply.
+
+#### Scenario: A failed smoke run
+- **WHEN** the smoke run fails
+- **THEN** only the candidate name is removed
+
+#### Scenario: A terminated run
+- **WHEN** the run receives TERM before the promotion
+- **THEN** it exits nonzero and starts no further step

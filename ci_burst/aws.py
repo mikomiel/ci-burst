@@ -53,7 +53,8 @@ READ_TIMEOUT_SECONDS = 30
 #: Only these client error codes prove that RunInstances did not create an
 #: instance. Everything else -- throttling, service errors, unknown codes --
 #: stays uncertain, because rejecting a retry does not prove the first request
-#: created nothing.
+#: created nothing. ``SpotMaxPriceTooLow`` stays uncertain because AWS keeps the
+#: Spot request open, so that request can still start an instance.
 DEFINITE_LAUNCH_ERRORS = frozenset(
     {
         "InvalidParameterValue",
@@ -64,8 +65,25 @@ DEFINITE_LAUNCH_ERRORS = frozenset(
         "AuthFailure",
         "InvalidAMIID.NotFound",
         "InvalidAMIID.Malformed",
+        "InvalidAMIID.Unavailable",
+        "InvalidGroup.NotFound",
+        "InvalidLaunchTemplateId.Malformed",
         "InvalidLaunchTemplateId.NotFound",
+        "InvalidLaunchTemplateId.VersionNotFound",
         "InvalidLaunchTemplateName.NotFoundException",
+        "InvalidSecurityGroupID.NotFound",
+        "InvalidSubnetID.Malformed",
+        "InvalidSubnetID.NotFound",
+        "InvalidSubnetId.NotFound",
+        "OptInRequired",
+        "PendingVerification",
+        "Unsupported",
+        "UnsupportedOperation",
+        # Account limits and a full subnet are not a Spot capacity rejection, so
+        # none of them advances to the next configured candidate.
+        "InstanceLimitExceeded",
+        "VcpuLimitExceeded",
+        "InsufficientFreeAddressesInSubnet",
         "InsufficientInstanceCapacity",
         # The account's Spot limit is an account-wide pre-flight refusal: the
         # request never reached a placement, so nothing was created. It is
@@ -308,20 +326,41 @@ class Aws:
             {"Name": "tag:" + MANAGED_TAG, "Values": ["true"]},
             {"Name": "tag:" + DEPLOYMENT_TAG, "Values": [deployment]},
         ]
+        return self._pages("describe_instances", "DescribeInstances", filters, _instances, deadline=deadline)
+
+    def instances_by_token(self, client_token):
+        """Every instance that one launch token created, whatever its state or tags."""
+        filters = [{"Name": "client-token", "Values": [client_token]}]
+        return self._pages("describe_instances", "DescribeInstances", filters, _instances)
+
+    def open_spot_requests(self, since):
+        """The account's open one-time Spot requests created at or after ``since``.
+
+        A Spot request carries neither the client token nor the ownership tags of
+        its launch, so only its creation time can rule it out.
+        """
+        filters = [{"Name": "state", "Values": ["open"]}, {"Name": "type", "Values": ["one-time"]}]
+        found = self._pages(
+            "describe_spot_instance_requests", "DescribeSpotInstanceRequests", filters, _spot_requests
+        )
+        return [identifier for identifier, created in found if created is None or created >= since]
+
+    def _pages(self, method, name, filters, parse, *, deadline=None):
+        """Read every page of one filtered inventory, or refuse."""
         items, token, pages = [], None, 0
         while True:
-            self._check_deadline(deadline, "DescribeInstances page")
+            self._check_deadline(deadline, name + " page")
             arguments = {"Filters": filters}
             if token:
                 arguments["NextToken"] = token
-            response = self._call("describe_instances", **arguments)
-            items.extend(_instances(response))
+            response = self._call(method, **arguments)
+            items.extend(parse(response))
             token = response.get("NextToken")
             pages += 1
             if not token:
                 return items
             if pages >= MAX_INVENTORY_PAGES:
-                raise ProviderRefusal("AWS_INVENTORY_INCOMPLETE", "DescribeInstances pagination limit reached")
+                raise ProviderRefusal("AWS_INVENTORY_INCOMPLETE", name + " pagination limit reached")
 
     def instances(self, instance_ids, *, deadline=None):
         """Read the named instances, establishing absence per identifier.
@@ -609,6 +648,16 @@ def _instances(response):
                 )
             )
     return result
+
+
+def _spot_requests(response):
+    """Parse one DescribeSpotInstanceRequests response into (id, creation time) pairs, or refuse."""
+    requests = response.get("SpotInstanceRequests") if isinstance(response, Mapping) else None
+    if not isinstance(requests, list):
+        raise _incomplete_inventory("DescribeSpotInstanceRequests returned no SpotInstanceRequests list")
+    if not all(isinstance(item, Mapping) and item.get("SpotInstanceRequestId") for item in requests):
+        raise _incomplete_inventory("DescribeSpotInstanceRequests returned a request without an identifier")
+    return [(item["SpotInstanceRequestId"], _timestamp(item.get("CreateTime"))) for item in requests]
 
 
 def _incomplete_inventory(detail):

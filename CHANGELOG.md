@@ -9,6 +9,18 @@ The version, this file and the release tag are maintained by
 conventional commits on `main`; [CONTRIBUTING.md](CONTRIBUTING.md#releases)
 owns the release boundary. Do not edit a released section by hand.
 
+## [0.15.0](https://github.com/mikomiel/ci-burst/compare/v0.14.0...v0.15.0) (2026-12-22)
+
+
+### Added
+
+* **release:** publish the controller image with each release ([#269](https://github.com/mikomiel/ci-burst/issues/269)) ([8a06464](https://github.com/mikomiel/ci-burst/commit/8a064644bc8abf428f072e102ddf04220338139a))
+
+
+### Fixed
+
+* **forgejo:** accept a registration that never sent its labels ([#271](https://github.com/mikomiel/ci-burst/issues/271)) ([32cdcf0](https://github.com/mikomiel/ci-burst/commit/32cdcf01bee6dd3caf4a84346a12cf6a0d6fd059))
+
 ## [0.14.0](https://github.com/mikomiel/ci-burst/compare/v0.13.1...v0.14.0) (2026-12-22)
 
 

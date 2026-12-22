@@ -45,6 +45,11 @@ class ReleaseConfigTests(unittest.TestCase):
         self.assertEqual(CONFIG["packages"]["."]["package-name"], PACKAGE)
         self.assertEqual(PYPROJECT["project"]["name"], PACKAGE)
 
+    def test_a_release_starts_as_a_draft_with_its_tag(self):
+        # release.yml starts from the tag and publishes the draft last.
+        self.assertIs(CONFIG["draft"], True)
+        self.assertIs(CONFIG["force-tag-creation"], True)
+
     def test_the_review_exemption_covers_every_file_that_the_release_updates(self):
         """Another path would leave the generated release pull request without a green `review`."""
         extra = {item["path"] for item in CONFIG["packages"]["."]["extra-files"]}

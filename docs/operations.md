@@ -15,8 +15,8 @@ scheduler:
 - ci-burst owns launch intent, ownership metadata and a conservative forward
   cost commitment.
 
-Release Please publishes source with lightweight semantic-version tags and
-immutable GitHub Releases. Image builds, deployment, and live Forgejo
+A release publishes a semantic-version tag, the controller image and an
+immutable GitHub Release. Warm worker images, deployment, and live Forgejo
 qualification each have their own approval and evidence. A green validation
 run establishes source behavior.
 

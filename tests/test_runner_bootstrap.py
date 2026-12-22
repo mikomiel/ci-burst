@@ -55,7 +55,7 @@ PUBLISHED_TEMPLATE_SHA256 = (
 #: later bootstrap change joins the pending one.
 PENDING_TEMPLATE_VERSION = 9
 PENDING_TEMPLATE_SHA256 = (
-    "bff21f9d5863cad9886f4d24598174201dce7e203e5cbf1abc6d6b618fd3f9eb"
+    "e6fcd87280c1c5680d8f80bf90e2c0e375314345309c5d06f1265af0b3245155"
 )
 
 
@@ -1755,12 +1755,17 @@ class BootstrapHeadTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("bash") and shutil.which("jq"), "the watcher needs bash and jq")
 class SpotWatchTests(unittest.TestCase):
-    def test_a_notice_sets_the_flag_before_the_signal_and_a_404_prints_nothing(self):
+    def test_a_notice_prints_the_marker_then_sets_the_flag_then_signals(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             script = f"""set -euo pipefail
 SPOT_NOTICE={root}/notice RUNNER_UUID=unknown
 hostname() {{ echo worker; }}
+echo() {{
+  # The claim loop ends the watcher once it sees the flag, so the marker comes first.
+  case "$1" in bootstrap*) [ ! -e "$SPOT_NOTICE" ] || builtin echo flag-before-marker ;; esac
+  builtin echo "$@"
+}}
 sleep() {{ touch {root}/slept; }}
 end_one_job() {{ [ -e "$SPOT_NOTICE" ] && echo flag-then-signal; }}
 curl() {{
@@ -1870,19 +1875,22 @@ class JobAccountAliveTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("bash"), "the deadline check runs under bash")
 class ClaimDeadlineTests(unittest.TestCase):
-    """Run the shipped deadline check against a stubbed clock.
+    """Run the shipped deadline check against a stubbed clock and uptime.
 
-    The deadline has passed when the time is at or after it, and a clock that
-    cannot be read counts as passed, so a doubt ends the claim loop.
+    The deadline has passed when the time is at or after it or when too little
+    time is left for a job. A clock or an uptime that cannot be read counts as
+    passed, so a doubt ends the claim loop.
     """
 
     DEADLINE = 1_000_300
 
-    def passed(self, clock):
+    def passed(self, clock, uptime="echo 100"):
         script = (
             "set -euo pipefail\n"
             f"CLAIM_DEADLINE={self.DEADLINE}\n"
+            f"{_literal_line('JOB_END_UPTIME_SECONDS')}\n"
             f"date() {{ {clock}; }}\n"
+            f"uptime_seconds() {{ {uptime}; }}\n"
             + _function_snippet("claim_deadline_passed")
             + "\nif claim_deadline_passed; then echo passed; else echo open; fi\n"
         )
@@ -1905,6 +1913,19 @@ class ClaimDeadlineTests(unittest.TestCase):
         self.assertEqual(self.passed("return 1"), "passed")
         self.assertEqual(self.passed("printf 'garbled\\n'"), "passed")
         self.assertEqual(self.passed("printf '\\n'"), "passed")
+
+    def test_the_window_closes_while_a_minute_is_left_for_a_job(self):
+        # A timeout value of 0 disables `timeout`, and a negative one fails the poll.
+        limit = int(_literal_value("JOB_END_UPTIME_SECONDS")) - 60
+        for uptime, expected in (
+            (f"echo {limit - 1}", "open"),
+            (f"echo {limit}", "passed"),
+            (f"echo {limit + 60}", "passed"),
+            ("return 1", "passed"),
+            ("echo garbled", "passed"),
+        ):
+            with self.subTest(uptime=uptime):
+                self.assertEqual(self.passed(f"echo {self.DEADLINE - 1}", uptime), expected)
 
 
 @unittest.skipUnless(shutil.which("bash"), "the cleanup runs under bash")

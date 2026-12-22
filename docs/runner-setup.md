@@ -378,6 +378,8 @@ no job needs ends itself instead of idling until its maximum lifetime.
   configuration, tags or controller input.
 - The bootstrap checks the claim deadline before the first poll, after each empty
   poll and again after each pause, and it starts no poll at or after the deadline.
+  The window closes earlier when less than 60 seconds are left before the job
+  timeout, or when the clock or the uptime cannot be read.
   A worker can end up to one pause after the deadline, and boot comes before the
   window, so the window is not a maximum idle time of 300 seconds.
 - The deadline never interrupts a running poll, because a running poll may

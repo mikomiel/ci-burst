@@ -172,13 +172,14 @@ spot_watch() {
       # Without a notice this path is a 404, so curl must not print the error.
       if body=$(curl -fs --max-time 2 -H "X-aws-ec2-metadata-token: $token" \
         http://169.254.169.254/latest/meta-data/spot/instance-action); then
-        touch "$SPOT_NOTICE" || true
         action=$(printf '%s' "$body" | jq -r '.action // empty' 2>/dev/null) || action=""
         case "$action" in
           terminate|stop|hibernate) ;;
           *) action=unknown ;;
         esac
         echo "bootstrap spot-interruption action=$action host=$host runner=$RUNNER_UUID"
+        # After the marker: the claim loop ends this watcher once it sees the flag.
+        touch "$SPOT_NOTICE" || true
         # The job may not be running yet: the watcher starts before it. Keep
         # trying until the runner exists, so a notice that arrives during setup
         # still attempts to end the job instead of attempting nothing. The bound
@@ -268,9 +269,11 @@ poll_is_empty() {
   esac
   return 1
 }
-# An unreadable clock counts as a passed deadline, so a doubt ends the loop.
+# The window also closes when under a minute is left for a job: the job timeout must
+# stay above 0. An unreadable clock or uptime counts as passed, so a doubt ends the loop.
 claim_deadline_passed() {
-  ! [ "$(date +%s)" -lt "$CLAIM_DEADLINE" ]
+  ! { [ "$(date +%s)" -lt "$CLAIM_DEADLINE" ] \
+    && [ "$(uptime_seconds)" -lt "$((JOB_END_UPTIME_SECONDS - 60))" ]; }
 }
 # The claim window passed with no task. No job ran, so this path prints neither the
 # job step nor a one-job marker, and it never returns into the code after the loop.

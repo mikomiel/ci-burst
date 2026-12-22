@@ -342,7 +342,7 @@ The bootstrap MUST capture the one-job runner process's exit status before its u
 - **AND** token cleanup, registration-file removal, sync and shutdown still run
 
 ### Requirement: No poll starts after a Spot interruption notice
-When the bootstrap reads a Spot interruption notice, it MUST record the notice where the job account cannot change it, before it signals the runner. It MUST check that record before each poll and MUST NOT start a poll once it exists. That ending is not a job attempt and MUST NOT print a step marker or a `bootstrap one-job` marker.
+When the bootstrap reads a Spot interruption notice, it MUST record the notice where the job account cannot change it, after it prints the interruption marker and before it signals the runner. It MUST check that record before each poll and MUST NOT start a poll once it exists. That ending is not a job attempt and MUST NOT print a step marker or a `bootstrap one-job` marker.
 
 #### Scenario: The notice arrives while an empty poll runs
 - **WHEN** the notice is recorded during a poll that ends empty

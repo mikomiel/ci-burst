@@ -6,7 +6,7 @@ context: |
   The controller uses a pre-provisioned, version-pinned runner launch template.
   It does not create networking, credentials, IAM roles or runner images.
   Default execution is observation/dry-run; live provisioning is a separate explicit operation.
-  Runtime implementation is planned in Python 3.13+ with the official AWS SDK.
+  The runtime is Python 3.12 or newer with the official AWS SDK.
   Public examples and tests are synthetic and self-contained.
   All artifacts are English. Use MUST for requirements and distinguish planning from runtime evidence.
 

@@ -21,7 +21,6 @@ from ci_burst.config import load
 from ci_burst.errors import ConfigRefusal, ProviderRefusal
 from ci_burst.export import (
     CONSOLE_FINAL_STATES,
-    EVENT_SCHEMA,
     MAX_CONSOLE_READS,
     MAX_EVENTS_BYTES,
     POST_REGISTRATION_STEPS,
@@ -353,7 +352,11 @@ class ExportCase(unittest.TestCase):
         )
         aws = FakeAws(instances=instances)
         aws.consoles = consoles
-        return Exporter(config, aws=aws, ledger=ledger, clock=lambda: NOW)
+        exporter = Exporter(config, aws=aws, ledger=ledger, clock=lambda: NOW)
+        # Elapsed time stands still, so host load cannot end the repeated reads.
+        # The tests of that time budget set their own clock.
+        exporter.monotonic = lambda: 0.0
+        return exporter
 
     def console_read_calls(self, exporter):
         """Return the run's console reads as one list: first reads, then repeated reads."""
@@ -404,7 +407,9 @@ class ExporterTests(ExportCase):
         )
         self.run_export(exporter)
         events = self.events_read()
-        self.assertEqual({event["event"] for event in events}, set(EVENT_SCHEMA))
+        self.assertEqual(
+            {event["event"] for event in events}, {"step", "exit", "job-process", "error", "spot-interruption"}
+        )
         for event in events:
             with self.subTest(event=event["id"]):
                 self.assertEqual(event["instance_type"], "m8g.xlarge")
@@ -439,7 +444,7 @@ class ExporterTests(ExportCase):
                 self.assertTrue(all(event["instance_type"] == value for event in events))
                 record = json.loads(self.state_file.read_text())["instances"]["i-0123456789abcdef0"]
                 self.assertEqual(record["instance_type"], value)
-                # A rerun reads the retained lines back; none may be dropped.
+                # A rerun carries the retained lines forward.
                 self.run_export(self.build([typed], {"i-0123456789abcdef0": CLEAN_BOOT}))
                 self.assertEqual(self.events_read(), events)
 
@@ -469,38 +474,6 @@ class ExporterTests(ExportCase):
                 self.assertNotIn("SYNTHETIC-CONSOLE-SECRET-123", self.events.read_text())
                 self.events.unlink()
                 self.state_file.unlink()
-
-    def test_retained_event_lines_with_and_without_an_instance_type(self):
-        self.events.parent.mkdir(parents=True, exist_ok=True)
-        common = {
-            "ts": "2026-11-11T00:00:00Z",
-            "deployment": "test-deployment",
-            "zone": "eu-central-1a",
-            "operation": None,
-            "event": "step",
-            "step": "register",
-        }
-
-        def line(suffix, **extra):
-            instance_id = f"i-0123456789abcde{suffix}"
-            return dict(common, instance=instance_id, id=f"{instance_id}:step:register", **extra)
-
-        old = line("f1")
-        typed = line("f2", instance_type="m8g.xlarge")
-        poisoned = [
-            line("f3", instance_type="SYNTHETIC-CONSOLE-SECRET-123"),
-            line("f4", instance_type=None),
-            line("f5", instance_type=["m8g.xlarge"]),
-            line("f6", instance_type="m8g.xlarge", surprise="x"),
-        ]
-        self.events.write_text("".join(json.dumps(item) + "\n" for item in [old, typed, *poisoned]))
-        result = self.run_export(self.build([], {}))
-        self.assertIn("events_pruned", result["notes"])
-        retained = {event["instance"]: event for event in self.events_read()}
-        self.assertEqual(set(retained), {"i-0123456789abcdef1", "i-0123456789abcdef2"})
-        self.assertNotIn("instance_type", retained["i-0123456789abcdef1"])
-        self.assertEqual(retained["i-0123456789abcdef2"]["instance_type"], "m8g.xlarge")
-        self.assertNotIn("SYNTHETIC-CONSOLE-SECRET-123", self.events.read_text())
 
     def test_a_persisted_record_without_an_instance_type_loads_unchanged(self):
         self.state_file.parent.mkdir(parents=True, exist_ok=True)
@@ -939,27 +912,6 @@ class ExporterTests(ExportCase):
         if self.events.exists():
             self.assertNotIn("claim-timeouts", self.events.read_text())
 
-    def test_a_retained_claim_timeout_line_validates_and_a_lookalike_is_dropped(self):
-        self.events.parent.mkdir(parents=True, exist_ok=True)
-        common = {
-            "ts": "2026-11-11T00:00:00Z",
-            "deployment": "test-deployment",
-            "instance": "i-0123456789abcdef1",
-            "zone": None,
-            "operation": None,
-            "event": "step",
-        }
-        valid = dict(common, id="i-0123456789abcdef1:step:claim-timeout", step="claim-timeout")
-        lookalike = dict(common, id="i-0123456789abcdef1:step:claim-timeouts", step="claim-timeouts")
-        self.events.write_text(
-            json.dumps(valid, sort_keys=True) + "\n" + json.dumps(lookalike, sort_keys=True) + "\n"
-        )
-        result = self.run_export(self.build([], {}))
-        self.assertIn("events_pruned", result["notes"])
-        body = self.events.read_text()
-        self.assertIn("i-0123456789abcdef1:step:claim-timeout\"", body)
-        self.assertNotIn("claim-timeouts", body)
-
     def test_a_shutting_down_worker_counts_toward_the_configured_limit(self):
         owned = [
             instance("i-0123456789abcdef0"),
@@ -1007,9 +959,19 @@ class ExporterTests(ExportCase):
         result = self.run_export(exporter)
         self.assertIn("state_rebuilt", result["notes"])
 
+    def test_earlier_event_lines_are_carried_forward_byte_for_byte(self):
+        # The file is this command's own output, replaced whole, so no line of it is checked again.
+        self.events.parent.mkdir(parents=True, exist_ok=True)
+        earlier = b'{"event": "step", "key-of-a-later-release": 1}\n'
+        self.events.write_bytes(earlier)
+        result = self.run_export(
+            self.build([instance("i-0123456789abcdef0")], {"i-0123456789abcdef0": "STEP register\n"})
+        )
+        self.assertTrue(self.events.read_bytes().startswith(earlier))
+        self.assertEqual(len(self.events.read_bytes().splitlines()), 2)
+        self.assertNotIn("events_pruned", result["notes"])
+
     def test_events_file_is_rotated_at_its_bound(self):
-        # Seed with VALID historical events: an invalid line would be pruned by
-        # the schema check, which would make this test pass without rotating.
         self.events.parent.mkdir(parents=True, exist_ok=True)
         line = json.dumps(
             {
@@ -1031,7 +993,10 @@ class ExporterTests(ExportCase):
         self.assertLessEqual(self.events.stat().st_size, MAX_EVENTS_BYTES)
         body = self.events.read_text()
         self.assertIn('"instance": "i-0123456789abcdef0"', body)
-        self.assertLess(body.count(json.dumps(json.loads(line), sort_keys=True)), count)
+        self.assertLess(body.count(line), count)
+        # The cut falls between lines, so a collector never reads part of one.
+        self.assertTrue(body.startswith("{"))
+        self.assertTrue(body.endswith("\n"))
 
     def test_a_lost_record_repeats_events_with_the_same_identity(self):
         # At-least-once: a crash between publishing an event and persisting the
@@ -1303,88 +1268,6 @@ class ExporterTests(ExportCase):
                 self.assertNotIn(forbidden, json.dumps(result))
         self.assertEqual(self.run_export(exporter)["events_emitted"], 0)
 
-    def test_a_retained_spot_line_validates_and_a_forged_one_is_dropped(self):
-        self.events.parent.mkdir(parents=True, exist_ok=True)
-        common = {
-            "ts": "2026-11-11T00:00:00Z",
-            "deployment": "test-deployment",
-            "instance": "i-0123456789abcdef1",
-            "zone": None,
-            "operation": None,
-            "event": "spot-interruption",
-            "reason": "spot_interruption",
-            "host": "ip-10-0-0-1",
-            "runner": "0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b",
-        }
-        valid = dict(
-            common,
-            id="i-0123456789abcdef1:spot-interruption:terminate:ip-10-0-0-1:0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b",
-            action="terminate",
-        )
-        forged_action = dict(
-            valid,
-            id="i-0123456789abcdef1:spot-interruption:evacuate:ip-10-0-0-1:0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b",
-            action="evacuate",
-        )
-        # A line whose reason or host disagrees with the contract is not this
-        # command's line, and neither is one whose identity disagrees with its
-        # own values.
-        wrong_reason = dict(valid, reason="spot-interruption")
-        mismatched_host = dict(
-            valid,
-            id="i-0123456789abcdef1:spot-interruption:terminate:ip-10-0-0-2:0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b",
-        )
-        forged_runner = dict(valid, runner="not-a-uuid")
-        self.events.write_text(
-            "".join(
-                json.dumps(line, sort_keys=True) + "\n"
-                for line in (valid, forged_action, wrong_reason, mismatched_host, forged_runner)
-            )
-        )
-        result = self.run_export(self.build([], {}))
-        self.assertIn("events_pruned", result["notes"])
-        body = self.events.read_text()
-        self.assertIn(
-            ":spot-interruption:terminate:ip-10-0-0-1:0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b",
-            body,
-        )
-        self.assertNotIn("evacuate", body)
-        self.assertNotIn("ip-10-0-0-2", body)
-        self.assertNotIn('"reason": "spot-interruption"', body)
-
-    def test_a_retained_spot_line_carries_null_or_a_uuid_only(self):
-        # The console spelling "unknown" is translated at the parsing boundary.
-        # A retained line that carries it, or an empty string, is not one this
-        # command could have written and must not be republished.
-        self.events.parent.mkdir(parents=True, exist_ok=True)
-        common = {
-            "ts": "2026-11-11T00:00:00Z",
-            "deployment": "test-deployment",
-            "instance": "i-0123456789abcdef1",
-            "zone": None,
-            "operation": None,
-            "event": "spot-interruption",
-            "reason": "spot_interruption",
-            "action": "terminate",
-            "host": "ip-10-0-0-1",
-            "id": "i-0123456789abcdef1:spot-interruption:terminate:ip-10-0-0-1:unknown",
-        }
-        valid_null = dict(common, runner=None)
-        literal_unknown = dict(common, runner="unknown")
-        empty_runner = dict(common, runner="")
-        self.events.write_text(
-            "".join(
-                json.dumps(line, sort_keys=True) + "\n"
-                for line in (valid_null, literal_unknown, empty_runner)
-            )
-        )
-        result = self.run_export(self.build([], {}))
-        self.assertIn("events_pruned", result["notes"])
-        body = self.events.read_text()
-        self.assertIn(":spot-interruption:terminate:ip-10-0-0-1:unknown", body)
-        self.assertNotIn('"runner": "unknown"', body)
-        self.assertNotIn('"runner": ""', body)
-
     def test_a_persisted_runner_value_is_normalised_to_the_published_schema(self):
         # "" and the console spelling "unknown" are not registration ids this
         # command publishes; a rewrite drops them rather than carrying them on.
@@ -1459,42 +1342,6 @@ class ExporterTests(ExportCase):
         if self.events.exists():
             self.assertNotIn("evacuate", self.events.read_text())
 
-    def test_a_pre_change_exit_event_line_still_validates(self):
-        self.events.parent.mkdir(parents=True, exist_ok=True)
-        historical = {
-            "id": "i-0123456789abcdef1:exit:1",
-            "ts": "2026-11-11T00:00:00Z",
-            "deployment": "test-deployment",
-            "instance": "i-0123456789abcdef1",
-            "zone": None,
-            "operation": None,
-            "event": "exit",
-            "rc": 1,
-        }
-        self.events.write_text(json.dumps(historical, sort_keys=True) + "\n")
-        result = self.run_export(self.build([], {}))
-        self.assertNotIn("events_pruned", result["notes"])
-        self.assertIn("i-0123456789abcdef1:exit:1", self.events.read_text())
-
-    def test_a_retained_job_process_line_validates_and_a_forged_one_is_dropped(self):
-        self.events.parent.mkdir(parents=True, exist_ok=True)
-        common = {
-            "ts": "2026-11-11T00:00:00Z",
-            "deployment": "test-deployment",
-            "instance": "i-0123456789abcdef1",
-            "zone": None,
-            "operation": None,
-            "event": "job-process",
-        }
-        valid = dict(common, id="i-0123456789abcdef1:job-process:timeout:124", outcome="timeout", rc=124)
-        forged = dict(common, id="i-0123456789abcdef1:job-process:passed:1", outcome="passed", rc=1)
-        self.events.write_text(json.dumps(valid, sort_keys=True) + "\n" + json.dumps(forged, sort_keys=True) + "\n")
-        result = self.run_export(self.build([], {}))
-        self.assertIn("events_pruned", result["notes"])
-        body = self.events.read_text()
-        self.assertIn("i-0123456789abcdef1:job-process:timeout:124", body)
-        self.assertNotIn(":job-process:passed:", body)
-
     def test_a_foreign_operation_tag_is_not_published(self):
         secret = "SYNTHETIC-CONSOLE-SECRET-123"
         poisoned = instance("i-0123456789abcdef0", **{"ci-burst:operation": secret})
@@ -1541,112 +1388,6 @@ class ExporterTests(ExportCase):
         self.assertNotIn(secret, json.dumps(result))
         self.assertNotIn(secret, self.metrics.read_text())
 
-    def test_a_poisoned_historical_event_line_is_dropped(self):
-        self.events.parent.mkdir(parents=True, exist_ok=True)
-        valid = {
-            "id": "i-0123456789abcdef1:step:register",
-            "ts": "2026-11-11T00:00:00Z",
-            "deployment": "test-deployment",
-            "instance": "i-0123456789abcdef1",
-            "zone": "eu-central-1a",
-            "operation": None,
-            "event": "step",
-            "step": "register",
-        }
-        self.events.write_text(
-            json.dumps(valid) + "\n" + '{"id":"i-0123456789abcdef0:step:register","detail":"SYNTHETIC-CONSOLE-SECRET-123"}\n'
-        )
-        exporter = self.build([instance("i-0123456789abcdef0")], {"i-0123456789abcdef0": CLEAN_BOOT})
-        result = self.run_export(exporter)
-        self.assertIn("events_pruned", result["notes"])
-        body = self.events.read_text()
-        self.assertNotIn("SYNTHETIC-CONSOLE-SECRET-123", body)
-        self.assertIn("i-0123456789abcdef1:step:register", body)
-
-    def test_a_historical_line_that_is_not_utf8_costs_only_that_line(self):
-        self.events.parent.mkdir(parents=True, exist_ok=True)
-        base = {
-            "ts": "2026-11-11T00:00:00Z",
-            "deployment": "test-deployment",
-            "zone": "eu-central-1a",
-            "operation": None,
-            "event": "step",
-            "step": "register",
-        }
-        lines = [
-            json.dumps(dict(base, id=f"i-0123456789abcdef{index}:step:register", instance=f"i-0123456789abcdef{index}")).encode()
-            for index in (1, 2, 3)
-        ]
-        # The middle line is a valid event with one byte that UTF-8 never uses.
-        lines[1] = lines[1].replace(b"register", b"reg\xffister")
-        self.events.write_bytes(b"\n".join(lines) + b"\n")
-
-        result = self.run_export(self.build([], {}))
-
-        self.assertIn("events_pruned", result["notes"])
-        self.assertEqual(
-            [event["id"] for event in self.events_read()],
-            ["i-0123456789abcdef1:step:register", "i-0123456789abcdef3:step:register"],
-        )
-
-    def test_a_historical_line_with_a_bare_carriage_return_is_dropped_as_one_line(self):
-        self.events.parent.mkdir(parents=True, exist_ok=True)
-        base = {
-            "ts": "2026-11-11T00:00:00Z",
-            "deployment": "test-deployment",
-            "zone": "eu-central-1a",
-            "operation": None,
-            "event": "step",
-            "step": "register",
-        }
-        lines = [
-            json.dumps(dict(base, id=f"i-0123456789abcdef{index}:step:register", instance=f"i-0123456789abcdef{index}")).encode()
-            for index in (1, 2, 3)
-        ]
-        # The middle line is one LF line: garbage, a bare CR, then a valid event. It
-        # is one line of the file, so the valid event after the CR goes with it.
-        lines[1] = b"garbage\r" + lines[1]
-        self.events.write_bytes(b"\n".join(lines) + b"\n")
-
-        result = self.run_export(self.build([], {}))
-
-        self.assertIn("events_pruned", result["notes"])
-        self.assertEqual(
-            [event["id"] for event in self.events_read()],
-            ["i-0123456789abcdef1:step:register", "i-0123456789abcdef3:step:register"],
-        )
-
-    def test_historical_event_values_are_validated_per_field(self):
-        secret = "SYNTHETIC-CONSOLE-SECRET-123"
-        self.events.parent.mkdir(parents=True, exist_ok=True)
-        base = {
-            "id": "i-0123456789abcdef1:step:register",
-            "ts": "2026-11-11T00:00:00Z",
-            "deployment": "test-deployment",
-            "instance": "i-0123456789abcdef1",
-            "zone": "eu-central-1a",
-            "operation": None,
-            "event": "step",
-            "step": "register",
-        }
-        poisoned = [
-            dict(base, operation=secret),
-            dict(base, deployment=secret),
-            dict(base, zone=secret),
-            dict(base, ts=secret),
-            dict(base, kind=secret),
-            dict(base, event="exit", rc=0),
-        ]
-        self.events.write_text("".join(json.dumps(item) + "\n" for item in poisoned))
-        exporter = self.build([instance("i-0123456789abcdef0")], {"i-0123456789abcdef0": CLEAN_BOOT})
-        result = self.run_export(exporter)
-        self.assertIn("events_pruned", result["notes"])
-        body = self.events.read_text()
-        self.assertNotIn(secret, body)
-        retained = [json.loads(line) for line in body.splitlines() if line]
-        # None of the poisoned history survives, including the kind-mismatched one.
-        self.assertEqual([event for event in retained if event["instance"] == "i-0123456789abcdef1"], [])
-
     def test_malformed_nested_values_degrade_instead_of_failing(self):
         self.state_file.parent.mkdir(parents=True, exist_ok=True)
         self.state_file.write_text(
@@ -1661,12 +1402,9 @@ class ExporterTests(ExportCase):
                 }
             )
         )
-        self.events.parent.mkdir(parents=True, exist_ok=True)
-        self.events.write_text('{"event":[]}\n{"instance":42}\n')
         exporter = self.build([instance("i-0123456789abcdef0")], {"i-0123456789abcdef0": CLEAN_BOOT})
         result = self.run_export(exporter)
         self.assertIn("state_rebuilt", result["notes"])
-        self.assertIn("events_pruned", result["notes"])
 
     def test_a_non_finite_timestamp_is_dropped_for_an_absent_instance(self):
         self.state_file.parent.mkdir(parents=True, exist_ok=True)
@@ -1687,32 +1425,6 @@ class ExporterTests(ExportCase):
         self.assertEqual(result["worker_states"], {"unknown": 1})
         self.assertIn('state="unknown"', self.metrics.read_text())
 
-
-    def test_a_retained_event_missing_a_required_field_is_dropped(self):
-        self.events.parent.mkdir(parents=True, exist_ok=True)
-        complete = {
-            "id": "i-0123456789abcdef1:step:register",
-            "ts": "2026-11-11T00:00:00Z",
-            "deployment": "test-deployment",
-            "instance": "i-0123456789abcdef1",
-            "zone": "eu-central-1a",
-            "operation": None,
-            "event": "step",
-            "step": "register",
-        }
-        # The complete line survives first, so a removal is the only variable.
-        self.events.write_text(json.dumps(complete) + "\n")
-        result = self.run_export(self.build([], {}))
-        self.assertNotIn("events_pruned", result["notes"])
-        self.assertIn("i-0123456789abcdef1", self.events.read_text())
-        for missing in ("id", "ts", "deployment", "instance", "zone", "operation", "event", "step"):
-            with self.subTest(missing=missing):
-                line = dict(complete)
-                line.pop(missing, None)
-                self.events.write_text(json.dumps(line) + "\n")
-                result = self.run_export(self.build([], {}))
-                self.assertIn("events_pruned", result["notes"])
-                self.assertNotIn("i-0123456789abcdef1", self.events.read_text())
 
     def test_an_oversized_persisted_counter_is_reset(self):
         huge = "9" * 4300
@@ -1743,12 +1455,9 @@ class ExporterTests(ExportCase):
     def test_deeply_nested_json_degrades_instead_of_raising(self):
         self.state_file.parent.mkdir(parents=True, exist_ok=True)
         self.state_file.write_text("[" * 2000 + "0" + "]" * 2000)
-        self.events.parent.mkdir(parents=True, exist_ok=True)
-        self.events.write_text("[" * 2000 + "0" + "]" * 2000 + "\n")
         exporter = self.build([instance("i-0123456789abcdef0")], {"i-0123456789abcdef0": CLEAN_BOOT})
         result = self.run_export(exporter)
         self.assertIn("state_rebuilt", result["notes"])
-        self.assertIn("events_pruned", result["notes"])
 
 
     def test_a_trailing_newline_in_a_persisted_key_is_rejected(self):
@@ -2318,9 +2027,9 @@ class LaunchEvidenceContractTests(ExportCase):
         self.assertIn("console_read_deferred", result["notes"])
         records = self.records()
         self.assertEqual(records[worker]["ended"], NOW + 60)
-        self.assertEqual(records[retry]["seen"], NOW + 60)
+        self.assertEqual((records[retry]["seen"], records[retry]["console"]), (NOW + 60, "failed"))
 
-    def retry_after(self, *elapsed, hook=None, consoles=None, real_time=False):
+    def retry_after(self, *elapsed, hook=None, consoles=None):
         # A first read, then one repeated read for each value: the monotonic seconds
         # since the repeated reads began when that read would start. Returns each read time.
         worker, _, _ = self.first_read_case()
@@ -2332,9 +2041,8 @@ class LaunchEvidenceContractTests(ExportCase):
         self.reads_before = state.get("console_reads", 0)
         owned = [self.owned(worker, 1)] + [self.owned(retry, index + 2) for index, retry in enumerate(retries)]
         exporter = self.build(owned, consoles or {})
-        ticks = [0.0, *elapsed]
-        if not real_time:
-            exporter.monotonic = lambda: ticks.pop(0) if len(ticks) > 1 else ticks[0]
+        ticks = [0.0, 0.0, 0.0, *elapsed]  # the first two are the start of the one first read and its check
+        exporter.monotonic = lambda: ticks.pop(0) if len(ticks) > 1 else ticks[0]
         exporter.aws.on_console_output = None if hook is None else (lambda: hook(exporter))
         result = self.run_export(exporter, now=NOW + 60)
         records = self.records()
@@ -2383,7 +2091,7 @@ class LaunchEvidenceContractTests(ExportCase):
         self.assertIn("console_read_deferred", result["notes"])
         owned = [self.owned("i-0123456789abcf000", 1), self.owned(oldest, 2), self.owned(later, 3)]
         exporter = self.build(owned, {})
-        ticks = [0.0, 0.0, REPEATED_READ_SECONDS]
+        ticks = [0.0, 0.0, 0.0, REPEATED_READ_SECONDS]  # this run has no first read, only the start of that phase
         exporter.monotonic = lambda: ticks.pop(0) if len(ticks) > 1 else ticks[0]
         exporter.aws.on_console_output = lambda: refuse_the_oldest(exporter)
         self.run_export(exporter, now=NOW + 120)
@@ -2451,7 +2159,7 @@ class LaunchEvidenceContractTests(ExportCase):
 
         began = time.monotonic()
         with mock.patch.object(export_module, "REPEATED_READ_SECONDS", 0.5):
-            result, seen = self.retry_after(0, hook=block_the_repeated_read, real_time=True)
+            result, seen = self.retry_after(0, hook=block_the_repeated_read)
         self.assertLess(time.monotonic() - began, 10)
         self.assertEqual(result["decision"], "reported")
         self.assertIn("console_retry_failed", result["notes"])
@@ -3667,10 +3375,10 @@ class RecordCadenceTests(ExportCase):
         for worked in (0, 1):
             with self.subTest(reads_that_worked=worked):
                 with self.reads_that_would_block(self.events, after=worked), self.assertRaises(BlockingIOError):
-                    _append_events(self.events, [later], register["deployment"])
+                    _append_events(self.events, [later])
                 self.assertEqual((self.events.read_bytes(), os.stat(self.events).st_mtime_ns), before)
         # The same call keeps the history and adds the line when the read works.
-        _append_events(self.events, [later], register["deployment"])
+        _append_events(self.events, [later])
         self.assertEqual(
             [event["id"] for event in self.events_read()],
             [event["id"] for event in history] + [later["id"]],
@@ -4012,6 +3720,64 @@ class PublishedCounterTests(ExportCase):
         self.assertEqual(sorted(os.listdir(self.state_file.parent)), sorted([self.events.name, "observed.json"]))
 
 
+class FirstReadTests(ExportCase):
+    """One refused read costs only its own worker, and the record says what the last read gave."""
+
+    ANSWERS = "i-0123456789abcdef0"
+    REFUSED = "i-0123456789abcdef1"
+
+    def run_live(self, consoles, refused=(), minute=0):
+        exporter = self.build([instance(self.ANSWERS), instance(self.REFUSED)], consoles)
+
+        def refuse():
+            if set(exporter.aws.calls[-1][1]) & set(refused):
+                raise ProviderRefusal("AWS_UNCERTAIN", "synthetic", uncertain=True)
+
+        exporter.aws.on_console_output = refuse
+        return self.run_export(exporter, now=NOW + minute * 60)
+
+    def records(self):
+        return json.loads(self.state_file.read_text())["instances"]
+
+    def test_one_refused_first_read_keeps_the_evidence_of_the_others(self):
+        result = self.run_live({self.ANSWERS: CLEAN_BOOT, self.REFUSED: CLEAN_BOOT}, refused=[self.REFUSED])
+        self.assertEqual({event["instance"] for event in self.events_read()}, {self.ANSWERS})
+        self.assertEqual(result["console_reads"], 1)
+        self.assertIn("console_read_failed", result["notes"])
+        self.assertIn("console_read_deferred", result["notes"])
+        self.assertEqual(list(self.records()), [self.ANSWERS])
+
+    def test_slow_first_reads_stop_in_time_to_save_those_that_answered(self):
+        # A run that the unit's start timeout stops saves nothing, so reads must not use that timeout up.
+        workers = [f"i-0123456789abcdef{index}" for index in range(5)]
+        exporter = self.build([instance(worker) for worker in workers], {worker: CLEAN_BOOT for worker in workers})
+        elapsed = [0.0]
+        exporter.monotonic = lambda: elapsed[0]
+        exporter.aws.on_console_output = lambda: elapsed.__setitem__(0, elapsed[0] + 50)
+
+        result = self.run_export(exporter)
+
+        self.assertEqual(set(self.records()), set(workers[:3]))
+        self.assertIn("console_read_deferred", result["notes"])
+        self.assertNotIn("console_read_failed", result["notes"])
+
+    def test_a_run_in_which_no_first_read_answers_refuses_and_writes_nothing(self):
+        with self.assertRaises(ProviderRefusal):
+            self.run_live({}, refused=[self.ANSWERS, self.REFUSED])
+        self.assertFalse(self.events.exists())
+        self.assertFalse(self.metrics.exists())
+        self.assertFalse(self.state_file.exists())
+
+    def test_the_record_holds_the_result_of_the_last_console_read(self):
+        self.run_live({self.REFUSED: "STEP register\n"})
+        self.assertEqual(self.records()[self.REFUSED]["console"], "read")
+        self.assertEqual(self.records()[self.ANSWERS]["console"], "empty")
+        self.run_live({}, refused=[self.REFUSED], minute=1)
+        record = self.records()[self.REFUSED]
+        self.assertEqual((record["console"], record["seen"], record["steps"]), ("failed", NOW + 60, ["register"]))
+        self.assertEqual(self.records()[self.ANSWERS]["console"], "empty")
+
+
 class ConsoleReadTests(unittest.TestCase):
     def setUp(self):
         self._directory = tempfile.TemporaryDirectory()
@@ -4019,19 +3785,19 @@ class ConsoleReadTests(unittest.TestCase):
         self.root = Path(self._directory.name)
         self.config = load(write_config(self.root))
 
-    def test_passes_plaintext_through_and_bounds_it(self):
+    def test_passes_plaintext_through_and_bounds_it_to_its_end(self):
         class Client:
             def __init__(self):
                 self.calls = []
 
             def get_console_output(self, **kwargs):
                 self.calls.append(kwargs)
-                return {"Output": "x" * (MAX_CONSOLE_BYTES + 100)}
+                return {"Output": "x" * MAX_CONSOLE_BYTES + "\nbootstrap exiting rc=7\n"}
 
         client = Client()
         consoles = Aws(self.config, client=client).console_output(["i-0123456789abcdef0"])
         self.assertEqual(len(consoles["i-0123456789abcdef0"]), MAX_CONSOLE_BYTES)
-        self.assertTrue(consoles["i-0123456789abcdef0"].startswith("x"))
+        self.assertEqual(parse_console(consoles["i-0123456789abcdef0"]).exit_code, 7)
         self.assertEqual(client.calls[0]["InstanceId"], "i-0123456789abcdef0")
         self.assertTrue(client.calls[0]["Latest"])
 

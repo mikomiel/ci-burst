@@ -18,6 +18,14 @@ cleanup_capture() {
     rm -f "$CAPTURE" || true
   fi
 }
+# The runner account owns this directory, so job code can replace the registration
+# file with something `rm -f` refuses. That must not stop the exit trap either.
+remove_registration() {
+  rm -f /var/lib/forgejo-runner/.runner || echo "WARNING: runner registration file not removed"
+}
+uptime_seconds() {
+  cut -d. -f1 /proc/uptime
+}
 SPOT_WATCH_PID=""
 on_exit() {
   rc=$?
@@ -26,12 +34,16 @@ on_exit() {
   fi
   echo "bootstrap exiting rc=$rc"
   cleanup_token
+  remove_registration
   cleanup_capture
   sync
   shutdown -h now
 }
 trap on_exit EXIT
 systemd-run --on-active=3600 --unit=runner-lifetime /sbin/shutdown -h now
+# A job ends at this uptime. The shutdown above cannot come before uptime 3600, so
+# 120 seconds stay for the kill delay, the job marker and the clean-up.
+JOB_END_UPTIME_SECONDS=3480
 # A worker that gets no job ends itself: it polls for a task for the claim window,
 # which starts when register returns, and shuts down when the window passes with
 # none. These are single literals, not configuration. The status and the message
@@ -45,7 +57,7 @@ NO_TASK_MESSAGE='Error: no task received'
 CAPTURE_LIMIT_BYTES=65536
 
 mount -o remount,noatime / || echo "WARNING: noatime remount refused"
-echo "STEP mount-options"
+echo "STEP mount-options up=$(uptime_seconds)s"
 
 # A baked image must never carry a previous registration.
 rm -f /var/lib/forgejo-runner/.runner
@@ -89,10 +101,16 @@ if [[ ! "$RUNNER_UUID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a
   RUNNER_UUID=unknown
 fi
 chown -R runner:runner /var/lib/forgejo-runner
-echo "STEP register"
+echo "STEP register up=$(uptime_seconds)s"
 
-iptables -A OUTPUT -m owner --uid-owner runner -d 169.254.169.254 -j REJECT
-iptables -A OUTPUT -m owner --uid-owner runner -d 169.254.170.2 -j REJECT
+# Only root may read the metadata service: a job step may reach another account.
+# Without kernel IPv6 there is no IPv6 path to block.
+for address in 169.254.169.254 169.254.170.2; do
+  iptables -I OUTPUT -d "$address" -m owner ! --uid-owner 0 -j REJECT
+done
+if [ -e /proc/net/if_inet6 ]; then
+  ip6tables -I OUTPUT -d fd00:ec2::254 -m owner ! --uid-owner 0 -j REJECT
+fi
 
 # A job step runs as the job account, and so does the runner whose status and
 # output decide whether a poll was empty. Limit ptrace to descendants before the
@@ -125,6 +143,10 @@ esac
 # A worker that cannot read the notice behaves exactly as before - the instance
 # lifetime and the job timeout still bound it - so a failed metadata read is not
 # fatal.
+#
+# The flag stops the claim loop: a poll after the notice could claim a job that the
+# instance cannot finish. Only root can write in /run.
+SPOT_NOTICE=/run/runner-spot-notice
 end_one_job() {
   local cmdline pid signalled=1
   for cmdline in /proc/[0-9]*/cmdline; do
@@ -147,7 +169,8 @@ spot_watch() {
       -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' \
       http://169.254.169.254/latest/api/token) || token=""
     if [ -n "$token" ]; then
-      if body=$(curl -fsS --max-time 2 -H "X-aws-ec2-metadata-token: $token" \
+      # Without a notice this path is a 404, so curl must not print the error.
+      if body=$(curl -fs --max-time 2 -H "X-aws-ec2-metadata-token: $token" \
         http://169.254.169.254/latest/meta-data/spot/instance-action); then
         action=$(printf '%s' "$body" | jq -r '.action // empty' 2>/dev/null) || action=""
         case "$action" in
@@ -155,6 +178,8 @@ spot_watch() {
           *) action=unknown ;;
         esac
         echo "bootstrap spot-interruption action=$action host=$host runner=$RUNNER_UUID"
+        # After the marker: the claim loop ends this watcher once it sees the flag.
+        touch "$SPOT_NOTICE" || true
         # The job may not be running yet: the watcher starts before it. Keep
         # trying until the runner exists, so a notice that arrives during setup
         # still attempts to end the job instead of attempting nothing. The bound
@@ -184,7 +209,7 @@ JOB_RC=0
 # queue once and returns at once when no task is queued, so an idle worker never
 # blocks in it. The job timeout covers the poll, not the pause between polls.
 run_poll() {
-  timeout --signal=TERM --kill-after=60 3600 \
+  timeout --signal=TERM --kill-after=60 "$((JOB_END_UPTIME_SECONDS - $(uptime_seconds)))" \
     runuser -u runner -- env \
       HOME=/var/lib/forgejo-runner \
       XDG_CACHE_HOME=/var/lib/forgejo-runner/cache \
@@ -244,24 +269,18 @@ poll_is_empty() {
   esac
   return 1
 }
-# The runner account owns this directory, so job code can replace the
-# registration file with something `rm -f` refuses. The removal must not
-# decide the exit status: under `set -e` it would exit here, skipping the
-# one-job marker and reporting this cleanup's failure as the job result.
-remove_registration() {
-  rm -f /var/lib/forgejo-runner/.runner || echo "WARNING: runner registration file not removed"
-}
-# An unreadable clock counts as a passed deadline, so a doubt ends the loop.
+# The window also closes when under a minute is left for a job: the job timeout must
+# stay above 0. An unreadable clock or uptime counts as passed, so a doubt ends the loop.
 claim_deadline_passed() {
-  ! [ "$(date +%s)" -lt "$CLAIM_DEADLINE" ]
+  ! { [ "$(date +%s)" -lt "$CLAIM_DEADLINE" ] \
+    && [ "$(uptime_seconds)" -lt "$((JOB_END_UPTIME_SECONDS - 60))" ]; }
 }
 # The claim window passed with no task. No job ran, so this path prints neither the
 # job step nor a one-job marker, and it never returns into the code after the loop.
 # It leaves through the exit trap with status 0, so a window that ended on schedule
 # does not read as a failure.
 claim_timeout() {
-  echo "STEP claim-timeout"
-  remove_registration
+  echo "STEP claim-timeout up=$(uptime_seconds)s"
   exit 0
 }
 # The claim loop. Descriptor 9 is a copy of the console. Each poll's output goes
@@ -275,6 +294,8 @@ exec 9>&1
 CAPTURE=$(mktemp /run/runner-capture.XXXXXX) || CAPTURE=""
 claim_deadline_passed && claim_timeout
 while :; do
+  # No job attempt ends here, so only the interruption marker reports this ending.
+  [ ! -e "$SPOT_NOTICE" ] || exit 0
   POLL_STATUSES=(0)
   run_poll 9>&- 2>&1 \
     | tee -pa /dev/fd/9 \
@@ -287,8 +308,7 @@ while :; do
   sleep "$POLL_INTERVAL_SECONDS"
   claim_deadline_passed && claim_timeout
 done
-echo "STEP job"
-remove_registration
+echo "STEP job up=$(uptime_seconds)s"
 case "$JOB_RC" in
   0) echo "bootstrap one-job completed rc=0" ;;
   124|137) echo "bootstrap one-job timeout rc=$JOB_RC" ;;

@@ -61,6 +61,7 @@ python -m ci_burst status --config deployment.toml
 python -m ci_burst export --config deployment.toml --state-file observed.json --events-file worker-events.ndjson --metrics-file ci-burst.prom
 python -m ci_burst reap   --config deployment.toml [--apply]
 python -m ci_burst prune-registrations --config deployment.toml [--apply]
+python -m ci_burst close-intent --config deployment.toml --operation ID [--apply]
 ```
 
 A minimal configuration is in [docs/operations.md](docs/operations.md), which
@@ -96,15 +97,17 @@ and publication. Deployment has its own approval and evidence.
 
 ## Checks
 
-Use Node.js 22.20+, Python 3.12+ and npm:
+Use Node.js 22.20+, Python 3.12+, npm and uv:
 
 ```sh
 npm ci --ignore-scripts
+npm run check:lint
 npm run check:policy
 npm run check:spec
 ```
 
-`check:policy` runs the Python source tests and the workflow-policy tests.
+`check:lint` runs ruff at the version in `uv.lock`. `check:policy` runs the
+Python source tests, four modules at once, and the workflow-policy tests.
 Validation CI is read-only and uses no cloud credentials or billable
 operations; it does not prove a live Forgejo/AWS integration. Separate
 trusted-default-branch workflows can publish the Gandalf-backed `review`

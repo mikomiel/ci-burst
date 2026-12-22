@@ -61,12 +61,10 @@ for (const [file, mode, permission] of [
   });
 }
 
-test('review gate observes lifecycle changes without executing their head', () => {
+test('review gate only wakes from trusted workflow completion or its sweep', () => {
   const w = workflow('review-gate.yml');
-  assert.deepEqual([...w.on.pull_request_target.types].sort(), [
-    'opened', 'reopened', 'synchronize', 'ready_for_review', 'converted_to_draft', 'closed',
-  ].sort());
-  assert.equal(w.jobs['publish-review'].steps[1].env.EVENT_HEAD, '${{ github.event.pull_request.head.sha }}');
+  assert.deepEqual(Object.keys(w.on).sort(), ['schedule', 'workflow_run']);
+  assert.deepEqual(w.on.workflow_run.workflows, ['CI', 'review-signal']);
   assert.equal(w.on.schedule[0].cron, '*/5 * * * *');
 });
 
@@ -96,7 +94,19 @@ test('validation CI stays read-only and checks policy alongside OpenSpec', () =>
   const commands = w.jobs.planning.steps.map((s) => s.run).filter(Boolean);
   assert.ok(commands.includes('npm run check:policy'));
   assert.ok(commands.includes('npm run check:spec'));
+  assert.ok(commands.includes('npm run check:lint'));
   assert.ok(commands.some((c) => c.startsWith('npm ci --ignore-scripts')));
+});
+
+test('CI retries the scanner download and cancels only superseded pull request runs', () => {
+  const w = workflow('ci.yml');
+  // A push run gets a group of its own: a shared group would also drop a pending main run.
+  assert.deepEqual(w.concurrency, {
+    group: 'ci-${{ github.event.pull_request.number || github.run_id }}',
+    'cancel-in-progress': "${{ github.event_name == 'pull_request' }}",
+  });
+  const scan = w.jobs['public-content'].steps.map((s) => s.run).find((c) => c?.includes('curl '));
+  assert.ok(scan.includes('--retry 3 --retry-all-errors'));
 });
 
 test('release-please observes automated merges and requires its token', () => {

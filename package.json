@@ -9,7 +9,8 @@
   },
   "scripts": {
     "check:spec": "openspec validate --all --strict --no-interactive",
-    "check:policy": "python3 -m unittest discover -s tests -p 'test_*.py' && node --test tests/workflow-policy.test.mjs"
+    "check:lint": "uv run --frozen --only-group dev ruff check",
+    "check:policy": "python3 scripts/run_tests.py && node --test tests/workflow-policy.test.mjs"
   },
   "devDependencies": {
     "@fission-ai/openspec": "2.3.0",

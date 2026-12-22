@@ -88,7 +88,7 @@ file list cannot clear the guard.
 ### Status freshness and failure behavior
 
 A commit status is a stored assertion, not an atomic live review query.
-Trusted lifecycle events, CI completion and a five-minute sweep refresh the
+CI completion, a review event and a five-minute sweep refresh the
 `review` status. A human click relies on the last published evaluation; a
 withdrawal may take until the next successful sweep to appear. Automation
 independently reads the reviews again immediately before its merge request.
@@ -97,8 +97,8 @@ unrelated ready PR. An unreadable snapshot revokes known heads and fails the
 job. Negative status updates are attempted before new successes, and one
 per-head publication failure does not suppress other known revocations. Any
 failed revocation fails the run without publishing new successes. If PR
-enumeration itself fails, unknown heads cannot be revoked; the job fails
-loudly rather than claiming a fresh evaluation.
+enumeration itself fails, no head can be revoked; the job fails loudly rather
+than claiming a fresh evaluation.
 
 ### Maintainer-controlled activation and rollback
 
@@ -203,10 +203,11 @@ decisions remain separate operator decisions and are not authorized by it.
 
 ## Checks
 
-Use Node.js 22.20+, Python 3.12+ and the committed planning lockfile:
+Use Node.js 22.20+, Python 3.12+, uv and the committed lockfiles:
 
 ```sh
 npm ci --ignore-scripts
+npm run check:lint
 npm run check:policy
 npm run check:spec
 ```

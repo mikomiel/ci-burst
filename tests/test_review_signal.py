@@ -67,7 +67,7 @@ class ReviewSignalTests(unittest.TestCase):
     def test_the_gate_wakes_on_the_relay_and_the_merge_wakes_on_the_gate(self) -> None:
         gate = read("review-gate.yml")
         self.assertEqual(["CI", "review-signal"], workflow_run_workflows(gate))
-        self.assertIn("  pull_request_target:", gate, "the lifecycle events stay")
+        self.assertNotIn("pull_request_target:", gate, "GitHub refuses it: every such run fails at startup")
         self.assertIn("schedule:", gate, "the schedule stays the backstop")
 
         merge = read("automerge.yml")

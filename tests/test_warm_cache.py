@@ -633,7 +633,7 @@ class FailureTests(WarmHarness, unittest.TestCase):
                     self.assertFailedBuild(completed)
                     for line in self.lines + self.console_lines() + self.output.split("\n"):
                         self.assertFalse(line.startswith(MARKER), repr(line))
-                    self.assertTrue([l for l in self.lines if l.startswith(FRAME) and MARKER in l])
+                    self.assertTrue([row for row in self.lines if row.startswith(FRAME) and MARKER in row])
 
 
 class SuccessTests(WarmHarness, unittest.TestCase):
@@ -704,10 +704,10 @@ class SuccessTests(WarmHarness, unittest.TestCase):
         self.start(WARM_GATE_COMMAND="cat lock.txt")
         self.assertFalse([e for e in self.event_list() if e.startswith("aws")])
         text = SCRIPT.read_text(encoding="utf-8")
-        executable = [l for l in text.splitlines() if not l.lstrip().startswith("#")]
+        executable = [row for row in text.splitlines() if not row.lstrip().startswith("#")]
         # The IPv6 metadata address is the one "ec2" the script may hold: it blocks it.
-        executable = [l.replace("fd00:ec2::254", "") for l in executable]
-        self.assertFalse([l for l in executable if re.search(r"\baws\b|ec2|create-image", l)])
+        executable = [row.replace("fd00:ec2::254", "") for row in executable]
+        self.assertFalse([row for row in executable if re.search(r"\baws\b|ec2|create-image", row)])
 
     def test_each_command_runs_in_order_and_the_gate_runs_last(self):
         order = self.root / "order.txt"
@@ -900,11 +900,11 @@ class ExtractionTests(WarmHarness, unittest.TestCase):
 
     def test_no_executable_line_of_the_script_runs_tar_or_a_recursive_chown_as_root(self):
         text = SCRIPT.read_text(encoding="utf-8")
-        executable = [l for l in text.splitlines() if not l.lstrip().startswith("#")]
-        self.assertEqual([l.strip() for l in executable if re.search(r"(?<![\w./=-])tar\s", l)],
+        executable = [row for row in text.splitlines() if not row.lstrip().startswith("#")]
+        self.assertEqual([row.strip() for row in executable if re.search(r"(?<![\w./=-])tar\s", row)],
                          ["run_in_unit extract \"$ARCHIVE\" tar -xzf - -C \"$SRC_DIR\" --no-same-owner --no-same-permissions --strip-components=\"$WARM_SRC_STRIP_COMPONENTS\""])
-        self.assertFalse([l for l in executable if re.search(r"\bchown\s+-\w*R", l)])
-        self.assertFalse([l for l in executable if re.search(r"\brunuser\b", l)])
+        self.assertFalse([row for row in executable if re.search(r"\bchown\s+-\w*R", row)])
+        self.assertFalse([row for row in executable if re.search(r"\brunuser\b", row)])
 
     def test_a_device_node_in_the_archive_creates_no_device_and_no_marker(self):
         if os.geteuid() == 0:
@@ -1108,7 +1108,7 @@ class PublicContentTests(unittest.TestCase):
 
     def test_the_marker_is_printed_by_exactly_one_command(self):
         text = SCRIPT.read_text(encoding="utf-8")
-        printers = [l for l in text.splitlines() if re.match(r"\s*(?:echo|printf)\b.*\bIMAGE_READY\b", l)]
+        printers = [row for row in text.splitlines() if re.match(r"\s*(?:echo|printf)\b.*\bIMAGE_READY\b", row)]
         self.assertEqual(printers, ['echo "IMAGE_READY"'])
 
     def test_the_public_content_rules_find_nothing_in_the_new_files(self):

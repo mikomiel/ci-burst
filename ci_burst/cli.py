@@ -1,8 +1,9 @@
 """Command line interface.
 
 Observation is the default: ``plan``, ``status`` and ``export`` perform no
-mutation. Only ``apply`` may launch, only ``reap --apply`` may terminate, and
-only ``prune-registrations --apply`` may delete a runner registration.
+mutation. Only ``apply`` may launch, only ``reap --apply`` may terminate, only
+``prune-registrations --apply`` may delete a runner registration, and
+``close-intent --apply`` changes the ledger only.
 Output is one JSON document with stable reason codes and no credentials, tokens,
 user data or raw provider payloads.
 """
@@ -29,7 +30,7 @@ def build_parser():
     for name in ("plan", "apply", "status"):
         command = commands.add_parser(name)
         command.add_argument("--config", required=True, help="path to the deployment TOML file")
-    # These two take a flag that mutates: `--app` must be a usage error, never read as `--apply`.
+    # These three take a flag that mutates: `--app` must be a usage error, never read as `--apply`.
     reap = commands.add_parser("reap", help="independent expiry cleanup; never launches", allow_abbrev=False)
     reap.add_argument("--config", required=True, help="path to the deployment TOML file")
     reap.add_argument("--apply", action="store_true", help="request termination of expired owned instances")
@@ -38,6 +39,12 @@ def build_parser():
     )
     prune.add_argument("--config", required=True, help="path to the deployment TOML file")
     prune.add_argument("--apply", action="store_true", help="delete them; without it, a dry run")
+    close = commands.add_parser(
+        "close-intent", help="close an unresolved launch that left no instance", allow_abbrev=False
+    )
+    close.add_argument("--config", required=True, help="path to the deployment TOML file")
+    close.add_argument("--operation", required=True, help="operation identifier that status reports")
+    close.add_argument("--apply", action="store_true", help="close it in the ledger; without it, a dry run")
     export = commands.add_parser(
         "export",
         help="write bounded worker console evidence and a metrics textfile; never mutates",
@@ -73,6 +80,8 @@ def main(argv=None):
                 result = controller.apply()
             elif arguments.command == "status":
                 result = controller.status()
+            elif arguments.command == "close-intent":
+                result = controller.close_intent(arguments.operation, apply=arguments.apply)
             else:
                 result = controller.reap(apply=arguments.apply)
     except Refusal as refusal:

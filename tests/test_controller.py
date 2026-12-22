@@ -852,7 +852,7 @@ class ApplyTests(ControllerCase):
 
     def test_region_change_while_an_operation_is_outstanding_is_refused(self):
         operation_id = self.seed(state="running")
-        controller = self.build(observation=observation_demand())
+        self.build(observation=observation_demand())
         self.aws.instances_result = []
         self.clock.advance(3601)
         changed = load(write_config(self.root, config={"aws": {"region": "us-east-1", "availability_zone": "us-east-1a"}}))
@@ -1863,16 +1863,68 @@ class FleetTests(ControllerCase):
             [["eu-central-1a"], ["eu-central-1b"], ["eu-central-1c"]],
         )
 
-    def test_a_later_worker_is_not_committed_after_the_shared_expiry_elapses(self):
-        config = load(write_config(self.root, config={"controller": {"max_instances": 2}}))
-        controller = self.build(observation=observation_demand(2), config=config)
-        self.aws.on_run = lambda request: self.clock.advance(3700)
+    def test_a_later_worker_is_not_committed_after_the_pass_deadline(self):
+        config = load(write_config(self.root, config={"controller": {"max_instances": 3}}))
+        controller = self.build(observation=observation_demand(3), config=config)
+        self.aws.on_run = lambda request: self.clock.advance(120)
         result = controller.apply()
         self.assertEqual(result["decision"], "launched")
-        self.assertIn("admission_expired", result["reasons"])
-        self.assertEqual(len(result["launches"]), 1)
+        self.assertEqual(result["reasons"], ["pass_deadline_exceeded"])
+        self.assertEqual(result["phases_deferred"], ["launch"])
+        self.assertEqual(len(result["launches"]), 2)
+        self.assertEqual(len([call for call in self.aws.calls if call[0] == "run_spot"]), 2)
+        self.assertEqual([operation.state for operation in self.reopened().operations()], ["starting"] * 2)
+
+    def test_a_fallback_after_the_pass_deadline_is_not_sent(self):
+        config = self.zone_config(max_instances=2)
+        zones = ("eu-central-1a", "eu-central-1b", "eu-central-1c")
+        quotes = {zone: quote(clock=self.clock, availability_zone=zone) for zone in zones}
+        controller = self.build(observation=observation_demand(), aws=FakeAws(spot_quote=quotes), config=config)
+        self.aws.run_error = ProviderRefusal("AWS_REFUSED", "InsufficientInstanceCapacity")
+        self.aws.on_run = lambda request: self.clock.advance(240)
+        result = controller.apply()
+        self.assertEqual(result["decision"], "refused")
+        self.assertEqual(result["reasons"], ["pass_deadline_exceeded"])
+        self.assertEqual(result["phases_deferred"], ["launch"])
         self.assertEqual(len([call for call in self.aws.calls if call[0] == "run_spot"]), 1)
-        self.assertEqual(len(self.reopened().operations()), 1)
+        operation = self.reopened().operation(result["launches"][0]["operation"])
+        self.assertEqual((operation.state, operation.detail), ("failed", "pass_deadline_exceeded"))
+        self.assertEqual(operation.reservation_micros, 0)
+
+    def test_a_later_worker_stopped_at_a_fallback_by_the_deadline_is_no_failure(self):
+        config = self.zone_config(max_instances=2)
+        zones = ("eu-central-1a", "eu-central-1b")
+        quotes = {zone: quote(clock=self.clock, availability_zone=zone) for zone in zones}
+        aws = FakeAws(spot_quote=quotes)
+
+        def reject_the_second_worker(request):
+            if request["Placement"]["AvailabilityZone"] == "eu-central-1b":
+                self.clock.advance(240)
+                raise ProviderRefusal("AWS_REFUSED", "InsufficientInstanceCapacity")
+
+        aws.on_run = reject_the_second_worker
+        controller = self.build(observation=observation_demand(2), aws=aws, config=config)
+        result = controller.apply()
+        self.assertEqual(result["decision"], "launched")
+        self.assertEqual(result["reasons"], ["pass_deadline_exceeded"])
+        self.assertEqual(result["phases_deferred"], ["launch"])
+        self.assertEqual([entry["decision"] for entry in result["launches"]], ["launched", "refused"])
+        states = {operation.id: operation.state for operation in self.reopened().operations()}
+        self.assertEqual([states[entry["operation"]] for entry in result["launches"]], ["starting", "failed"])
+
+    def test_an_uncertain_price_read_stops_the_pass_before_any_intent(self):
+        config = self.zone_config(max_instances=1)
+        quotes = {
+            "eu-central-1a": quote(clock=self.clock, availability_zone="eu-central-1a"),
+            "eu-central-1b": ProviderRefusal("AWS_UNCERTAIN", "ExpiredToken", uncertain=True),
+        }
+        controller = self.build(observation=observation_demand(), aws=FakeAws(spot_quote=quotes), config=config)
+        result = controller.apply()
+        self.assertEqual(result["decision"], "refused")
+        self.assertEqual(result["reasons"], ["spot_price_unavailable"])
+        self.assertEqual(result["refusal"], {"reason": "AWS_UNCERTAIN", "detail": "ExpiredToken"})
+        self.assertEqual(self.aws.mutations(), [])
+        self.assertEqual(self.reopened().operations(), [])
 
     def test_a_stale_first_choice_skips_to_the_next_fresh_candidate(self):
         config = self.zone_config(max_instances=2)
@@ -1881,7 +1933,7 @@ class FleetTests(ControllerCase):
             "eu-central-1b": quote(
                 clock=self.clock,
                 availability_zone="eu-central-1b",
-                observed_at=self.clock.now - 100,
+                observed_at=self.clock.now - 850,
             ),
         }
         controller = self.build(
@@ -1889,7 +1941,7 @@ class FleetTests(ControllerCase):
             aws=FakeAws(spot_quote=quotes),
             config=config,
         )
-        self.aws.on_run = lambda request: self.clock.advance(850)
+        self.aws.on_run = lambda request: self.clock.advance(100)
         result = controller.apply()
         self.assertEqual(result["decision"], "launched")
         self.assertEqual(len(result["launches"]), 2)

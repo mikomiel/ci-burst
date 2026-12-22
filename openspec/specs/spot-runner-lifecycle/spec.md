@@ -122,6 +122,30 @@ A timeout or lost launch response MUST be treated as uncertain creation rather t
 - **THEN** the intent and reservation remain outstanding
 - **AND** no replacement launch is admitted
 
+#### Scenario: AWS rejects the first request with a code that proves no instance
+- **WHEN** the first request ends with a client error that AWS documents as a rejection, such as a vCPU limit, a full subnet or an unsupported type
+- **THEN** the operation is `failed` and its reservation is released
+
+#### Scenario: AWS keeps the Spot request open
+- **WHEN** the first request ends with `SpotMaxPriceTooLow`
+- **THEN** the operation is `uncertain`, because the open request can still start an instance
+
+### Requirement: Evidence-based close of an unresolved launch
+An operator command MUST close an operation without a confirmed instance only when 15 minutes have passed since its expiry and complete provider reads show no open one-time Spot request created since it and no instance, in any state, with its client token or ownership tags. Otherwise it MUST refuse with a reason and change nothing. Without `--apply` it MUST NOT write. A close MUST hold the writer lock from before the reads, charge a full worker lifetime and keep the row.
+
+#### Scenario: Nothing was launched
+- **WHEN** the wait has passed and the complete reads show neither an instance nor an open Spot request
+- **THEN** a run without `--apply` reports `would_close` and a run with it closes the operation
+- **AND** the operation no longer stops admission
+
+#### Scenario: The launch could still have an instance
+- **WHEN** the wait has not passed, a read is incomplete, an open Spot request can belong to the launch or an instance in any state does
+- **THEN** the operation keeps its state, token and reservation
+
+#### Scenario: An instance appears after the close
+- **WHEN** a later inventory shows an instance with the closed operation's tag
+- **THEN** no launch is admitted and expiry cleanup selects the instance
+
 ### Requirement: Narrow resource ownership
 Every launch MUST atomically tag its deployment, operation and expiry. Discovery and cleanup MUST select only that ownership scope. Resources with missing, contradictory or foreign ownership MUST NOT be terminated by the controller.
 
@@ -340,6 +364,33 @@ The bootstrap MUST capture the one-job runner process's exit status before its u
 - **WHEN** the lifetime `timeout` ends the runner process with 124 or 137
 - **THEN** the bootstrap emits one timeout marker with that status and exits with it
 - **AND** token cleanup, registration-file removal, sync and shutdown still run
+
+### Requirement: No poll starts after a Spot interruption notice
+When the bootstrap reads a Spot interruption notice, it MUST record the notice where the job account cannot change it, after it prints the interruption marker and before it signals the runner. It MUST check that record before each poll and MUST NOT start a poll once it exists. That ending is not a job attempt and MUST NOT print a step marker or a `bootstrap one-job` marker.
+
+#### Scenario: The notice arrives while an empty poll runs
+- **WHEN** the notice is recorded during a poll that ends empty
+- **THEN** no further poll starts and the bootstrap exits with status 0
+- **AND** the cleanup and the shutdown run
+
+### Requirement: The job timeout ends before the instance lifetime
+The bootstrap MUST end a job at a fixed uptime that is earlier than the lifetime shutdown. The time between them MUST cover the kill delay, the one-job marker and the cleanup.
+
+#### Scenario: A job reaches the timeout
+- **WHEN** a job still runs at the fixed uptime
+- **THEN** the job timeout ends the one-job process and the bootstrap prints its timeout marker
+- **AND** the cleanup runs before the lifetime shutdown
+
+### Requirement: Only root reaches the metadata service
+Before the first poll, the bootstrap MUST reject traffic to the instance metadata addresses from every account except root, on IPv4 and, when the kernel has IPv6, on IPv6. When a rule cannot be set, the bootstrap MUST exit before the first poll.
+
+#### Scenario: A process of another account requests metadata
+- **WHEN** a process with a non-root uid connects to an instance metadata address
+- **THEN** the connection is rejected
+
+#### Scenario: A firewall rule fails
+- **WHEN** a rule cannot be set
+- **THEN** the worker runs no job, cleans up and shuts down
 
 ### Requirement: Offline registrations of ended workers are pruned by identity and age
 The registration prune MUST identify a registration by its id and uuid, not by its name, and MUST age it from the first time it saw that id with that uuid. It MUST delete only a registration that is ephemeral, offline, named `burst-...` and aged at least the worker lifetime plus the configured margin, and only when a second read by id shows the same uuid and still meets those conditions. It MUST delete at most the configured cap per run and MUST NOT send a delete request without `--apply`.

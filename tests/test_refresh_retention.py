@@ -12,6 +12,7 @@ image keeps its other names, a failed promote removes nothing, a refused prune i
 retried on the next run, and an unrelated dangling image is never a candidate.
 """
 
+import contextlib
 import json
 import os
 import shutil
@@ -340,6 +341,22 @@ class RetentionFunctionTests(EngineHarness):
             done.stdout + done.stderr,
         )
         self.assertEqual(self.untag_calls(), [])
+        self.assertEqual(self.prunes(), [])
+
+    def test_a_deployed_ref_that_is_not_a_regular_file_removes_nothing(self):
+        path = self.state / "deployed-sha"
+        path.unlink()
+        os.mkfifo(path)
+
+        def release():
+            with contextlib.suppress(OSError):
+                os.close(os.open(path, os.O_WRONLY | os.O_NONBLOCK))
+
+        self.addCleanup(release)
+        done = self.run_block()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("cannot read the retained refs", done.stderr)
+        self.assertEqual(self.untagged(), [])
         self.assertEqual(self.prunes(), [])
 
     def test_a_corrupted_deployed_ref_removes_nothing(self):

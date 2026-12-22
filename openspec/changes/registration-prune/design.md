@@ -31,7 +31,8 @@ returns with another uuid does the same, and the second read refuses a uuid that
 ## Failure behaviour, credentials and threat model
 
 - A refused list ends the run with exit 2 and leaves the state file as it was. A refused second
-  read or delete ends the loop (`prune_failed`, exit 1), saves the state and leaves the retry to the next run.
+  read or delete is reported (`prune_failed`, exit 1) and the loop goes on, unless every request would meet the
+  same refusal (token, HTTP 401 or 403, no connection). The run saves the state and leaves the retry to the next.
 - A `state.database` named `registrations.json`, or a state file that resolves to it, is refused before any write.
 - The queue token lists the registrations. A dedicated token, named by `token_env`, re-reads and
   deletes; the configuration refuses a `token_env` equal to `forgejo.token_env`. The unit holds

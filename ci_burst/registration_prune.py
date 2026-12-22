@@ -23,10 +23,12 @@ from pathlib import Path
 from .config import REGISTRATION_STATE_FILE as STATE_FILE, WORKER_LIFETIME_SECONDS
 from .errors import ConfigRefusal, ObservationRefusal
 from .export import _write_atomic
-from .forgejo import ForgejoObserver, ForgejoRegistrations
+from .forgejo import _FORBIDDEN_DETAILS, ForgejoObserver, ForgejoRegistrations
 
 #: ``deploy/runner/bootstrap.sh`` registers ``burst-<hostname>``; no other name is this fleet's.
 NAME_PREFIX = "burst-"
+#: With a 401 or a 403, the refusals that every later request of the run would meet too.
+_RUN_ENDING = ("FORGEJO_TOKEN_MISSING", "FORGEJO_TOKEN_INVALID", "FORGEJO_UNAVAILABLE")
 
 
 def prune(config, *, apply=False, clock=time.time, observer=None, client=None):
@@ -102,8 +104,10 @@ def _first_seen(registration, stored, now):
 
 
 def _delete(chosen, client, tracked, report):
-    """Read each registration again by id and delete it; the first refusal ends the loop.
+    """Read each registration again by id and delete it.
 
+    A refusal about one registration does not stop the others: candidates go oldest first, so it would
+    block every later deletion for ever. A refusal that every request would meet ends the loop.
     A delete that answers 404 did not delete it: the registration is ``skipped`` as ``gone``.
     """
     for registration in chosen:
@@ -114,7 +118,9 @@ def _delete(chosen, client, tracked, report):
                 reason = "gone"
         except ObservationRefusal as refusal:
             report["failed"][str(registration.id)] = refusal.as_dict()
-            return
+            if refusal.reason in _RUN_ENDING or refusal.detail in _FORBIDDEN_DETAILS:
+                return
+            continue
         if reason is None:
             report["deleted"].append(registration.id)
         else:

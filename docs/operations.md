@@ -619,7 +619,10 @@ With the table, the loader refuses a `state.database` named `registrations.json`
 Without `--apply` the job deletes nothing and reports `would_delete`. With it, the
 job reads each candidate again by id, oldest first, up to `cap`, and deletes it only
 when the id and uuid are unchanged and the rule still holds; a 404 means it is gone.
-The first refusal of the forge ends the run.
+A refusal about one registration goes to `failed` and the job goes on to the next;
+the failed registration still counts against `cap`. A refusal that every request
+would meet ends the run: a missing or invalid token, HTTP 401 or 403, or
+`FORGEJO_UNAVAILABLE`. Any entry in `failed` makes the decision `prune_failed`.
 
 The result carries `decision` (`disabled`, `planned`, `pruned` or `prune_failed`,
 which exits `1`), `apply`, `listed`, `tracked`, `candidates`, `would_delete`,

@@ -1155,10 +1155,12 @@ If any worker in the batch ends in anything other than an accepted launch, the
 controller stops the batch and leaves the workers already launched in place. It
 does not terminate them to make the batch uniform.
 
-The shared admission lifetime is re-read before each worker is committed. If it
-elapsed while an earlier request was in flight, the batch stops with
-`admission_expired` and no further operation is created: the decision is
-`launched` when a worker already launched, otherwise `refused`. A later worker
+The pass deadline is checked before each worker is committed. If it passed while
+an earlier request was in flight, the batch stops with `pass_deadline_exceeded`,
+`phases_deferred` names `launch` and no further operation is created: the
+decision is `launched` when a worker already launched, otherwise `refused`. The
+next capacity fallback of a worker is not sent after the deadline either; its
+operation is then `failed` and its slot is free. A later worker
 with no fresh candidate stops the same way with `spot_price_stale`.
 
 Lowering `controller.max_instances` below the number of live owned workers never
@@ -1408,10 +1410,13 @@ plus the `selected` candidate. A candidate is `skipped` with a stable reason
 (`spot_price_unavailable`, `spot_price_stale`, `spot_price_wrong_scope`,
 `spot_price_above_cap`, `template_placement_mismatch` or
 `template_bootstrap_missing`); when none is eligible the decision is `refused`
-with those reasons and `no_eligible_candidate`. A provider error while reading a
-price refuses the whole plan (`spot_price_unavailable`) instead of silently
-dropping a configured candidate; only an answered quote that is absent from the
-requested scope marks that candidate skipped. A configured template version that
+with those reasons and `no_eligible_candidate`. A definite provider refusal of a
+price read skips only that candidate: it carries `spot_price_unavailable` and the
+provider's answer as `refusal`. When no candidate is eligible, the result carries
+the first of these answers as its own `refusal`. An unclear answer (expired
+credentials, throttling, a timeout) refuses the whole plan with
+`spot_price_unavailable`, because a launch could lose its response in the same
+way. A configured template version that
 cannot be read or is unusable refuses the plan with `template_unusable` and
 `template_error` rather than dropping that candidate.
 
@@ -1430,8 +1435,8 @@ so that admission advances to the next eligible pool in order — at most once p
 pool — and a success ends the walk. Every attempt sends `MinCount = MaxCount = 1`,
 so no fallback and no batch can produce a second instance for one worker. Before
 each worker and each advance the controller re-reads the clock: the pool's Spot
-quote must still be within `price_max_age_seconds` and the admission lifetime
-must not have elapsed. A pool whose evidence expired is recorded as `skipped`
+quote must still be within `price_max_age_seconds` and the pass deadline must
+not have passed. A pool whose evidence expired is recorded as `skipped`
 (`spot_price_stale`), not frozen or sent, and the next remaining pool is
 considered. The result reports a `launches` array with one entry per admitted
 worker (`operation`, `instance_id`, `zone`, `instance_type`, `reservation`,
@@ -1644,7 +1649,7 @@ and names one reason:
 | `operation_not_unresolved` | The operation is closed already or has an instance; `apply` settles that one. |
 | `SCOPE_CHANGED` | Its Region, account or deployment is not the configured one. Use the configuration it was launched under. |
 | `close_too_early` | Wait until `closable_at`: 15 minutes after the operation's `expires_at`, about 75 minutes after admission. No send can start after `expires_at`, and by `closable_at` the last one has ended and is visible. |
-| `spot_request_open` | An open one-time Spot request in `open_spot_requests` may belong to this launch and could still start an instance. Find out what created it, cancel it if it is this launch's, and run the command again. |
+| `spot_request_open` | An open one-time Spot request in `open_spot_requests` may belong to this launch and could still start an instance. Find out what created it and cancel it if it is this launch's. After you cancel it, or when it disappears, wait a few minutes before you run the command again: it can have started an instance that the inventory does not show yet. |
 | `instance_found` | An instance in `instances` carries the launch's client token or operation tag, in any state. The next `apply` adopts or settles it. |
 
 The command reads the open Spot requests first and then the instances, by client
@@ -1701,9 +1706,9 @@ Three different times bound one admission pass:
   step and not a whole response. When the pass budget is reached, the
   remaining phases are deferred and the pass reports `refused` with
   `pass_deadline_exceeded` and `phases_deferred`; it does not send an expired
-  intent or a stale quote, and its mutation phases are not interrupted once
-  started. A call already in flight can return after the budget; the next
-  check reports the overrun.
+  intent or a stale quote. A batch ends between two launches, never inside one,
+  and reports `launched` when it launched a worker. A call already in flight can
+  return after the budget; the next check reports the overrun.
 - `TimeoutStartSec=300` on the shipped apply unit is the outer systemd bound.
   It is longer than the whole accepted pass-deadline range (`30..290`), not
   only the default, so even the longest configured budget leaves headroom for

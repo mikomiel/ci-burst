@@ -6,8 +6,8 @@ The layer is optional. An operator who never runs it keeps the cold base image
 that [`deploy/runner/image/provision.sh`](../deploy/runner/image/provision.sh)
 builds, and nothing else in this repository changes.
 
-This document owns the build workflow, the [manual runbook](#manual-runbook), and
-the examples. The script is
+This document owns the [manual runbook](#manual-runbook) and the examples. The
+script is
 [`deploy/runner/image/warm-cache.sh`](../deploy/runner/image/warm-cache.sh); the
 image directory's [README](../deploy/runner/image/README.md) owns the base image
 and the rollout of any image; [runner-setup.md](runner-setup.md) links here.
@@ -81,7 +81,7 @@ front of the script ([step 3](#3-render-the-user-data)).
 | `WARM_COMMANDS` | yes | The warm commands, one per line. Blank lines and lines that start with `#` are ignored. At least one is required. |
 | `WARM_GATE_COMMAND` | no | One command that tests that the warm layer is enough, run after the warm commands in the same account, environment and network. The script does not forbid downloads: the command must, with its tool's offline switch ([Examples](#examples)). The script tests only the command's final exit status, so join steps that must all succeed with `&&`, never `;`. |
 | `WARM_LIFETIME_SECONDS` | no | Builder lifetime bound, 600 to 14400, default 5400. |
-| `WARM_SNAPSHOT_SECONDS` | no | How long the script sleeps after it prints the marker, 60 to 3600, default 1800. Not an uptime guarantee: the lifetime timer or the controller can end the builder sooner. |
+| `WARM_SNAPSHOT_SECONDS` | no | How long the script sleeps after it prints the marker, 60 to 3600, default 1800. Not an uptime guarantee: the lifetime timer can end the builder sooner. |
 | `WARM_SRC_STRIP_COMPONENTS` | no | Leading path components that extraction drops, 0 or 1, default 0. A forge archive wraps the source in one directory and needs 1. Any other value stops the script before the fetch. |
 
 Each command runs from the extracted source root, as the `runner` account, in its
@@ -130,7 +130,7 @@ group ends with it, so a background process it started dies too.
    background writer cannot change the image after the clean-up.
 6. Prints `CACHE size=...`, then `WARM_SOURCE_SHA256 <digest>`, then
    `IMAGE_READY` as its last line, and sleeps for the snapshot window; the
-   lifetime timer or the controller can end the builder sooner.
+   lifetime timer can end the builder sooner.
 
 **Success** is the `IMAGE_READY` line. The script does not power the builder off,
 because you create the image from the running builder. The lifetime timer still

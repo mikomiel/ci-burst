@@ -527,10 +527,7 @@ Check the timers with `systemctl list-timers 'ci-burst-*'`. Do not start
 `apply` yet: the next two steps qualify it first.
 
 Run one command by hand before trusting the timer. The shape is in
-[container.md](container.md) § "Run one command manually". With the image feature,
-replace the host side of the deployment-file `--volume` with
-`/etc/ci-burst-deployment/deployment.toml`; the container side and `--config` stay
-as they are:
+[container.md](container.md) § "Run one command manually":
 
 ```sh
 podman run --rm --init --network ci-burst --name ci-burst-manual --read-only \

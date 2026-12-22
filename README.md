@@ -49,7 +49,7 @@ To verify that this repository built the image, run:
 gh attestation verify oci://ghcr.io/mikomiel/ci-burst:X.Y.Z --repo mikomiel/ci-burst
 ```
 
-Versions up to 0.13.1 have no image.
+Versions up to 0.14.0 have no image.
 [docs/container.md](docs/container.md#get-the-image) shows how to use the image
 with the systemd units, or how to build it.
 

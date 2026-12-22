@@ -220,7 +220,9 @@ class Controller:
     def _plan(self):
         self._require_record_apart_from_ledger()
         result = self._base("plan")
-        result["inventory_note"] = "apply reconciles the cloud inventory; plan reads only durable state"
+        result["inventory_note"] = (
+            "apply reconciles the cloud inventory; plan reads no instance inventory and does not resume or reconcile"
+        )
         state = self._read_state(required=False)
         result["state"] = state
         if state.get("invalid"):

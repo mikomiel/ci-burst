@@ -22,7 +22,7 @@
 # digest below was resolved from the registry's manifest response on 2026-11-12;
 # bumping it is a reviewed input change, and the refresh build record names the
 # FROM line it actually built with.
-FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b
+FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

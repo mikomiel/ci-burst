@@ -93,11 +93,11 @@ From a checkout of this repository:
 podman build --network=host --tag localhost/ci-burst:latest .
 ```
 
-The build context is default-deny: only `pyproject.toml`, `README.md`,
-`LICENSE`, `ci_burst/` and `deploy/runner/image/warm-cache.sh` enter it.
-`pip install .` installs the CLI, and the warm script is copied to
-`/srv/ci-burst/share/warm-cache.sh` for automated image builds. The tag stays
-local; nothing is pushed.
+The build context is default-deny: only `pyproject.toml`, `uv.lock`,
+`README.md`, `LICENSE`, `ci_burst/` and `deploy/runner/image/warm-cache.sh` enter it.
+The build installs the CLI with the dependency versions of `uv.lock`, and copies
+the warm script to `/srv/ci-burst/share/warm-cache.sh` for automated image
+builds. The tag stays local; nothing is pushed.
 
 Both hosts run the same local tag. Build it on each host, or build once and
 copy it with `podman save` and `podman load`. No registry is involved.

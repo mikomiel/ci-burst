@@ -771,7 +771,8 @@ class ImageTests(unittest.TestCase):
 
     def test_uses_the_python_slim_base_and_installs_the_package(self):
         self.assertIn("FROM python:3.12-slim", self.dockerfile)
-        self.assertIn("pip install --no-cache-dir .", self.dockerfile)
+        self.assertRegex(self.dockerfile, r"(?m)^COPY .*\buv\.lock\b")
+        self.assertRegex(self.dockerfile, r"uv sync --frozen\b")
 
     def test_carries_the_license_into_the_image(self):
         self.assertRegex(self.dockerfile, r"(?m)^COPY .*\bLICENSE\b")
@@ -818,7 +819,7 @@ class ContainerImageCITests(unittest.TestCase):
         self.assertIsNotNone(timeout, "the job needs its own timeout")
         self.assertLessEqual(int(timeout.group(1)), 10)
 
-    def test_it_runs_the_exact_build_command_and_compares_the_shipped_warm_cache_script(self):
+    def test_it_runs_the_exact_build_command_and_checks_what_the_image_ships(self):
         commands = re.findall(r"(?m)^        run: (.+)$", self.job_body())
         self.assertEqual(
             commands,
@@ -826,6 +827,9 @@ class ContainerImageCITests(unittest.TestCase):
                 "docker build --tag ci-burst:ci .",
                 "docker run --rm --network none --entrypoint cat ci-burst:ci /srv/ci-burst/share/warm-cache.sh"
                 " | cmp - deploy/runner/image/warm-cache.sh",
+                "docker run --rm --network none --entrypoint python ci-burst:ci -m pip list --format=freeze"
+                " | grep '^boto3=='",
+                "docker run --rm --network none --read-only ci-burst:ci --help",
             ],
         )
         # bash with pipefail, so a failed docker run fails the step even if cmp would not

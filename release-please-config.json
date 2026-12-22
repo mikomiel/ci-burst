@@ -7,6 +7,13 @@
   "packages": {
     ".": {
       "package-name": "ci-burst",
+      "extra-files": [
+        {
+          "type": "toml",
+          "path": "uv.lock",
+          "jsonpath": "$.package[?(@.name.value=='ci-burst')].version"
+        }
+      ],
       "changelog-sections": [
         { "type": "feat", "section": "Added" },
         { "type": "fix", "section": "Fixed" },

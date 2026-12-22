@@ -37,9 +37,16 @@ RUN useradd --create-home --uid 10001 --user-group ci-burst \
  && install -d -o root -g root -m 0755 /etc/ci-burst
 
 WORKDIR /srv/ci-burst
-COPY pyproject.toml README.md LICENSE ./
+COPY pyproject.toml uv.lock README.md LICENSE ./
 COPY ci_burst ./ci_burst
-RUN pip install --no-cache-dir .
+# The dependency versions and hashes come from uv.lock. They go into the system
+# interpreter and not into a virtual environment, because the refresh script reads
+# the candidate's packages with `python -m pip list`. `--inexact` keeps pip itself.
+# uv is only a build tool, and it leaves in the same layer.
+RUN pip install uv==0.13.8 \
+ && UV_PROJECT_ENVIRONMENT=/usr/local uv sync --frozen --no-dev --no-editable \
+      --inexact --no-cache --compile-bytecode \
+ && pip uninstall --yes uv
 
 # The warm script ships beside the code, so the controller renders builder user
 # data from the exact bytes the repository carries. Root owns it and the job

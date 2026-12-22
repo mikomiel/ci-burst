@@ -295,11 +295,11 @@ test('container image CI checker rejects credential and working-directory spelli
   }
 });
 
-test('planning CI installs the hash-locked boto3 and requires it before the policy tests', () => {
+test('planning CI installs the locked boto3 and requires it before the policy tests', () => {
   const steps = workflow('ci.yml').jobs.planning.steps;
   const index = (predicate) => steps.findIndex(predicate);
   const python = index((s) => s.uses?.startsWith('actions/setup-python@'));
-  const install = index((s) => s.run === 'python3 -m pip install --require-hashes --only-binary=:all: -r requirements-ci.txt');
+  const install = index((s) => s.run?.includes('uv sync --frozen'));
   const guard = index((s) => s.run === "python3 -c 'import boto3'");
   const tests = index((s) => s.run === 'npm run check:policy');
   assert.ok(python >= 0 && install >= 0 && guard >= 0 && tests >= 0, 'every step must be present');

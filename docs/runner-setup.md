@@ -344,7 +344,8 @@ printed. A value that cannot be captured is published as `unknown` and becomes
 `null` in the worker-event. The watcher starts after registration, so a notice
 during registration is not observed. The watcher also sets a root-owned flag, and
 the claim loop starts no poll once the flag exists; a worker that ends this way
-prints no step and no one-job marker, and exits with status 0. A metadata read that fails is not fatal: the worker keeps the
+prints no step and no one-job marker, and exits with status 0. A claim timeout
+that is due first still prints `STEP claim-timeout`. A metadata read that fails is not fatal: the worker keeps the
 lifetime and job-timeout bounds it had before, and no marker is written. The marker becomes the `spot-interruption` worker-event
 ([operations.md § The Spot interruption marker](operations.md#the-spot-interruption-marker));
 it records that the notice was observed and that a signal delivery was

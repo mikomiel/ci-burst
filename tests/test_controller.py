@@ -852,7 +852,7 @@ class ApplyTests(ControllerCase):
 
     def test_region_change_while_an_operation_is_outstanding_is_refused(self):
         operation_id = self.seed(state="running")
-        controller = self.build(observation=observation_demand())
+        self.build(observation=observation_demand())
         self.aws.instances_result = []
         self.clock.advance(3601)
         changed = load(write_config(self.root, config={"aws": {"region": "us-east-1", "availability_zone": "us-east-1a"}}))

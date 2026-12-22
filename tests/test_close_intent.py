@@ -8,7 +8,7 @@ from unittest import mock
 
 from ci_burst.cli import main
 from ci_burst.config import load
-from ci_burst.controller import CLOSE_WAIT_SECONDS, Controller
+from ci_burst.controller import CLOSE_WAIT_SECONDS
 from ci_burst.errors import ProviderRefusal, StateRefusal
 
 from support import instance, observation_demand, write_config

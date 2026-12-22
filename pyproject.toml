@@ -15,5 +15,15 @@ dependencies = ["boto3>=1.34,<2"]
 [project.scripts]
 ci-burst = "ci_burst.cli:main"
 
+[dependency-groups]
+dev = ["ruff==0.17.8"]
+
+[tool.ruff.lint]
+# Ruff's classic defaults and unused arguments. The list is explicit so that an
+# upgrade does not widen it by itself.
+select = ["E4", "E7", "E9", "F", "ARG"]
+# A test fake keeps the signature it replaces.
+per-file-ignores = { "tests/**" = ["ARG"] }
+
 [tool.hatch.build.targets.wheel]
 packages = ["ci_burst"]

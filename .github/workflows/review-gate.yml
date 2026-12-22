@@ -1,7 +1,8 @@
 # Trusted metadata-only publisher for the required `review` commit status.
 # Never run PR-head code with this write token. A review event cannot safely
-# select its own workflow definition; trusted lifecycle events and the sweep
-# refresh the stored status instead. Automerge independently re-reads reviews.
+# select its own workflow definition; CI completion, the review relay and the
+# sweep refresh the stored status instead. Automerge independently re-reads
+# reviews. No `pull_request_target`: GitHub refuses to start it here.
 name: review-gate
 
 on:
@@ -11,8 +12,6 @@ on:
     # approval is only noticed at the next schedule, which GitHub runs hours apart.
     workflows: [CI, review-signal]
     types: [completed]
-  pull_request_target:
-    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, closed]
   schedule:
     - cron: '*/5 * * * *'
 
@@ -27,7 +26,6 @@ concurrency:
 
 jobs:
   publish-review:
-    if: github.event_name != 'pull_request_target' || github.event.pull_request.base.ref == 'main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -38,5 +36,4 @@ jobs:
       - name: Evaluate complete review snapshot and publish current verdicts
         env:
           GH_TOKEN: ${{ github.token }}
-          EVENT_HEAD: ${{ github.event.pull_request.head.sha }}
         run: python3 scripts/github_pr_automation.py review --apply

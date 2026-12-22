@@ -214,8 +214,8 @@ def collect_reviews(api, known_heads):
     return snapshot
 
 
-def run_review(api, apply=False, event_head=None):
-    known = {event_head} if policy.valid_sha(event_head) else set()
+def run_review(api, apply=False):
+    known = set()
     try:
         snapshot = collect_reviews(api, known)
         plan = policy.review_plan(snapshot)
@@ -293,12 +293,9 @@ def run_merge(api, apply=False):
 
 def trusted_context(mode):
     workflow = "review-gate" if mode == "review" else "automerge"
-    events = {"workflow_run", "schedule"}
-    if mode == "review":
-        events.add("pull_request_target")
     return (os.environ.get("GITHUB_ACTIONS") == "true"
             and os.environ.get("GITHUB_REPOSITORY") == policy.REPOSITORY
-            and os.environ.get("GITHUB_EVENT_NAME") in events
+            and os.environ.get("GITHUB_EVENT_NAME") in {"workflow_run", "schedule"}
             and os.environ.get("GITHUB_REF") == f"refs/heads/{policy.BASE_BRANCH}"
             and os.environ.get("GITHUB_WORKFLOW_REF") ==
             f"{policy.REPOSITORY}/.github/workflows/{workflow}.yml@refs/heads/{policy.BASE_BRANCH}")
@@ -336,7 +333,7 @@ def main(argv=None):
     api = GitHub(apply=args.apply)
     try:
         if args.mode == "review":
-            result = run_review(api, args.apply, os.environ.get("EVENT_HEAD"))
+            result = run_review(api, args.apply)
         else:
             result = run_merge(api, args.apply)
     except (ApiError, policy.Unusable) as exc:

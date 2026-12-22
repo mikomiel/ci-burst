@@ -9,6 +9,7 @@
 ## Checks run
 
 - `npm ci --ignore-scripts --no-audit --no-fund`
+- `npm run check:lint`
 - `npm run check:policy`
 - `npm run check:spec`
 

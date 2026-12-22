@@ -357,8 +357,9 @@ name is still nonterminal. Rename in this order:
 1. Stop admission (disable or stop the `apply` unit) and leave expiry cleanup
    running.
 2. Drain the old scope: run `status` until every operation is `terminal` or
-   `failed`, and resolve every unresolved intent and every owned instance under
-   the old name. Do not edit, retag or delete the ledger rows.
+   `failed`, and resolve every unresolved intent
+   ([`close-intent`](operations.md#close-an-unresolved-launch)) and every owned
+   instance under the old name. Do not edit, retag or delete the ledger rows.
 3. Confirm the old scope is clean: `status` reports no nonterminal operation and
    `reap` has nothing left to terminate.
 4. Change `deployment` in the TOML and restart the apply unit.
@@ -705,7 +706,7 @@ conditions). Reverting the source is a reviewed change, not a history rewrite.
 | `AWS_REFUSED` | the identity lacks a permission, or a condition (tag, template, subnet) does not match |
 | `AWS_CREDENTIALS_UNAVAILABLE` | the SDK could not resolve the profile or its credentials (for example an unknown profile, missing credentials or a malformed shared config); the requested AWS operation was not sent, and the detail is the error class only |
 | `AWS_SETUP_FAILED` | the SDK could not be imported, configured or build the session or a client for another reason; the requested AWS operation was not sent, and the detail is the error class only |
-| `AWS_UNCERTAIN` | the provider outcome is unknown; the recorded client token resumes the same operation |
+| `AWS_UNCERTAIN` | the provider outcome is unknown; the recorded client token resumes the same operation for 900 seconds, and [`close-intent`](operations.md#close-an-unresolved-launch) closes one that left no instance |
 | `AWS_INVENTORY_INCOMPLETE` | the inventory response is not a complete, parseable result; no operation is settled and no replacement is admitted |
 | `UNRECORDED_OWNED_INSTANCE`, `OWNERSHIP_TAGS_MISSING`, `OPERATION_TAG_INVALID` | an owned instance needs reconciliation before another launch |
 | `spot_price_above_cap`, `spot_price_stale` | the price evidence is above `max_spot_price` or older than `price_max_age_seconds` |

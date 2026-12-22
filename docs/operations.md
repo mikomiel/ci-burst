@@ -191,6 +191,8 @@ python -m ci_burst reap   --config deployment.toml   # expired resources, no lau
 python -m ci_burst reap   --config deployment.toml --apply
 python -m ci_burst prune-registrations --config deployment.toml          # dry run
 python -m ci_burst prune-registrations --config deployment.toml --apply  # deletes
+python -m ci_burst close-intent --config deployment.toml --operation ID          # dry run
+python -m ci_burst close-intent --config deployment.toml --operation ID --apply  # ledger only
 ```
 
 Exit codes of these commands: `0` for a completed decision; `2` for a refusal
@@ -201,7 +203,9 @@ cleanup pass that refused at least one owned resource is `cleanup_degraded`.
 Every command prints one JSON document with stable reason codes. `plan`,
 `status` and `export` perform no cloud mutation and no ledger write; `apply` is
 the only launch path; `reap` never needs Forgejo or the scaling ledger;
-`prune-registrations --apply` is the only path that deletes a runner registration.
+`prune-registrations --apply` is the only path that deletes a runner registration;
+`close-intent --apply` changes one ledger row and nothing at the provider
+([Close an unresolved launch](#close-an-unresolved-launch)).
 
 ## Worker evidence
 
@@ -1469,7 +1473,7 @@ configured `aws.max_lifetime_seconds`, or that records none because the row
 predates ledger schema 5 (#138), and an intent written more than 900 seconds
 ago (#222). Each intent stores the lifetime it was admitted under, so the
 mismatch refusal does not infer it from `expires_at` and `created_at`. All four keep the unresolved
-ownership and block admission while they remain unresolved: a later reconciliation that finds the instance settles the row, and otherwise an operator must. When more than one launch intent is unresolved,
+ownership and block admission while they remain unresolved: a later reconciliation that finds the instance settles the row, and otherwise an operator closes it with `close-intent`. When more than one launch intent is unresolved,
 `apply` retries them in creation order and stops at the first intent whose age
 exceeds the client-token window or the 900-second bound, whose lifetime elapsed or differs, or whose
 retry is not accepted. Intents after the deciding one are not sent and retain their existing
@@ -1504,12 +1508,10 @@ leaves the intent unresolved, and while the controller keeps running, each later
 pass that ends uncertain again leaves it unresolved, so its age keeps growing
 until it passes 900 seconds. Reconciliation runs before the resume on every pass,
 so a later `apply` that finds the intent's instance in the provider settles the
-row and admits again on demand. There is no command that resolves one otherwise.
-`apply` refuses every pass on its own; keep cleanup running, do not edit or
-delete the row, and escalate if provider evidence does not resolve it: an empty
-owned inventory does not prove that its request was never sent
-([container.md § Rollback](container.md#rollback), step 4, covers an unresolved
-intent).
+row and admits again on demand. Otherwise
+[close the intent](#close-an-unresolved-launch).
+`apply` refuses every pass on its own; keep cleanup running and do not edit or
+delete the row.
 
 Every attempted intent produces one `resumes` record in creation order. A
 record's `expires_at` and `reservation` always come from the durable operation,
@@ -1600,6 +1602,51 @@ refusing launches until then would disable the burst after every legitimate
 termination the ledger did not record. An instance whose operation tag is
 missing or `pending` is a different case and still blocks, terminated or not,
 because nothing says which operation owned it.
+
+### Close an unresolved launch
+
+`close-intent` closes one operation in state `intent` or `uncertain` when the
+provider shows that its launch left nothing. Take the identifier from
+`state.operations` in `status`, run the command without `--apply` first, and stop
+the `apply` schedule or repeat the command if it reports `WRITER_LOCKED`:
+
+```sh
+python -m ci_burst close-intent --config deployment.toml --operation ID
+python -m ci_burst close-intent --config deployment.toml --operation ID --apply
+```
+
+The decision is `would_close`, `closed` or `refused`. A refusal changes nothing
+and names one reason:
+
+| Reason | Meaning and next step |
+| --- | --- |
+| `operation_not_found` | The ledger holds no such operation. |
+| `operation_not_unresolved` | The operation is closed already or has an instance; `apply` settles that one. |
+| `SCOPE_CHANGED` | Its Region, account or deployment is not the configured one. Use the configuration it was launched under. |
+| `close_too_early` | Wait until `closable_at`: 15 minutes after the operation's `expires_at`, about 75 minutes after admission. No send can start after `expires_at`, and by `closable_at` the last one has ended and is visible. |
+| `spot_request_open` | An open one-time Spot request in `open_spot_requests` may belong to this launch and could still start an instance. Find out what created it, cancel it if it is this launch's, and run the command again. |
+| `instance_found` | An instance in `instances` carries the launch's client token or operation tag, in any state. The next `apply` adopts or settles it. |
+
+The command reads the open Spot requests first and then the instances, by client
+token and by ownership tags. A failed or incomplete read is an error with exit
+code `2` and closes nothing. The Spot request read needs
+`ec2:DescribeSpotInstanceRequests`, which the shipped scaling policy does not
+grant; without it the command ends with `AWS_REFUSED`. No other command uses it:
+
+```json
+{
+  "Sid": "ReadOpenSpotRequestsToCloseAnIntent",
+  "Effect": "Allow",
+  "Action": "ec2:DescribeSpotInstanceRequests",
+  "Resource": "*"
+}
+```
+
+A closed operation is `terminal` with the detail `closed_no_instance`. It is
+charged for a full worker lifetime, because a worker can have run and left the
+provider's records unseen. The row stays: an instance that carries its tag later
+stops launches with `TERMINAL_OPERATION_STILL_OWNS_INSTANCE`, and `reap --apply`
+terminates it, because its expiry tag has passed.
 
 ## Identities
 

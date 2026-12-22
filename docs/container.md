@@ -754,8 +754,8 @@ topology.
   earlier schema is refused with `unresolved_intent_lifetime_mismatch` until an
   operator resolves it. Drain before the upgrade: stop admission as in rollback
   step 1, run `status`, and replace the image only when `state.operations` lists
-  no operation in state `intent` or `uncertain`; a refused legacy intent has no
-  supported recovery in the product. A host whose `ci-burst-refresh.timer`
+  no operation in state `intent` or `uncertain`; a refused legacy intent stops
+  launches until it can be closed. A host whose `ci-burst-refresh.timer`
   follows `origin/main` replaces the image by itself within minutes of a merge,
   so on such a host either drain before the change that brings schema 5 is
   merged, with admission stopped from the final check until the new image is
@@ -767,8 +767,7 @@ topology.
   promoted, and only then `systemctl enable --now ci-burst-refresh.timer`.
   Keep cleanup running either way. If one is found after the upgrade, keep
   admission stopped, keep cleanup running, do not delete or edit the row, and
-  escalate: an empty owned inventory does not prove that its request was never
-  sent. `plan`, `status` and `export` accept versions 1
+  [close it](operations.md#close-an-unresolved-launch). `plan`, `status` and `export` accept versions 1
   through 5 and never create or migrate the file, so they keep reading an
   earlier schema until the first writable run. The previous release refuses a
   schema it does not know, so rolling the image back after an upgrade needs
@@ -834,7 +833,8 @@ installed it becomes:
    do not launch a replacement, do not delete the intent and do not start
    `apply` again. `reap --apply` terminates the instance once its expiry tag
    has passed, so keep cleanup running and confirm the terminal state with
-   `status`. Removing an owned instance before its expiry needs an operator
+   `status`. [Close](operations.md#close-an-unresolved-launch) an intent that
+   left no instance. Removing an owned instance before its expiry needs an operator
    action with the cleanup identity; the product has no ad-hoc terminate
    command. Terminate only resources the evidence proves are owned.
 5. Revert the source change through a reviewed pull request. Do not rewrite

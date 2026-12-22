@@ -2322,7 +2322,7 @@ class LaunchEvidenceContractTests(ExportCase):
         self.assertIn("console_read_deferred", result["notes"])
         records = self.records()
         self.assertEqual(records[worker]["ended"], NOW + 60)
-        self.assertEqual(records[retry]["seen"], NOW + 60)
+        self.assertEqual((records[retry]["seen"], records[retry]["console"]), (NOW + 60, "failed"))
 
     def retry_after(self, *elapsed, hook=None, consoles=None):
         # A first read, then one repeated read for each value: the monotonic seconds
@@ -4015,6 +4015,50 @@ class PublishedCounterTests(ExportCase):
         self.assertEqual(sorted(os.listdir(self.state_file.parent)), sorted([self.events.name, "observed.json"]))
 
 
+class FirstReadTests(ExportCase):
+    """One refused read costs only its own worker, and the record says what the last read gave."""
+
+    ANSWERS = "i-0123456789abcdef0"
+    REFUSED = "i-0123456789abcdef1"
+
+    def run_live(self, consoles, refused=(), minute=0):
+        exporter = self.build([instance(self.ANSWERS), instance(self.REFUSED)], consoles)
+
+        def refuse():
+            if set(exporter.aws.calls[-1][1]) & set(refused):
+                raise ProviderRefusal("AWS_UNCERTAIN", "synthetic", uncertain=True)
+
+        exporter.aws.on_console_output = refuse
+        return self.run_export(exporter, now=NOW + minute * 60)
+
+    def records(self):
+        return json.loads(self.state_file.read_text())["instances"]
+
+    def test_one_refused_first_read_keeps_the_evidence_of_the_others(self):
+        result = self.run_live({self.ANSWERS: CLEAN_BOOT, self.REFUSED: CLEAN_BOOT}, refused=[self.REFUSED])
+        self.assertEqual({event["instance"] for event in self.events_read()}, {self.ANSWERS})
+        self.assertEqual(result["console_reads"], 1)
+        self.assertIn("console_read_failed", result["notes"])
+        self.assertIn("console_read_deferred", result["notes"])
+        self.assertEqual(list(self.records()), [self.ANSWERS])
+
+    def test_a_run_in_which_no_first_read_answers_refuses_and_writes_nothing(self):
+        with self.assertRaises(ProviderRefusal):
+            self.run_live({}, refused=[self.ANSWERS, self.REFUSED])
+        self.assertFalse(self.events.exists())
+        self.assertFalse(self.metrics.exists())
+        self.assertFalse(self.state_file.exists())
+
+    def test_the_record_holds_the_result_of_the_last_console_read(self):
+        self.run_live({self.REFUSED: "STEP register\n"})
+        self.assertEqual(self.records()[self.REFUSED]["console"], "read")
+        self.assertEqual(self.records()[self.ANSWERS]["console"], "empty")
+        self.run_live({}, refused=[self.REFUSED], minute=1)
+        record = self.records()[self.REFUSED]
+        self.assertEqual((record["console"], record["seen"], record["steps"]), ("failed", NOW + 60, ["register"]))
+        self.assertEqual(self.records()[self.ANSWERS]["console"], "empty")
+
+
 class ConsoleReadTests(unittest.TestCase):
     def setUp(self):
         self._directory = tempfile.TemporaryDirectory()
@@ -4022,19 +4066,19 @@ class ConsoleReadTests(unittest.TestCase):
         self.root = Path(self._directory.name)
         self.config = load(write_config(self.root))
 
-    def test_passes_plaintext_through_and_bounds_it(self):
+    def test_passes_plaintext_through_and_bounds_it_to_its_end(self):
         class Client:
             def __init__(self):
                 self.calls = []
 
             def get_console_output(self, **kwargs):
                 self.calls.append(kwargs)
-                return {"Output": "x" * (MAX_CONSOLE_BYTES + 100)}
+                return {"Output": "x" * MAX_CONSOLE_BYTES + "\nbootstrap exiting rc=7\n"}
 
         client = Client()
         consoles = Aws(self.config, client=client).console_output(["i-0123456789abcdef0"])
         self.assertEqual(len(consoles["i-0123456789abcdef0"]), MAX_CONSOLE_BYTES)
-        self.assertTrue(consoles["i-0123456789abcdef0"].startswith("x"))
+        self.assertEqual(parse_console(consoles["i-0123456789abcdef0"]).exit_code, 7)
         self.assertEqual(client.calls[0]["InstanceId"], "i-0123456789abcdef0")
         self.assertTrue(client.calls[0]["Latest"])
 

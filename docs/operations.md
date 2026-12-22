@@ -300,6 +300,11 @@ result. Like
 every line in this file it comes from the console, which no party is trusted to
 write, so treat a marker as one input among the job's, not as proof on its own.
 
+A missing marker proves nothing: it does not show that the loss was not a Spot
+reclaim. The worker's record shows how far the reads got. A `console` value of
+`failed` or `empty` means that the last read gave no text. A `state` other than
+`terminated` or `stopped` means that no read saw the worker after its end.
+
 The notice is read by the bootstrap as root because the job account is denied the
 metadata service, and the watcher starts after registration, so a notice during
 registration is not observed. A worker that cannot read the notice behaves as
@@ -384,7 +389,7 @@ record under the epoch.
 | console reads per run | 16, over the records that can still carry new evidence |
 | non-terminal owned instances | above `controller.max_instances`: reported with `above_configured_limit` |
 | unfinished live workers per run | refused above 16 (`console_read_cap_exceeded`) |
-| bytes read per console | 64 KiB |
+| bytes read per console | the last 64 KiB |
 | error kinds per instance | 3 |
 | published console text | none |
 | event file | rotated at 4 MiB |
@@ -437,6 +442,14 @@ candidate list exceeds it defers the surplus terminal history with the note
 Above that budget the run refuses instead, because live evidence cannot be
 covered in one run. A deferred run is partial observation: the note is the
 signal, and the run must not be read as complete evidence.
+
+Each console is read by its own call, so one refused read costs only that worker:
+the run publishes the others and notes `console_read_failed` and
+`console_read_deferred`. When no first read answers, the run refuses and writes
+nothing, so the record ages and a provider outage is not reported as a quiet
+fleet. Each worker's record holds in `console` what its last read gave: `read`
+(text), `empty` (no text) or `failed` (refused, or a repeated read that did not
+answer in time). A worker that no read ever answered has no record.
 
 The read budget is independent of the admission ceiling. A deployment running
 more non-terminal owned workers than its configured `controller.max_instances`

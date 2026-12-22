@@ -101,6 +101,10 @@ CONSOLE_FINAL_STATES = frozenset({"terminated", "stopped"})
 #: proof: the worker is gone only when its last read is older than this.
 LISTED_AFTER_END_SECONDS = 3600
 
+#: What the last console read of a worker gave. An absent marker says nothing
+#: about a worker unless that read was ``read``.
+CONSOLE_RESULTS = ("read", "empty", "failed")
+
 MAX_ERROR_KINDS = 3
 MAX_EVENTS_BYTES = 4 * 1024 * 1024
 STATE_RETENTION_SECONDS = 7 * 86400
@@ -802,6 +806,8 @@ def _sanitize_record(record):
     for key in ("first_seen", "seen", "state", "zone", "instance_type", "operation"):
         if sanitized[key] != record.get(key):
             changed = True
+    if record.get("console") in CONSOLE_RESULTS:  # a record written before the field has none
+        sanitized["console"] = record["console"]
     if exit_code is not None and _registration_evidence_is_damaged(record) and not _shows_registration(sanitized):
         # The lost value may have shown registration. Without an exit marker the record is not futile.
         sanitized["exit_code"] = None
@@ -961,7 +967,21 @@ class Exporter:
                 f"per-run console read budget of {MAX_CONSOLE_READS}",
             )
         reading = first[:MAX_CONSOLE_READS]
-        consoles = self.aws.console_output([item.instance_id for item in reading]) if reading else {}
+        # One call for each worker, so that a refused read costs only that worker.
+        consoles, read, refused = {}, [], None
+        for item in reading:
+            try:
+                consoles.update(self.aws.console_output([item.instance_id]))
+                read.append(item)
+            except Refusal as refusal:
+                refused = refusal
+                print(f"export: read of {item.instance_id} failed: {refusal.reason}", file=sys.stderr)
+                _mark_read_failed(state, item.instance_id, current)
+        if refused is not None:
+            if not read:
+                # No read answered: refuse and write nothing, so the record ages and the outage shows.
+                raise refused
+            summary.notes.append("console_read_failed")
         summary.observed = len(instances)
         for instance in instances:
             provider_state = _normalize_state(instance.state)
@@ -969,11 +989,11 @@ class Exporter:
         self._read_ledger(summary, current)
         reads_before = state.get("console_reads", 0)
         paths = (events_file, metrics_file, state_file)
-        unread = len(candidates) - len(reading)
+        unread = len(candidates) - len(read)
         # The first reads are published before any repeated read, as on the release
         # that made none: a repeated read that is refused or slow, or a run that the
         # unit stops while it makes them, can cost only the repeated reads.
-        events = self._merge_reads(state, summary, instances, reading, consoles, current)
+        events = self._merge_reads(state, summary, instances, read, consoles, current)
         times = self._save(summary, state, events, unread, paths, times, current, started, reads_before)
 
         # Nothing after the first save changes the run's result: the repeated reads
@@ -1022,7 +1042,7 @@ class Exporter:
             else:
                 why = outcome.get("refused", "no answer in time")
                 print(f"export: repeated read of {item.instance_id} failed: {why}", file=sys.stderr)
-                state["instances"][item.instance_id]["seen"] = now
+                _mark_read_failed(state, item.instance_id, now)
                 if "console_retry_failed" not in summary.notes:
                     summary.notes.append("console_retry_failed")
                 events = []
@@ -1043,6 +1063,7 @@ class Exporter:
             if created:
                 state["totals"]["launches"] = _increment(state["totals"]["launches"])
             _merge_record(record, instance, facts, now, provider_state)
+            record["console"] = "read" if consoles.get(instance.instance_id) else "empty"
             if record["registered"] and not record.get("counted_registered"):
                 record["counted_registered"] = True
                 state["totals"]["registered"] = _increment(state["totals"]["registered"])
@@ -1159,6 +1180,14 @@ def _record_for(state, instance_id, now):
         state["instances"][instance_id] = record
         return record, True
     return record, False
+
+
+def _mark_read_failed(state, instance_id, now):
+    """Date a record whose console read failed, as a read would. A worker that no read answered has none."""
+    record = state["instances"].get(instance_id)
+    if record is not None:
+        record["seen"] = now
+        record["console"] = "failed"
 
 
 def _normalize_state(state):

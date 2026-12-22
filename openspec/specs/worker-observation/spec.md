@@ -13,7 +13,7 @@ visible as an event rather than as a stalled queue.
 The command MUST read evidence only from the provider console of instances that carry this
 deployment's ownership tags. It MUST NOT call the queue interface, hold a queue
 credential, or mutate any provider resource. It MUST bound one run at a small fixed number
-of console reads and a fixed number of bytes per console.
+of console reads and a fixed number of bytes per console, and keep the end of a longer one.
 
 #### Scenario: Owned instances are observed
 - **WHEN** the deployment owns instances and the command runs
@@ -29,6 +29,28 @@ of console reads and a fixed number of bytes per console.
 #### Scenario: An instance ages out
 - **WHEN** the provider no longer knows one of the owned instance identifiers
 - **THEN** that instance is skipped without failing the run
+
+#### Scenario: A console is longer than the byte bound
+- **WHEN** the text of a console exceeds the bound
+- **THEN** the command reads its last bytes, where the markers of a worker's end are
+
+### Requirement: A refused read costs only its own worker
+
+The run MUST read each console by itself and publish the reads that answered. It MUST refuse and write nothing when no first read answers. A record MUST hold in `console` what the last read of its worker gave: `read` for text, `empty` for none, `failed` for a refused or unanswered read. A failed read MUST NOT create a record or remove an earlier observation. An absent marker MUST NOT be taken as proof that nothing happened.
+
+#### Scenario: One first read is refused
+- **WHEN** the provider refuses one first read of a run and answers another
+- **THEN** the run publishes the answered read and reports `console_read_failed` and `console_read_deferred`
+- **AND** a record that the refused worker already has holds `failed` and keeps its markers
+
+#### Scenario: No first read answers
+- **WHEN** the provider refuses every first read of a run
+- **THEN** the command refuses with the provider's reason
+- **AND** it writes no event, record or metrics file
+
+#### Scenario: An answer without text
+- **WHEN** the provider answers a read with no console text
+- **THEN** the record holds `empty`
 
 ### Requirement: Closed marker vocabulary
 The command MUST recognise only a closed vocabulary of console markers and fixed failure kinds. The process marker MUST NOT be read as a Forgejo job verdict. No console text MAY be published, so truncation MUST NOT be used as redaction.

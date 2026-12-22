@@ -29,7 +29,9 @@ EXPIRES_TAG = "ci-burst:expires-at"
 MAX_INVENTORY_PAGES = 20
 
 #: One console read is bounded so a single image cannot turn an observation run
-#: into an unbounded download. The provider caps the same call at this size.
+#: into an unbounded download. The provider caps the same call at this size, but
+#: the SDK replaces each undecodable byte with a longer character. The end of the
+#: text is kept, because the markers of a worker's end are there.
 MAX_CONSOLE_BYTES = 64 * 1024
 
 #: A CPU-credit value is a short enum token. The adapter keeps the template's
@@ -387,7 +389,7 @@ class Aws:
             if not isinstance(output, str) or not output:
                 consoles[instance_id] = ""
                 continue
-            payload = output.encode("utf-8", "replace")[:MAX_CONSOLE_BYTES]
+            payload = output.encode("utf-8", "replace")[-MAX_CONSOLE_BYTES:]
             consoles[instance_id] = payload.decode("utf-8", "replace")
         return consoles
 

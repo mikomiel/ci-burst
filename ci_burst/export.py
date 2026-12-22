@@ -101,8 +101,8 @@ CONSOLE_FINAL_STATES = frozenset({"terminated", "stopped"})
 #: proof: the worker is gone only when its last read is older than this.
 LISTED_AFTER_END_SECONDS = 3600
 
-#: What the last console read of a worker gave. An absent marker says nothing
-#: about a worker unless that read was ``read``.
+#: What the last console read of a worker gave. It tells a marker that was not in
+#: the text from a read that gave no text. Neither proves that nothing happened.
 CONSOLE_RESULTS = ("read", "empty", "failed")
 
 MAX_ERROR_KINDS = 3

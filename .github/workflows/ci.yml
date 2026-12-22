@@ -28,8 +28,12 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - name: Install boto3 and its dependencies from the hash-locked file
-        run: "python3 -m pip install --require-hashes --only-binary=:all: -r requirements-ci.txt"
+      - name: Install boto3 and its dependencies from the lock file
+        run: |
+          python3 -m pip install --disable-pip-version-check uv==0.13.8
+          uv lock --check
+          uv sync --frozen
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
       - name: Fail unless boto3 is importable, so a test that needs the SDK cannot skip unnoticed
         run: python3 -c 'import boto3'
       - run: npm run check:policy
@@ -101,3 +105,9 @@ jobs:
       - name: Fail unless the image ships the repository's warm-cache.sh byte for byte
         shell: bash
         run: docker run --rm --network none --entrypoint cat ci-burst:ci /srv/ci-burst/share/warm-cache.sh | cmp - deploy/runner/image/warm-cache.sh
+      # deploy/ci-burst-refresh.sh reads the packages of a candidate with this command.
+      - name: Fail unless pip in the image lists the installed packages
+        shell: bash
+        run: docker run --rm --network none --entrypoint python ci-burst:ci -m pip list --format=freeze | grep '^boto3=='
+      - name: Fail unless the command runs
+        run: docker run --rm --network none --read-only ci-burst:ci --help

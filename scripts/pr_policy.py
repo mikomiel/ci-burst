@@ -33,6 +33,7 @@ RELEASE_PATHS = frozenset({
     "CHANGELOG.md",
     "ci_burst/__init__.py",
     "pyproject.toml",
+    "uv.lock",
 })
 
 

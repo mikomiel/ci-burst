@@ -56,8 +56,8 @@ The one review exemption is the generated release-please pull request: the
 publisher records the `review` status as success only for the fixed
 `release-please--branches--main--components--ci-burst` branch, opened by the
 token owner, changing only `CHANGELOG.md`, `pyproject.toml`,
-`ci_burst/__init__.py` and `.release-please-manifest.json`, each as an in-place
-modification (an addition, deletion or rename keeps the normal review). Any
+`ci_burst/__init__.py`, `uv.lock` and `.release-please-manifest.json`, each as an
+in-place modification (an addition, deletion or rename keeps the normal review). Any
 other branch, author or path keeps the normal review requirement, and an
 explicit `CHANGES_REQUESTED` from an eligible reviewer still fails the release
 PR: the exemption removes the approval requirement, not a veto. Release-please
@@ -148,7 +148,7 @@ review cycle; an approval from before the latest commit does not count.
 Releases use [release-please](https://github.com/googleapis/release-please) so
 the version, the changelog and the tag cannot disagree. A merged
 release-relevant conventional commit on `main` makes release-please open or
-update one release pull request: it bumps `pyproject.toml` and
+update one release pull request: it bumps `pyproject.toml`, `uv.lock` and
 `ci_burst/__init__.py`, writes `CHANGELOG.md` and records the version in
 `.release-please-manifest.json`. That update is observed after both a
 maintainer merge and a merge by the repository's own automation. Merging the

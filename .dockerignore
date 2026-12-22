@@ -1,9 +1,10 @@
-# Default-deny build context. Only the inputs needed by `pip install .` and the
-# one shipped warm script are allowed; tests, workflows, docs, deployment
+# Default-deny build context. Only the inputs needed by `uv sync` and the one
+# shipped warm script are allowed; tests, workflows, docs, deployment
 # units, local state, credentials and Git history never enter the build
 # context. A new build input must be added here explicitly.
 *
 !pyproject.toml
+!uv.lock
 !README.md
 !LICENSE
 !ci_burst

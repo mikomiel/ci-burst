@@ -134,7 +134,8 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(self.plan(pr), ("failure", "changes_requested"))
 
     def test_the_recognised_shape_matches_the_generated_release_pull_request(self):
-        # Captured from pull request #102, the first generated 0.3.0 release PR.
+        # Captured from pull request #102, the first generated 0.3.0 release PR, plus
+        # uv.lock, which release-please also updates since it holds the version.
         # The literals are deliberate: a drift in a policy constant fails here.
         pr = pull()
         pr["user"] = {"login": "mikomiel"}
@@ -147,6 +148,7 @@ class ReleaseTests(unittest.TestCase):
             "CHANGELOG.md",
             "ci_burst/__init__.py",
             "pyproject.toml",
+            "uv.lock",
         ]
         pr["reviews"] = []
         self.assertEqual(self.plan(pr), ("success", "automated_release"))

@@ -1,8 +1,8 @@
 """Release metadata agreement for the release-please boundary; no network.
 
 release-please owns the version, ``CHANGELOG.md`` and the release tag. It
-updates ``pyproject.toml``, ``ci_burst/__init__.py``, the changelog and the
-manifest in one release pull request, so those four must agree before and
+updates ``pyproject.toml``, ``ci_burst/__init__.py``, ``uv.lock``, the changelog
+and the manifest in one release pull request, so those five must agree before and
 after that pull request. This test fails when a hand edit makes one of them
 describe a different version.
 
@@ -11,14 +11,20 @@ The test does not prove a release, a tag, a deployment or runtime behaviour.
 
 import json
 import re
+import sys
 import tomllib
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import pr_policy  # noqa: E402
+
 CONFIG = json.loads((ROOT / "release-please-config.json").read_text(encoding="utf-8"))
 MANIFEST = json.loads((ROOT / ".release-please-manifest.json").read_text(encoding="utf-8"))
 PYPROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+LOCK = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
 CHANGELOG = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
 INIT = (ROOT / "ci_burst" / "__init__.py").read_text(encoding="utf-8")
 
@@ -38,6 +44,12 @@ class ReleaseConfigTests(unittest.TestCase):
         self.assertEqual(list(CONFIG["packages"]), ["."])
         self.assertEqual(CONFIG["packages"]["."]["package-name"], PACKAGE)
         self.assertEqual(PYPROJECT["project"]["name"], PACKAGE)
+
+    def test_the_review_exemption_covers_every_file_that_the_release_updates(self):
+        """Another path would leave the generated release pull request without a green `review`."""
+        extra = {item["path"] for item in CONFIG["packages"]["."]["extra-files"]}
+        self.assertEqual(extra, {"uv.lock"})
+        self.assertLessEqual(extra, pr_policy.RELEASE_PATHS)
 
     def test_only_release_relevant_sections_are_visible(self):
         """release-please releases only when its changelog entry is non-empty.
@@ -77,6 +89,8 @@ class VersionAgreementTests(unittest.TestCase):
     def test_manifest_project_package_and_latest_section_agree(self):
         version = MANIFEST["."]
         self.assertEqual(PYPROJECT["project"]["version"], version)
+        (locked,) = [item["version"] for item in LOCK["package"] if item["name"] == PACKAGE]
+        self.assertEqual(locked, version)
         match = PACKAGE_VERSION.search(INIT)
         self.assertIsNotNone(match, "ci_burst/__init__.py has no __version__ assignment")
         self.assertEqual(match["version"], version)

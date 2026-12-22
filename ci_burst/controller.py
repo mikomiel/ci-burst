@@ -738,7 +738,7 @@ class Controller:
         )
 
     def _require_record_apart_from_ledger(self):
-        """Refuse a ledger that is the queue-wait record (``loads`` refuses its name) before anything opens."""
+        """Refuse a ledger that is the queue-wait record (``load`` refuses its name) before anything opens."""
         ledger = self.config.state.database
         path = ledger.parent / QUEUE_SEEN_FILE
         if self.config.controller.min_queue_wait_seconds and (

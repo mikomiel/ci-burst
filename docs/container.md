@@ -740,11 +740,10 @@ Three identities describe a deployment, and none substitutes for another:
   the authoritative build record under `builds/images/`. It identifies the
   bytes that serve.
 
-An unchanged source SHA can still build different bytes: the base image was a
-moving `python:3.12-slim` tag before the digest pin, and the dependency range
-`boto3>=1.34,<2` resolves at build time. The base is now pinned by index digest,
-and the build record captures the dependency set the candidate actually
-resolved, so an image can be traced to its inputs. That is recording, not
+An unchanged source SHA can still build different bytes. The base is pinned by
+index digest and `uv.lock` pins the dependencies, but file times differ and the
+build tools can resolve to other versions. The build record captures the packages
+that the candidate holds, so an image can be traced to its inputs. That is recording, not
 reproducibility: a rebuild of the same source is expected to produce a new
 record, and it may produce a different image ID. If the rebuild resolves
 exactly the same image from the same source, that source is already attested,

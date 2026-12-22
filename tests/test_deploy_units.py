@@ -898,6 +898,7 @@ def admitted(path):
 class BuildContextTests(unittest.TestCase):
     ALLOWED = (
         "pyproject.toml",
+        "uv.lock",
         "README.md",
         "LICENSE",
         "ci_burst/__init__.py",

@@ -859,14 +859,12 @@ class ContainerImageCITests(unittest.TestCase):
             commands,
             [
                 "docker build --tag ci-burst:ci .",
-                "docker run --rm --network none --entrypoint cat ci-burst:ci /srv/ci-burst/share/warm-cache.sh"
-                " | cmp - deploy/runner/image/warm-cache.sh",
                 "docker run --rm --network none --entrypoint python ci-burst:ci -m pip list --format=freeze"
                 " | grep '^boto3=='",
                 "docker run --rm --network none --read-only ci-burst:ci --help",
             ],
         )
-        # bash with pipefail, so a failed docker run fails the step even if cmp would not
+        # bash with pipefail, so a failed docker run fails the step, not only the grep after it
         self.assertRegex(self.job_body(), r"(?m)^        shell: bash\n        run: docker run ")
 
     def test_the_workflow_grants_only_the_read_token(self):

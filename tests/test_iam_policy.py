@@ -8,6 +8,7 @@ guard are the ones a later edit could silently remove:
   ``iam:PassRole`` statement for one role, conditioned on
   ``iam:PassedToService = ec2.amazonaws.com``, and none changes or deletes a
   launch template version;
+* the scaling policy grants the EC2 calls that the controller makes, and no other;
 * the controller package never constructs an IAM client.
 
 Each checker also runs against a synthetic bad policy, so a green result means
@@ -17,6 +18,7 @@ the check can fail.
 import ast
 import copy
 import json
+import re
 import unittest
 from pathlib import Path
 
@@ -147,6 +149,17 @@ class SharedPolicyTests(unittest.TestCase):
                 self.assertTrue(iam_authority_problems({"Statement": [statement]}))
         with self.subTest(variant="two statements"):
             self.assertTrue(iam_authority_problems({"Statement": [good, copy.deepcopy(good)]}))
+
+
+class ScalingPolicyTests(unittest.TestCase):
+    def test_it_grants_exactly_the_ec2_calls_of_the_controller(self):
+        source = (PACKAGE / "aws.py").read_text(encoding="utf-8")
+        methods = set(re.findall(r'(?:"|client\.)((?:describe|get|run|terminate)_[a-z_]+)["(]', source))
+        calls = {"ec2:" + method.title().replace("_", "") for method in methods}
+        self.assertIn("ec2:RunInstances", calls)
+        granted = {action for s in statements(load(POLICY_DIR / "scaling-policy.json")) for action in actions(s)}
+        # A launch also creates tags and passes the worker role; neither is a call of its own.
+        self.assertEqual(granted, calls | {"ec2:CreateTags", "iam:PassRole"})
 
 
 class ImageBuildPolicyTests(unittest.TestCase):

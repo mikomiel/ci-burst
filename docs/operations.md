@@ -225,10 +225,12 @@ python -m ci_burst export --config deployment.toml --state-file PATH \
 textfile and the collector file that the unit publishes it to) has one writer:
 the shipped unit `ci-burst-export.service`. For a manual export of that set, run
 `systemctl start ci-burst-export.service`; systemd runs one instance of the unit
-at a time, its publication step included. A `ci-burst export` command run
-outside the unit names its own `--state-file`, `--events-file` and
-`--metrics-file` and does not write the unit's collector file. Any other sharing
-is unsupported, and the guarantees of this section do not hold for it.
+at a time, its publication step included. When you run `ci-burst export`
+outside the unit, pass your own `--state-file`, `--events-file` and
+`--metrics-file`, and do not write the unit's collector file. The command does
+not check this: only `--metrics-file` is required, so a run without the other two
+writes the unit's record and event file. Any other sharing is unsupported, and
+the guarantees of this section do not hold for it.
 
 Each run opens the directory of each of its files to lock it and to sync a
 rename into it, so the exporter must be able to read each directory as well as
@@ -251,7 +253,7 @@ One JSON object per line:
 {"id":"i-0123456789abcdef0:spot-interruption:terminate:ip-10-0-0-1:0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b","ts":"...","deployment":"example","instance":"i-0123456789abcdef0","zone":"eu-central-1a","operation":"...","event":"spot-interruption","reason":"spot_interruption","action":"terminate","host":"ip-10-0-0-1","runner":"0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b"}
 ```
 
-Every event also carries `instance_type` (for example `"m8g.xlarge"`) when the provider reports the worker's instance type; the key is absent otherwise, and a retained line written before the key existed stays valid.
+Every event also carries `instance_type` (for example `"m8g.xlarge"`) when the provider reports the worker's instance type; the key is absent otherwise.
 
 `event` is `step` (a step name from the shipped script's fixed set), `exit`
 (`bootstrap exiting rc=N`), `job-process` (`bootstrap one-job <outcome> rc=N`,
@@ -303,6 +305,11 @@ it is not proof that the worker or the job ended, and it is never a job
 result. Like
 every line in this file it comes from the console, which no party is trusted to
 write, so treat a marker as one input among the job's, not as proof on its own.
+
+A missing marker proves nothing: it does not show that the loss was not a Spot
+reclaim. The worker's record shows how far the reads got. A `console` value of
+`failed` or `empty` means that the last read gave no text. A `state` other than
+`terminated` or `stopped` means that no read saw the worker after its end.
 
 The notice is read by the bootstrap as root because the job account is denied the
 metadata service, and the watcher starts after registration, so a notice during
@@ -388,7 +395,7 @@ record under the epoch.
 | console reads per run | 16, over the records that can still carry new evidence |
 | non-terminal owned instances | above `controller.max_instances`: reported with `above_configured_limit` |
 | unfinished live workers per run | refused above 16 (`console_read_cap_exceeded`) |
-| bytes read per console | 64 KiB |
+| bytes read per console | the last 64 KiB |
 | error kinds per instance | 3 |
 | published console text | none |
 | event file | rotated at 4 MiB |
@@ -442,6 +449,16 @@ Above that budget the run refuses instead, because live evidence cannot be
 covered in one run. A deferred run is partial observation: the note is the
 signal, and the run must not be read as complete evidence.
 
+Each console is read by its own call, so one refused read costs only that worker:
+the run publishes the others and notes `console_read_failed` and
+`console_read_deferred`. No first read starts 120 seconds or more after the first
+one, so stalled reads do not use up the start timeout of the unit; the workers
+left wait for a later run (`console_read_deferred`). When no first read answers, the run refuses and writes
+nothing, so the record ages and a provider outage is not reported as a quiet
+fleet. Each worker's record holds in `console` what its last read gave: `read`
+(text), `empty` (no text) or `failed` (refused, or a repeated read that did not
+answer in time). A worker that no read ever answered has no record.
+
 The read budget is independent of the admission ceiling. A deployment running
 more non-terminal owned workers than its configured `controller.max_instances`
 is a supported drain, not a refusal: the run reports `above_configured_limit` and
@@ -454,16 +471,19 @@ candidates, live evidence cannot be covered in one run and the command refuses
 An instance without the ownership tags — a hand-launched canary — is invisible
 here on purpose; read its console directly with the provider CLI instead.
 
-Every input is validated before it is republished, because the command rewrites
-files it also reads. An ownership tag that is not one this deployment generated
-is omitted; a record, an instance key or a historical event line that no longer matches the
-schema — or that belongs to another deployment — is dropped (`state_rebuilt` or
-`events_pruned` in the result), but a damaged registration value does not drop its
-record (below); a record with no usable retention timestamp is dropped rather than
-kept forever;
-a ledger state outside the ledger's own vocabulary is counted as `invalid`
-(`ledger_state_unknown`). None of those is a failure: derived evidence that
-cannot be validated is discarded, not published.
+What the command reads from the provider, the ledger and its record is validated
+before it is published. An ownership tag that is not one this deployment generated
+is omitted; a record or an instance key that no longer matches the schema is
+dropped (`state_rebuilt` in the result), but a damaged registration value does not
+drop its record (below); a record with no usable retention timestamp is dropped
+rather than kept forever; a ledger state outside the ledger's own vocabulary is
+counted as `invalid` (`ledger_state_unknown`). None of those is a failure: derived
+evidence that cannot be validated is discarded, not published.
+
+The event file is the command's own output, and its earlier lines are not checked
+again. Each run replaces the file whole, so an interrupted run leaves no partial
+line, and carries those lines forward as they are until the size bound drops the
+oldest. Do not edit the file by hand.
 
 The same rule covers the decoding of the record. `export` refuses a record file
 that holds `NaN`, `Infinity` or `-Infinity`, or in which a JSON object names a

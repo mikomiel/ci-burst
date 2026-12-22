@@ -353,7 +353,11 @@ class ExportCase(unittest.TestCase):
         )
         aws = FakeAws(instances=instances)
         aws.consoles = consoles
-        return Exporter(config, aws=aws, ledger=ledger, clock=lambda: NOW)
+        exporter = Exporter(config, aws=aws, ledger=ledger, clock=lambda: NOW)
+        # Elapsed time stands still, so host load cannot end the repeated reads.
+        # The tests of that time budget set their own clock.
+        exporter.monotonic = lambda: 0.0
+        return exporter
 
     def console_read_calls(self, exporter):
         """Return the run's console reads as one list: first reads, then repeated reads."""
@@ -2320,7 +2324,7 @@ class LaunchEvidenceContractTests(ExportCase):
         self.assertEqual(records[worker]["ended"], NOW + 60)
         self.assertEqual(records[retry]["seen"], NOW + 60)
 
-    def retry_after(self, *elapsed, hook=None, consoles=None, real_time=False):
+    def retry_after(self, *elapsed, hook=None, consoles=None):
         # A first read, then one repeated read for each value: the monotonic seconds
         # since the repeated reads began when that read would start. Returns each read time.
         worker, _, _ = self.first_read_case()
@@ -2333,8 +2337,7 @@ class LaunchEvidenceContractTests(ExportCase):
         owned = [self.owned(worker, 1)] + [self.owned(retry, index + 2) for index, retry in enumerate(retries)]
         exporter = self.build(owned, consoles or {})
         ticks = [0.0, *elapsed]
-        if not real_time:
-            exporter.monotonic = lambda: ticks.pop(0) if len(ticks) > 1 else ticks[0]
+        exporter.monotonic = lambda: ticks.pop(0) if len(ticks) > 1 else ticks[0]
         exporter.aws.on_console_output = None if hook is None else (lambda: hook(exporter))
         result = self.run_export(exporter, now=NOW + 60)
         records = self.records()
@@ -2451,7 +2454,7 @@ class LaunchEvidenceContractTests(ExportCase):
 
         began = time.monotonic()
         with mock.patch.object(export_module, "REPEATED_READ_SECONDS", 0.5):
-            result, seen = self.retry_after(0, hook=block_the_repeated_read, real_time=True)
+            result, seen = self.retry_after(0, hook=block_the_repeated_read)
         self.assertLess(time.monotonic() - began, 10)
         self.assertEqual(result["decision"], "reported")
         self.assertIn("console_retry_failed", result["notes"])

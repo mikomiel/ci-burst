@@ -224,9 +224,10 @@ The command:
 5. adds a launch-template version: a copy of the pinned version with only the image
    changed. It prints the number. **No worker uses that version yet.**
 
-A failure or an interrupt prints the end of the console, terminates the builder and
-removes an unfinished image. Fix the cause and run the command again: it starts from
-nothing. If the script itself is killed, the lifetime timer ends the builder, and the
+A failure or an interrupt terminates the builder and removes an unfinished image. The
+script prints the end of the console when it sees there that the recipe failed, or when
+the builder stops or the wait times out before the result is complete. Fix the cause
+and run the command again: it starts from nothing. If the script itself is killed, the lifetime timer ends the builder, and the
 next run terminates it at once.
 
 The script allows one `build` or `prune` at a time for one configuration file, with a

@@ -770,8 +770,8 @@ passing the matrix does not re-qualify a server the operator has not run.
 
 The image and template are operator-owned prerequisites. ci-burst launches a
 pinned template; it does not build images, configure networks or distribute
-registration credentials. The optional warm image is built by hand
-([warm-image.md](warm-image.md#manual-runbook)). A complete setup guide, with the
+registration credentials. A person builds the optional warm image with a script
+([warm-image.md](warm-image.md#runbook)). A complete setup guide, with the
 IAM role, SSM SecureString parameter, network choices and bootstrap, is
 [runner-setup.md](runner-setup.md). The controller refuses a template that is not
 usable:
@@ -830,15 +830,11 @@ makes the other candidates ineligible instead of overriding that pin.
 Changing the image or bootstrap means a new template version and a
 configuration change; an approved version is not edited in place.
 
-No ci-burst command prunes the worker images made by hand, by the recipe in
-`deploy/runner/image/` or by the
-[manual warm-image runbook](warm-image.md#manual-runbook), or their
-launch-template versions. Their snapshot storage is billed and untracked, so
-tracked cost does not bound it (see
-[Cost tracking and the allowance](#cost-tracking-and-the-allowance)). Deleting a
-hand-built image, its snapshots or a template version is an operator decision;
-this guide gives no rule for it yet
-([#142](https://github.com/mikomiel/ci-burst/issues/142)).
+The controller never deletes a worker image. The snapshot storage of an image is
+billed and untracked, so tracked cost does not bound it (see
+[Cost tracking and the allowance](#cost-tracking-and-the-allowance)).
+[warm-image.md § Remove old images](warm-image.md#remove-old-images) owns the
+retention rule and the command that a person runs.
 
 ## Labels
 

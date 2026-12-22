@@ -2,25 +2,21 @@
 # Warm-cache layer for the worker image. Optional: an operator who never runs
 # this script keeps the cold base image.
 #
-# Run it as root, as the user data of a builder launched from the current
-# worker image (docs/warm-image.md is the runbook). It fetches a consumer's
+# worker_image.py runs it as root, as the user data of a builder launched from the
+# current worker image (docs/warm-image.md is the runbook). It fetches a consumer's
 # source archive, verifies its sha256, runs the consumer's warm commands and an
 # optional offline gate as the job account with the shared cache environment,
-# removes everything but the cache, and prints IMAGE_READY. The operator then
-# creates the image from the running builder. This script creates no image,
+# removes everything but the cache, and prints IMAGE_READY. worker_image.py
+# then creates the image from the running builder. This script creates no image,
 # calls no cloud API and holds no credential. It knows no consumer: every
 # command comes from the inputs below.
 #
-# Inputs are environment variables. Never read them from the archive. Render
-# them in front of this script the way deploy/runner/image/README.md renders
-# RUFF_VERSION, keeping the #!/bin/bash line first:
+# Inputs are environment variables, never read from the archive. worker_image.py
+# writes them in front of this script, after the #!/bin/bash line:
 #
 #   WARM_SRC_URL           required  https URL of the .tar.gz source archive,
 #                                    fetchable without credentials
 #   WARM_SRC_SHA256        required  the archive's sha256, 64 hex digits
-#   WARM_SRC_OWNER         optional  12-digit account sent as the
-#                                    x-amz-expected-bucket-owner header; a URL
-#                                    that signs that header needs it
 #   WARM_COMMANDS          required  warm commands, one per line; blank lines
 #                                    and lines starting with # are ignored
 #   WARM_GATE_COMMAND      optional  one command that proves the warm layer is
@@ -65,7 +61,6 @@ exec > >(tee -a /dev/ttyS0) 2>&1 || true
 
 WARM_SRC_URL=${WARM_SRC_URL:-}
 WARM_SRC_SHA256=${WARM_SRC_SHA256:-}
-WARM_SRC_OWNER=${WARM_SRC_OWNER:-}
 WARM_COMMANDS=${WARM_COMMANDS:-}
 WARM_GATE_COMMAND=${WARM_GATE_COMMAND:-}
 WARM_LIFETIME_SECONDS=${WARM_LIFETIME_SECONDS:-5400}
@@ -147,7 +142,6 @@ esac
 [ -n "$WARM_SRC_SHA256" ] || refuse "WARM_SRC_SHA256 is required"
 expected_sha256=${WARM_SRC_SHA256,,}
 [[ "$expected_sha256" =~ ^[0-9a-f]{64}$ ]] || refuse "WARM_SRC_SHA256 must be 64 hex digits"
-[ -z "$WARM_SRC_OWNER" ] || [[ "$WARM_SRC_OWNER" =~ ^[0-9]{12}$ ]] || refuse "WARM_SRC_OWNER must be 12 digits"
 [ -n "$WARM_SRC_URL" ] || refuse "WARM_SRC_URL is required"
 case $WARM_SRC_URL in
   https://*) ;;
@@ -282,18 +276,20 @@ assert_clean() {
 }
 
 # The metadata service serves the user data, and the archive URL in it. Before
-# any consumer code runs, root rejects the metadata addresses for the runner
+# any consumer code runs, root rejects the metadata addresses for every other
 # account in the firewall, as the worker bootstrap does, and checks each rule;
 # a rule that is not in place ends the build. Firewall rules are not touched by
 # DHCP renewals, so they hold for the whole window. Without kernel IPv6 there is
 # no IPv6 path to block. Nothing after this needs the service.
 block_metadata() {
-  local rule=(OUTPUT -m owner --uid-owner runner -j REJECT)
-  iptables -I "${rule[@]}" -d 169.254.169.254/32 || return 1
-  iptables -C "${rule[@]}" -d 169.254.169.254/32 || return 1
+  local address rule=(-m owner ! --uid-owner 0 -j REJECT)
+  for address in 169.254.169.254 169.254.170.2; do
+    iptables -I OUTPUT -d "$address" "${rule[@]}" || return 1
+    iptables -C OUTPUT -d "$address" "${rule[@]}" || return 1
+  done
   [ -e /proc/net/if_inet6 ] || return 0
-  ip6tables -I "${rule[@]}" -d fd00:ec2::254/128 || return 1
-  ip6tables -C "${rule[@]}" -d fd00:ec2::254/128 || return 1
+  ip6tables -I OUTPUT -d fd00:ec2::254 "${rule[@]}" || return 1
+  ip6tables -C OUTPUT -d fd00:ec2::254 "${rule[@]}" || return 1
 }
 if ! block_metadata >>"$LOG" 2>&1; then
   echo "WARM FAIL the metadata service could not be blocked"
@@ -305,10 +301,7 @@ echo "STEP metadata blocked"
 # --disable (first) skips every curl config file, all curl output is dropped, and
 # --proto keeps a redirect on https.
 fetch_rc=0
-{
-  printf 'url = "%s"\n' "$WARM_SRC_URL"
-  [ -z "$WARM_SRC_OWNER" ] || printf 'header = "x-amz-expected-bucket-owner: %s"\n' "$WARM_SRC_OWNER"
-} |
+printf 'url = "%s"\n' "$WARM_SRC_URL" |
   curl --disable -fsS --proto '=https' --max-time 600 -o "$ARCHIVE" --config - >/dev/null 2>&1 || fetch_rc=$?
 if [ "$fetch_rc" -ne 0 ]; then
   echo "WARM FAIL fetch rc=${fetch_rc}"

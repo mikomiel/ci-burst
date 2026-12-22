@@ -65,8 +65,8 @@ MAX_INSTANCE_TYPE_LENGTH = 64
 #: every configured type in every configured zone, so the bound keeps those
 #: synchronous provider reads predictable.
 _MAX_INSTANCE_TYPES = 4
-#: The worker's own lifetime. ``deploy/runner/bootstrap.sh`` arms its shutdown and bounds its job with this
-#: literal; a test compares the two. ``apply`` admits only under it (``Config.require_worker_lifetime``, #138).
+#: The worker's own lifetime. ``deploy/runner/bootstrap.sh`` arms its shutdown with this literal and ends
+#: its job earlier; a test compares the two. ``apply`` admits only under it (``Config.require_worker_lifetime``, #138).
 WORKER_LIFETIME_SECONDS = 3600
 
 #: The queue-wait record, beside the scaling ledger (``Controller._queue_wait`` owns its format). The ledger may

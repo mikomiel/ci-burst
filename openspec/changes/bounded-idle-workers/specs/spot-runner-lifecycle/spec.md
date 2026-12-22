@@ -28,7 +28,7 @@ The bootstrap MUST capture the exit status of the one-job runner process that en
 - **THEN** a completed process (status 0), a failure (any other status) and a timeout (124 or 137) MUST be distinguishable
 
 #### Scenario: Cleanup runs on every path
-- **WHEN** the bootstrap exits on any path, before or after registration: a setup step failed, the one-job process completed, failed or timed out, or the claim window passed
+- **WHEN** the bootstrap exits on any path, before or after registration: a setup step failed, the one-job process completed, failed or timed out, the claim window passed, or a Spot interruption notice stopped the claim loop
 - **THEN** token cleanup, registration-file removal, sync and shutdown MUST run
 
 #### Scenario: The one-job process completes
@@ -190,7 +190,7 @@ Every poll outcome that is not an empty poll MUST end the claim loop as a finish
 - **AND** the bootstrap starts no further poll
 
 ### Requirement: A claim timeout is reported by one fixed marker
-When the claim window passes without a task, the bootstrap MUST print exactly one `STEP claim-timeout` marker. It MUST NOT print the `job` step marker or a `bootstrap one-job` marker for that ending, because no job attempt happened, and it MUST NOT add other text to the marker line. It MUST leave through the existing exit path with status 0, so the console exit marker reports `bootstrap exiting rc=0`. It MUST NOT print the marker on any other path.
+When the claim window passes without a task, the bootstrap MUST print exactly one `STEP claim-timeout` marker. It MUST NOT print the `job` step marker or a `bootstrap one-job` marker for that ending, because no job attempt happened. The marker line MUST carry no text except the uptime. It MUST leave through the existing exit path with status 0, so the console exit marker reports `bootstrap exiting rc=0`. It MUST NOT print the marker on any other path.
 
 #### Scenario: The claim window passes
 - **WHEN** the claim window passes without a task

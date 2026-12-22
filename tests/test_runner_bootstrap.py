@@ -53,8 +53,10 @@ PUBLISHED_TEMPLATE_SHA256 = (
 #: that changes only the image and a version that a later one supersedes each
 #: consume a number. Only one publication may be outstanding at a time, so each
 #: later bootstrap change joins the pending one.
-PENDING_TEMPLATE_VERSION = None
-PENDING_TEMPLATE_SHA256 = None
+PENDING_TEMPLATE_VERSION = 9
+PENDING_TEMPLATE_SHA256 = (
+    "bff21f9d5863cad9886f4d24598174201dce7e203e5cbf1abc6d6b618fd3f9eb"
+)
 
 
 def _end_one_job_snippet():
@@ -290,8 +292,7 @@ class RunnerBootstrapTests(unittest.TestCase):
 
     def test_keeps_the_job_timeout_and_the_lifetime_literals(self):
         # The claim window ends an idle worker. It does not move the bounds of a
-        # job that a poll receives, so both literals stay exactly as they were.
-        self.assertEqual(self.script.count("timeout --signal=TERM --kill-after=60 3600"), 1)
+        # job that a poll receives.
         self.assertEqual(
             self.script.count(
                 "systemd-run --on-active=3600 --unit=runner-lifetime /sbin/shutdown -h now"
@@ -302,7 +303,7 @@ class RunnerBootstrapTests(unittest.TestCase):
         self.assertIn("shutdown -h now", self.script)
         # The job timeout covers the poll itself, not the pause between polls.
         poll = _function_snippet("run_poll")
-        self.assertIn("timeout --signal=TERM --kill-after=60 3600", poll)
+        self.assertIn("timeout --signal=TERM --kill-after=60 ", poll)
         self.assertIn(ONE_JOB_INVOCATION, poll)
 
     def test_the_claim_window_and_the_no_task_signature_are_published_literals(self):
@@ -310,6 +311,7 @@ class RunnerBootstrapTests(unittest.TestCase):
         # tag and not controller input, so no parameter default and no second
         # assignment can move them.
         literals = {
+            "JOB_END_UPTIME_SECONDS": "3480",
             "CLAIM_WINDOW_SECONDS": "300",
             "POLL_INTERVAL_SECONDS": "10",
             "NO_TASK_STATUS": "2",
@@ -357,7 +359,7 @@ class RunnerBootstrapTests(unittest.TestCase):
         self.assertEqual(
             self.lines[deadline], "CLAIM_DEADLINE=$(( $(date +%s) + CLAIM_WINDOW_SECONDS ))"
         )
-        self.assertLess(deadline, self._line_index('echo "STEP register"'))
+        self.assertLess(deadline, self._line_index('echo "STEP register '))
 
     def test_the_capture_is_a_bounded_private_root_file_outside_the_runner_directory(self):
         creation = [line for line in self.lines if "mktemp /run/runner-capture." in line]
@@ -382,30 +384,33 @@ class RunnerBootstrapTests(unittest.TestCase):
 
     def test_the_claim_timeout_marker_is_printed_by_one_path_only(self):
         self.assertEqual(self.script.count("STEP claim-timeout"), 1)
-        self.assertEqual(self.script.count('echo "STEP claim-timeout"'), 1)
-        self.assertEqual(self.script.count('echo "STEP job"'), 1)
+        self.assertEqual(self.script.count("STEP job"), 1)
         body = _function_snippet("claim_timeout")
-        self.assertIn('echo "STEP claim-timeout"', body)
+        self.assertIn('echo "STEP claim-timeout ', body)
         # No job attempt happened, so neither the job step nor a one-job marker.
         self.assertNotIn("STEP job", body)
         self.assertNotIn("bootstrap one-job", body)
-        # The guarded removal, then a plain exit 0 through the EXIT trap. The
-        # function never returns, so the code after the loop cannot be reached.
-        self.assertLess(body.index('echo "STEP claim-timeout"'), body.index("remove_registration"))
+        # A plain exit 0 through the EXIT trap. The function never returns, so the
+        # code after the loop cannot be reached.
         self.assertEqual(body.splitlines()[-2].strip(), "exit 0")
         # The job path reaches its marker only after the loop has ended.
         loop_end = max(index for index, line in enumerate(self.lines) if line == "done")
-        self.assertLess(loop_end, self._line_index('echo "STEP job"'))
+        self.assertLess(loop_end, self._line_index('echo "STEP job '))
 
     def test_the_registration_file_is_removed_by_one_guarded_command(self):
         # The runner account owns that directory, so job code can make the removal
-        # fail. Both endings share the guard, and neither lets it set the status.
+        # fail. The exit trap owns the one call, so no path after registration can
+        # miss it, and the guard keeps it from stopping the trap before shutdown.
         removal = _function_snippet("remove_registration")
         self.assertIn(
             'rm -f /var/lib/forgejo-runner/.runner || echo "WARNING: runner registration file not removed"',
             removal,
         )
-        self.assertEqual(self.script.count("remove_registration\n"), 2)
+        self.assertEqual(self.script.count("remove_registration\n"), 1)
+        self.assertIn("  remove_registration\n", _function_snippet("on_exit"))
+        self.assertLess(
+            self._line_index("remove_registration() {"), self._line_index("trap on_exit EXIT")
+        )
 
     def test_preserves_the_one_job_process_status_instead_of_discarding_it(self):
         # `|| true` made the EXIT trap report rc=0 for a failed or timed-out
@@ -440,17 +445,12 @@ class RunnerBootstrapTests(unittest.TestCase):
             "cleanup_token",
             "sync",
             "shutdown -h now",
-            'rm -f /var/lib/forgejo-runner/.runner',
             'exit "$JOB_RC"',
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.script)
         self.assertEqual(self.lines[-1], 'exit "$JOB_RC"')
         self.assertLess(self._line_index("trap on_exit EXIT"), self._line_index(ONE_JOB_INVOCATION))
-        self.assertLess(
-            tail.index('rm -f /var/lib/forgejo-runner/.runner'),
-            tail.index('case "$JOB_RC" in'),
-        )
         self.assertLess(tail.index(ONE_JOB_INVOCATION), tail.index("exit \"$JOB_RC\""))
 
     def test_runs_the_job_with_the_fleets_umask(self):
@@ -475,10 +475,18 @@ class RunnerBootstrapTests(unittest.TestCase):
         self.assertEqual(len(calls), 2, calls)
         self.assertIn('shred -u "$TOKEN_FILE"', self.script)
 
-    def test_blocks_the_metadata_service_for_the_job_account(self):
-        for address in ("169.254.169.254", "169.254.170.2"):
-            with self.subTest(address=address):
-                self.assertIn(f"--uid-owner runner -d {address} -j REJECT", self.script)
+    def test_the_user_data_stays_under_the_ec2_limit(self):
+        self.assertLess(BOOTSTRAP.stat().st_size, 16384)
+
+    def test_the_exporter_reads_every_step_line_with_its_uptime(self):
+        from ci_burst.export import STEP_NAMES, parse_console
+
+        echoed = re.findall(r'echo "(STEP [^"]*)"', self.script)
+        self.assertEqual(len(echoed), len(STEP_NAMES))
+        for line in echoed:
+            self.assertTrue(line.endswith(" up=$(uptime_seconds)s"), line)
+        console = "\n".join(line.replace("$(uptime_seconds)", "42") for line in echoed)
+        self.assertEqual(set(parse_console(console).steps), STEP_NAMES)
 
     def test_the_ptrace_limit_is_decided_once_before_the_first_poll(self):
         # Job code runs as the account that runs the runner. It can forge an empty
@@ -487,7 +495,7 @@ class RunnerBootstrapTests(unittest.TestCase):
         # whether it does.
         start = self.lines.index("PTRACE_LIMITED=no")
         self.assertEqual(self.lines.count("PTRACE_LIMITED=no"), 1)
-        self.assertLess(self._line_index('echo "STEP register"'), start)
+        self.assertLess(self._line_index('echo "STEP register '), start)
         self.assertLess(start, self._line_index("exec 9>&1"))
         self.assertLess(start, self._line_index("spot_watch &"))
         # The flag is assigned twice: its default, and the one confirmation that
@@ -534,7 +542,7 @@ class RunnerBootstrapTests(unittest.TestCase):
         self.assertIn("spot_watch &", self.script)
         self.assertIn("SPOT_WATCH_PID=$!", self.script)
         self.assertLess(
-            self._line_index("-d 169.254.169.254 -j REJECT"),
+            self._line_index("for address in 169.254.169.254"),
             self._line_index("spot_watch &"),
         )
         self.assertLess(self._line_index("spot_watch &"), self._line_index(ONE_JOB_INVOCATION))
@@ -804,21 +812,21 @@ timeout() {
 }
 """
 
-#: Stands in for ``on_exit``: it snapshots the capture before the shipped
-#: ``cleanup_capture`` removes it, prints the exit marker in the shipped form and
-#: logs that the cleanup ran.
-TRAP = r"""
-rc=$?
-if [ -n "$CAPTURE" ] && [ -f "$CAPTURE" ]; then
-  cp "$CAPTURE" "$STUB_DIR/capture-snapshot"
-  printf '%s %s %s\n' "$(stat -c %a "$CAPTURE")" "$(stat -c %u "$CAPTURE")" "$CAPTURE" > "$STUB_DIR/capture-stat"
-fi
-cleanup_capture
-printf 'bootstrap exiting rc=%s\n' "$rc"
-printf cleanup >> "$STUB_DIR/cleanup"
+#: The external effects of the shipped ``on_exit``. ``cleanup_token`` runs before
+#: ``cleanup_capture``, so its stub snapshots the capture that the trap removes.
+EXIT_STUBS = r"""
+cleanup_token() {
+  if [ -n "$CAPTURE" ] && [ -f "$CAPTURE" ]; then
+    cp "$CAPTURE" "$STUB_DIR/capture-snapshot"
+    printf '%s %s %s\n' "$(stat -c %a "$CAPTURE")" "$(stat -c %u "$CAPTURE")" "$CAPTURE" > "$STUB_DIR/capture-stat"
+  fi
+}
+sync() { :; }
+shutdown() { printf cleanup >> "$STUB_DIR/cleanup"; }
 """
 
 PUBLISHED_LITERALS = (
+    "JOB_END_UPTIME_SECONDS",
     "CLAIM_WINDOW_SECONDS",
     "POLL_INTERVAL_SECONDS",
     "NO_TASK_STATUS",
@@ -835,16 +843,16 @@ class TailHarness:
     temporary tree and stub only external commands: ``timeout`` and ``runuser``
     run a stub runner (or return one constant status), ``sleep`` and ``date``
     read a virtual clock, and ``id`` names the job account's uid. The pipeline,
-    the capture, the classification and the endings are the shipped code. A
-    synthetic EXIT trap stands in for ``on_exit`` and proves the tail's exit still
-    reaches it. The head of the bootstrap sets the deadline and the ptrace flag
-    before the tail runs, so the harness writes both as literals.
+    the capture, the classification, the endings and the EXIT trap are the shipped
+    code. The head of the bootstrap sets the deadline and the ptrace flag before
+    the tail runs, so the harness writes both as literals.
 
     The job account cannot be a real user here, so a surviving job process is a
     fake ``/proc/<pid>/status`` entry that carries the stub uid.
     """
 
     CLOCK_START = 1_000_000
+    UPTIME = 100
     JOB_UID = 4242
 
     def setUp(self):
@@ -861,6 +869,8 @@ class TailHarness:
         # A baseline process table: a root process and one of another account.
         self.add_process(1, 0)
         self.add_process(500, self.JOB_UID + 1)
+        (self.proc / "uptime").write_text(f"{self.UPTIME}.57 380.12\n", encoding="utf-8")
+        self.spot_notice = self.run_dir / "runner-spot-notice"
         self.capture_dir = self.run_dir
 
     def add_process(self, pid, uid, effective=None):
@@ -876,10 +886,11 @@ class TailHarness:
     def tail_text(self):
         lines = BOOTSTRAP.read_text(encoding="utf-8").splitlines()
         start = lines.index("JOB_RC=0")
-        tail = "\n".join(lines[start:])
-        self.assertIn("/var/lib/forgejo-runner/.runner", tail)
+        functions = ("cleanup_capture", "uptime_seconds", "remove_registration", "on_exit")
+        shipped = [*map(_function_snippet, functions), EXIT_STUBS, "trap on_exit EXIT"]
         return (
-            tail.replace("/var/lib/forgejo-runner", str(self.work))
+            "\n".join(shipped + lines[start:])
+            .replace("/var/lib/forgejo-runner", str(self.work))
             .replace("/usr/local/bin/forgejo-runner", str(self.stub / "forgejo-runner"))
             .replace("/run/runner-capture.", f"{self.capture_dir}/runner-capture.")
             .replace("/proc/", f"{self.proc}/")
@@ -947,6 +958,7 @@ class TailHarness:
         bootstrap shell.
         """
         self._reset()
+        self.spot_notice.unlink(missing_ok=True)
         registration = self.work / ".runner"
         if registration_file:
             registration.write_text("registration", encoding="utf-8")
@@ -983,12 +995,12 @@ class TailHarness:
                     *(_literal_line(name) for name in PUBLISHED_LITERALS),
                     f"CLAIM_DEADLINE={self.CLOCK_START + window}",
                     f"PTRACE_LIMITED={'yes' if ptrace_limited else 'no'}",
+                    f"SPOT_NOTICE={shlex.quote(str(self.spot_notice))}",
                     'CAPTURE=""',
-                    _function_snippet("cleanup_capture"),
+                    'SPOT_WATCH_PID=""',
                     COMMON_STUBS,
                     f"id() {{ printf '%s\\n' {self.JOB_UID}; }}",
                     timeout,
-                    f"trap {shlex.quote(TRAP)} EXIT",
                     self.tail_text(),
                     "",
                 )
@@ -1110,10 +1122,7 @@ class BootstrapTailTests(TailHarness, unittest.TestCase):
                 self.assertIn("STEP job", completed.stdout)
                 self.assertEqual(completed.returncode, status)
                 self.assertEqual(cleanup, "cleanup")
-                self.assertFalse(
-                    (self.work / ".runner").exists(),
-                    "the registration file must be removed before the marker",
-                )
+                self.assertFalse((self.work / ".runner").exists())
 
     def test_a_failed_registration_cleanup_cannot_replace_the_job_result(self):
         # The removal of `.runner` can fail: the bootstrap hands
@@ -1296,8 +1305,21 @@ class ClaimLoopTests(TailHarness, unittest.TestCase):
             self.read_lines("calls"), ["one-job -c /etc/forgejo-runner/config.yml"] * 3
         )
         self.assertEqual(
-            self.read_lines("timeouts"), ["--signal=TERM --kill-after=60 3600"] * 3
+            self.read_lines("timeouts"),
+            [f"--signal=TERM --kill-after=60 {3480 - self.UPTIME}"] * 3,
         )
+
+    def test_no_poll_starts_after_the_spot_notice(self):
+        # The notice arrives while an empty poll runs: the signal ends or misses
+        # that poll, and the next one could claim a job on a dying instance.
+        notice = f"touch {shlex.quote(str(self.spot_notice))}\n"
+        completed = self.run_tail(polls=[notice + self.empty_poll(), self.job_poll()])
+        self.assertEqual(len(self.read_lines("calls")), 1)
+        self.assertNotIn("STEP ", completed.stdout)
+        self.assertEqual(self.markers(completed), [])
+        self.assertEqual(completed.returncode, 0)
+        self.assertEqual(self.read_text("cleanup"), "cleanup")
+        self.assertFalse((self.work / ".runner").exists())
         self.assertFalse(
             (self.stub / "fd9").exists(), "the runner must not inherit the console copy descriptor"
         )
@@ -1641,17 +1663,127 @@ class ClaimLoopTests(TailHarness, unittest.TestCase):
         window = int(_literal_value("CLAIM_WINDOW_SECONDS"))
         completed = self.run_tail(polls=[self.empty_poll(advance=window - 5)])
         self.assertEqual(completed.returncode, 0)
-        script = BOOTSTRAP.read_text(encoding="utf-8")
-        for step in ('echo "STEP mount-options"', 'echo "STEP register"'):
-            self.assertIn(step, script)
-        # The harness trap prints the exit marker in the form on_exit ships.
-        self.assertIn('echo "bootstrap exiting rc=$rc"', _function_snippet("on_exit"))
-        console = "STEP mount-options\nSTEP register\n" + completed.stdout
+        console = "STEP mount-options up=9s\nSTEP register up=12s\n" + completed.stdout
         facts = parse_console(console)
         self.assertEqual(facts.steps, ("mount-options", "register", "claim-timeout"))
         self.assertEqual(facts.exit_code, 0)
         self.assertEqual(facts.errors, ())
         self.assertIsNone(facts.job_process)
+
+
+@unittest.skipUnless(shutil.which("bash") and shutil.which("jq"), "the head needs bash and jq")
+class BootstrapHeadTests(unittest.TestCase):
+    """Run the shipped bootstrap from its first line to the ptrace block.
+
+    ``PATH`` holds only the stubs and links to harmless tools, so no command here
+    can mount, change a firewall or shut the host down.
+    """
+
+    TOOLS = ("cat", "chmod", "cut", "date", "jq", "mktemp", "rm", "stat", "tee")
+    STUBS = ("chown", "ip6tables", "iptables", "mount", "shutdown", "sync", "systemd-run")
+    RULE = "-m owner ! --uid-owner 0 -j REJECT"
+
+    def run_head(self, *, fail="", ipv6=True):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("bin", "run", "runner", "proc/net"):
+                (root / name).mkdir(parents=True)
+            (root / "proc" / "uptime").write_text("12.34 5.67\n", encoding="utf-8")
+            if ipv6:
+                (root / "proc" / "net" / "if_inet6").touch()
+            for tool in self.TOOLS:
+                (root / "bin" / tool).symlink_to(shutil.which(tool))
+            bodies = dict.fromkeys(self.STUBS, "")
+            bodies["aws"] = "echo synthetic-token"
+            bodies["hostname"] = "echo worker"
+            bodies["forgejo-runner"] = f"echo '{{}}' > {root}/runner/.runner"
+            for name, body in bodies.items():
+                stub = root / "bin" / name
+                stub.write_text(
+                    f'#!/bin/bash\necho "{name} $*" >> {root}/calls\n{body}\n'
+                    f'[ "{name}" != "{fail}" ]\n',
+                    encoding="utf-8",
+                )
+                stub.chmod(0o755)
+            paths = {
+                "/usr/local/bin/": f"{root}/bin/",
+                "/var/lib/forgejo-runner": f"{root}/runner",
+                "/dev/ttyS0": f"{root}/console",
+                "/proc/": f"{root}/proc/",
+                "/run/": f"{root}/run/",
+            }
+            head = BOOTSTRAP.read_text(encoding="utf-8").partition("\nPTRACE_LIMITED=no\n")[0]
+            script = root / "head.sh"
+            script.write_text(
+                re.sub("|".join(map(re.escape, paths)), lambda match: paths[match[0]], head)
+                + "\nexit 0\n",
+                encoding="utf-8",
+            )
+            completed = subprocess.run(
+                ["/bin/bash", str(script)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                env={"PATH": str(root / "bin")},
+            )
+            calls = (root / "calls").read_text(encoding="utf-8").splitlines()
+            self.assertIn("shutdown -h now", calls, completed.stdout + completed.stderr)
+            self.assertTrue(any("register" in call for call in calls), calls)
+            return completed, calls, (root / "runner" / ".runner").exists()
+
+    def test_a_setup_failure_after_registration_removes_the_registration(self):
+        for command in ("chown", "iptables", "ip6tables"):
+            with self.subTest(command=command):
+                completed, _, registered = self.run_head(fail=command)
+                self.assertEqual(completed.returncode, 1)
+                self.assertIn("bootstrap exiting rc=1", completed.stdout)
+                self.assertFalse(registered)
+
+    def test_only_root_reaches_the_metadata_addresses(self):
+        ipv4 = [
+            f"iptables -I OUTPUT -d {address} {self.RULE}"
+            for address in ("169.254.169.254", "169.254.170.2")
+        ]
+        ipv6 = [f"ip6tables -I OUTPUT -d fd00:ec2::254 {self.RULE}"]
+        for enabled, expected in ((True, ipv4 + ipv6), (False, ipv4)):
+            with self.subTest(ipv6=enabled):
+                completed, calls, _ = self.run_head(ipv6=enabled)
+                self.assertEqual(completed.returncode, 0, completed.stdout)
+                self.assertEqual([call for call in calls if "tables" in call], expected)
+                self.assertIn("STEP register up=12s", completed.stdout)
+
+
+@unittest.skipUnless(shutil.which("bash") and shutil.which("jq"), "the watcher needs bash and jq")
+class SpotWatchTests(unittest.TestCase):
+    def test_a_notice_sets_the_flag_before_the_signal_and_a_404_prints_nothing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            script = f"""set -euo pipefail
+SPOT_NOTICE={root}/notice RUNNER_UUID=unknown
+hostname() {{ echo worker; }}
+sleep() {{ touch {root}/slept; }}
+end_one_job() {{ [ -e "$SPOT_NOTICE" ] && echo flag-then-signal; }}
+curl() {{
+  case "$*" in *api/token) echo token; return ;; esac
+  if [ -e {root}/slept ]; then echo '{{"action":"terminate"}}'; return; fi
+  case "$1" in *S*) echo "curl: (22) 404" >&2 ;; esac
+  return 22
+}}
+{_function_snippet("spot_watch")}
+spot_watch
+"""
+            completed = subprocess.run(
+                ["/bin/bash", "-c", script], capture_output=True, text=True, timeout=30
+            )
+            self.assertTrue((root / "slept").exists())
+        self.assertEqual(completed.stderr, "")
+        self.assertEqual(
+            completed.stdout.splitlines(),
+            [
+                "bootstrap spot-interruption action=terminate host=worker runner=unknown",
+                "flag-then-signal",
+            ],
+        )
 
 
 @unittest.skipUnless(shutil.which("bash"), "the survival check runs under bash")

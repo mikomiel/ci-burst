@@ -9,6 +9,31 @@ The version, this file and the release tag are maintained by
 conventional commits on `main`; [CONTRIBUTING.md](CONTRIBUTING.md#releases)
 owns the release boundary. Do not edit a released section by hand.
 
+## [0.16.0](https://github.com/mikomiel/ci-burst/compare/v0.15.1...v0.16.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* `ci-burst image` is no longer a command, and the loader refuses an `[image]` table like any unknown one.
+
+### Added
+
+* close an unresolved launch on evidence and accept more definite errors ([#284](https://github.com/mikomiel/ci-burst/issues/284)) ([a6fa514](https://github.com/mikomiel/ci-burst/commit/a6fa5149794d8b944af3de4437a4621cae86b29f))
+* **image:** add a script that builds and prunes worker images ([#283](https://github.com/mikomiel/ci-burst/issues/283)) ([aba5c58](https://github.com/mikomiel/ci-burst/commit/aba5c5840d04d72e558d14d574dfc2ad1d86f26c))
+
+
+### Fixed
+
+* **export:** keep the console evidence of a run when a read fails ([#286](https://github.com/mikomiel/ci-burst/issues/286)) ([697e2e9](https://github.com/mikomiel/ci-burst/commit/697e2e946748b1715d70bfbe38b46de801e01aa9))
+* isolate a failed price read and end a batch at the pass deadline ([#285](https://github.com/mikomiel/ci-burst/issues/285)) ([651753f](https://github.com/mikomiel/ci-burst/commit/651753f98feb8ed6410f68ac39f7245fd6416f2f))
+* **refresh:** clean up failed runs and stop on TERM ([#277](https://github.com/mikomiel/ci-burst/issues/277)) ([1e463f5](https://github.com/mikomiel/ci-burst/commit/1e463f5fa8e990a2dde1844261d69d114bfd6d91))
+* **runner:** close the bootstrap exit, Spot notice and timeout gaps ([#276](https://github.com/mikomiel/ci-burst/issues/276)) ([76455c8](https://github.com/mikomiel/ci-burst/commit/76455c866b707b9f60831f7ff2d8da6e16a01d44))
+
+
+### Refactor
+
+* remove the automated worker-image pipeline ([#280](https://github.com/mikomiel/ci-burst/issues/280)) ([106cde8](https://github.com/mikomiel/ci-burst/commit/106cde8b42ab3eb86a5f3cf5faaf8df3cb743f2b))
+
 ## [0.15.1](https://github.com/mikomiel/ci-burst/compare/v0.15.0...v0.15.1) (2026-12-22)
 
 

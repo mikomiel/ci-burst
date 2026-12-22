@@ -136,7 +136,7 @@ Documentation MUST NOT extend the stale-cache claim to any other cache a consume
 - **AND** it makes no claim that a stale entry is harmless
 
 ### Requirement: Rollout stays the operator's existing flow
-Rollout of a warm image MUST remain the operator flow that `deploy/runner/image/README.md` describes: create the image, create a new launch-template version, move the deployment configuration's `launch_template_version` to it, and run the toolchain check on a launched worker. A canary before that move MUST be documented as an operator obligation, and the controller MUST NOT be described as enforcing it. This change MUST NOT alter controller behaviour, IAM or the router.
+Rollout of a warm image MUST remain the operator flow that `deploy/runner/image/README.md` describes: create the image, create a new launch-template version, move the deployment configuration's `launch_template_version` to it, and run the toolchain check on a launched worker. A canary before that move MUST be documented as an operator obligation, and the controller MUST NOT be described as enforcing it.
 
 #### Scenario: A warm image is rolled out
 - **WHEN** an operator has created a warm image

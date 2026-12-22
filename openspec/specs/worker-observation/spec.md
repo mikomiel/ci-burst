@@ -309,10 +309,11 @@ The command MUST write one Prometheus textfile atomically, MUST expose counters 
 
 ### Requirement: Every input is validated before it is republished
 
-The command republishes four inputs: the instance list and its ownership tags,
-the persisted observation record, the existing event file and the ledger. Each
-MUST be accepted only when it matches its documented schema, and an invalid
-value MUST be dropped or bucketed rather than copied into an output.
+The command MUST accept the instance list and its ownership tags, the persisted
+observation record and the ledger only where each matches its documented schema,
+and MUST drop or bucket an invalid value rather than copy it into an output. The
+event file is the command's own output: a run MUST replace it whole and MUST
+carry its earlier lines forward unchanged, up to the size bound.
 
 #### Scenario: A foreign ownership tag
 - **WHEN** an owned instance carries an operation tag this deployment did not generate
@@ -322,9 +323,10 @@ value MUST be dropped or bucketed rather than copied into an output.
 - **WHEN** the record holds an identity, instance key, zone, state or exit code outside the closed vocabulary
 - **THEN** that value is dropped, the record is rebuilt, and the run continues
 
-#### Scenario: A historical event line no longer matches the schema
-- **WHEN** the existing event file holds a line that does not validate against its own kind's schema, or one that belongs to another deployment
-- **THEN** the line is dropped when the file is rewritten and the result notes the drop
+#### Scenario: Earlier event lines are carried forward
+- **WHEN** the event file holds lines from earlier runs
+- **THEN** the rewritten file holds them byte for byte, before the new lines
+- **AND** above the size bound the oldest lines are dropped whole
 
 #### Scenario: A record cannot be aged
 - **WHEN** a persisted record has no usable retention timestamp
@@ -488,7 +490,7 @@ non-terminal candidates exceed `MAX_CONSOLE_READS` (16), with
 
 ### Requirement: One writer per set of export files
 
-A deployment MUST give each set of export files (the record, the event file, the metrics textfile and the collector file the unit publishes it to) one writer: the shipped unit `ci-burst-export.service`, which systemd runs one at a time. A command run outside the unit MUST name its own record, event file and textfile and MUST NOT write the unit's collector file.
+A deployment MUST give each set of export files (the record, the event file, the metrics textfile and the collector file the unit publishes it to) one writer: the shipped unit `ci-burst-export.service`, which systemd runs one at a time. An operator who runs `export` outside the unit MUST pass their own `--state-file`, `--events-file` and `--metrics-file` and MUST NOT write the unit's collector file. The command does not check this: its first two paths default to the unit's files.
 
 #### Scenario: A manual export of the unit's files
 - **WHEN** an operator wants an export of the unit's set of export files

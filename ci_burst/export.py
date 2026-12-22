@@ -145,40 +145,6 @@ LEDGER_STATES = frozenset(NONTERMINAL + TERMINAL)
 #: zero-padded form is rejected by comparison rather than by parsing.
 EXIT_IDENTITIES = frozenset(f"exit:{status}" for status in range(256))
 
-#: Keys an event line may carry in addition to its kind schema. The key is
-#: absent when the provider reported no type, and a retained line written before
-#: the key existed has none, so it is optional rather than part of the schema.
-OPTIONAL_EVENT_KEYS = frozenset({"instance_type"})
-
-#: Events are republished from a file this command also reads. A retired line
-#: must match its exact kind schema, so each kind lists the keys it may carry;
-#: a value from another kind is a reason to drop the line, not to copy it.
-EVENT_SCHEMA = {
-    "step": frozenset({"id", "ts", "deployment", "instance", "zone", "operation", "event", "step"}),
-    "exit": frozenset({"id", "ts", "deployment", "instance", "zone", "operation", "event", "rc"}),
-    "job-process": frozenset(
-        {"id", "ts", "deployment", "instance", "zone", "operation", "event", "outcome", "rc"}
-    ),
-    "error": frozenset({"id", "ts", "deployment", "instance", "zone", "operation", "event", "kind"}),
-    "spot-interruption": frozenset(
-        {
-            "id",
-            "ts",
-            "deployment",
-            "instance",
-            "zone",
-            "operation",
-            "event",
-            "reason",
-            "action",
-            "host",
-            "runner",
-        }
-    ),
-}
-TIMESTAMP_PATTERN = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
-DEPLOYMENT_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-
 #: The step markers the shipped first-boot script emits. A name outside this set
 #: is not a marker: an image could print any `STEP ...` line, and the command
 #: publishes names, so the set has to be closed rather than pattern-matched.
@@ -1090,9 +1056,7 @@ class Exporter:
         summary.totals = dict(state["totals"])
         # Read on every save, with or without new events: an event file that exists
         # and cannot be read fails the run before it replaces a file.
-        dropped = _append_events(events_file, events, self.config.deployment)
-        if dropped and "events_pruned" not in summary.notes:
-            summary.notes.append("events_pruned")
+        _append_events(events_file, events)
         summary.new_events += len(events)
         state["console_reads"] = min(reads_before + summary.console_reads, MAX_COUNTER)
         record_text = json.dumps(state, sort_keys=True, indent=2)
@@ -1333,100 +1297,6 @@ def _events_for(instance, record, now, deployment):
     return events
 
 
-def _event_line_is_valid(event, deployment):
-    """Return True for an event this command could have written.
-
-    Total by construction: every field is type-checked before it is used, so a
-    malformed historical line is dropped rather than raising.
-    """
-    if not isinstance(event, dict):
-        return False
-    kind = event.get("event")
-    if not isinstance(kind, str) or kind not in EVENT_SCHEMA:
-        return False
-    if set(event) - OPTIONAL_EVENT_KEYS != EVENT_SCHEMA[kind]:
-        return False
-    if "instance_type" in event and _instance_type(event["instance_type"]) is None:
-        return False
-    instance = event.get("instance")
-    if not isinstance(instance, str) or not INSTANCE_PATTERN.fullmatch(instance):
-        return False
-    identity = event.get("id")
-    if not isinstance(identity, str) or not identity.startswith(instance + ":"):
-        return False
-    marker = identity[len(instance) + 1 :]
-    if not _marker_key_is_valid(marker):
-        return False
-    if _match(TIMESTAMP_PATTERN, event.get("ts")) is None:
-        return False
-    # A retained line must belong to THIS deployment: the configured name is the
-    # only deployment string this command can vouch for, and a line from another
-    # one is not this board's history.
-    if event.get("deployment") != deployment:
-        return False
-    zone = event.get("zone")
-    if zone is not None and _match(ZONE_PATTERN, zone) is None:
-        return False
-    operation = event.get("operation")
-    if operation is not None and _match(OPERATION_PATTERN, operation) is None:
-        return False
-    if kind == "step":
-        step = event.get("step")
-        return isinstance(step, str) and step in STEP_NAMES and marker == f"step:{step}"
-    if kind == "exit":
-        status = event.get("rc")
-        return type(status) is int and 0 <= status <= 255 and marker == f"exit:{status}"
-    if kind == "job-process":
-        outcome = event.get("outcome")
-        status = event.get("rc")
-        if not isinstance(outcome, str) or type(status) is not int:
-            return False
-        return marker == f"job-process:{outcome}:{status}" and marker in JOB_PROCESS_IDENTITIES
-    if kind == "spot-interruption":
-        action = event.get("action")
-        host = event.get("host")
-        runner = event.get("runner")
-        if not isinstance(action, str) or not isinstance(host, str):
-            return False
-        if runner is not None and (
-            not isinstance(runner, str) or _match(RUNNER_PATTERN, runner) is None
-        ):
-            return False
-        if event.get("reason") != "spot_interruption":
-            return False
-        if action not in SPOT_ACTIONS or _match(HOST_PATTERN, host) is None:
-            return False
-        return marker == f"spot-interruption:{action}:{host}:{runner or 'unknown'}"
-    error_kind = event.get("kind")
-    return isinstance(error_kind, str) and error_kind in KNOWN_ERROR_KINDS and marker == f"error:{error_kind}"
-
-
-def _retained_events(existing, deployment):
-    """Keep only historical lines that still match the event schema.
-
-    The file is a persisted input: this command rewrites it on every run, so
-    whatever it holds is republished. A line that no longer validates is
-    dropped rather than carried forward, and the caller reports the drop.
-    """
-    kept, dropped = [], 0
-    # A line ends at LF alone, as the caller cut it: ``splitlines`` also cuts on a
-    # bare CR and on Unicode separators, so one damaged line would be republished
-    # in part. A CRLF line still parses, because JSON whitespace includes CR.
-    for line in existing.split("\n"):
-        if not line.strip():
-            continue
-        try:
-            event = json.loads(line)
-            valid = _event_line_is_valid(event, deployment)
-        except (TypeError, ValueError, RecursionError):
-            valid = False
-        if valid:
-            kept.append(json.dumps(event, sort_keys=True))
-        else:
-            dropped += 1
-    return "".join(line + "\n" for line in kept), dropped
-
-
 def _read_event_file(path):
     """Return the bytes of the event file at ``path``, or ``None`` when there is none.
 
@@ -1448,45 +1318,31 @@ def _read_event_file(path):
         return _read_to_end(descriptor)
 
 
-def _append_events(path, events, deployment):
+def _append_events(path, events):
     """Publish new event lines, rotating the file when it outgrows its bound.
 
-    The file is rewritten atomically on each run rather than appended inode-wise:
-    a collector that reopens it by path sees a complete file, and the rewrite is
-    what makes rotation and the size bound possible. The file is a bounded
-    publication, not an unbounded WAL. Returns the number of historical lines
-    dropped because they no longer match the schema or are not UTF-8.
+    The file is replaced whole on each run (``_write_atomic``), so a collector or a
+    crash never sees a torn line, and the replacement is what makes rotation and the
+    size bound possible. The earlier lines are this command's own output and are
+    carried forward as they are. The file is a bounded publication, not an unbounded
+    WAL.
 
     The file is read on every run (``_read_event_file``). Only a missing file is
     an empty stream, and a run with no new event then writes no file. Any other
     failure to read the file fails the run here, before it replaces a file: a
     file that this run cannot read would otherwise be replaced by the lines of
-    this run alone. A line that is read but is not UTF-8 is damaged content: it
-    is dropped and counted, and the lines around it are kept.
+    this run alone.
     """
     path = Path(path)
     content = _read_event_file(path)
     if content is None and not events:
-        return 0
+        return
     lines = "".join(json.dumps(event, sort_keys=True) + "\n" for event in events)
-    # No multi-byte character holds the newline byte, so the split cuts none, and a
-    # line that does not decode costs only itself.
-    decoded, undecodable = [], 0
-    for raw in (content or b"").split(b"\n"):
-        try:
-            decoded.append(raw.decode("utf-8"))
-        except UnicodeDecodeError:
-            undecodable += 1
-    existing, dropped = _retained_events("\n".join(decoded), deployment)
-    dropped += undecodable
-    combined = existing + lines
-    encoded = combined.encode("utf-8")
-    if len(encoded) > MAX_EVENTS_BYTES:
-        tail = encoded[-MAX_EVENTS_BYTES:]
-        newline = tail.find(b"\n")
-        combined = tail[newline + 1 :].decode("utf-8", "replace") if newline >= 0 else ""
-    _write_atomic(path, combined)
-    return dropped
+    content = (content or b"") + lines.encode("utf-8")
+    if len(content) > MAX_EVENTS_BYTES:
+        tail = content[-MAX_EVENTS_BYTES:]
+        content = tail[tail.find(b"\n") + 1 :]
+    _write_atomic(path, content)
 
 
 def _write_atomic(path, content, *, times=None):

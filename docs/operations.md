@@ -221,10 +221,12 @@ python -m ci_burst export --config deployment.toml --state-file PATH \
 textfile and the collector file that the unit publishes it to) has one writer:
 the shipped unit `ci-burst-export.service`. For a manual export of that set, run
 `systemctl start ci-burst-export.service`; systemd runs one instance of the unit
-at a time, its publication step included. A `ci-burst export` command run
-outside the unit names its own `--state-file`, `--events-file` and
-`--metrics-file` and does not write the unit's collector file. Any other sharing
-is unsupported, and the guarantees of this section do not hold for it.
+at a time, its publication step included. When you run `ci-burst export`
+outside the unit, pass your own `--state-file`, `--events-file` and
+`--metrics-file`, and do not write the unit's collector file. The command does
+not check this: only `--metrics-file` is required, so a run without the other two
+writes the unit's record and event file. Any other sharing is unsupported, and
+the guarantees of this section do not hold for it.
 
 Each run opens the directory of each of its files to lock it and to sync a
 rename into it, so the exporter must be able to read each directory as well as
@@ -247,7 +249,7 @@ One JSON object per line:
 {"id":"i-0123456789abcdef0:spot-interruption:terminate:ip-10-0-0-1:0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b","ts":"...","deployment":"example","instance":"i-0123456789abcdef0","zone":"eu-central-1a","operation":"...","event":"spot-interruption","reason":"spot_interruption","action":"terminate","host":"ip-10-0-0-1","runner":"0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b"}
 ```
 
-Every event also carries `instance_type` (for example `"m8g.xlarge"`) when the provider reports the worker's instance type; the key is absent otherwise, and a retained line written before the key existed stays valid.
+Every event also carries `instance_type` (for example `"m8g.xlarge"`) when the provider reports the worker's instance type; the key is absent otherwise.
 
 `event` is `step` (a step name from the shipped script's fixed set), `exit`
 (`bootstrap exiting rc=N`), `job-process` (`bootstrap one-job <outcome> rc=N`,
@@ -463,16 +465,19 @@ candidates, live evidence cannot be covered in one run and the command refuses
 An instance without the ownership tags — a hand-launched canary — is invisible
 here on purpose; read its console directly with the provider CLI instead.
 
-Every input is validated before it is republished, because the command rewrites
-files it also reads. An ownership tag that is not one this deployment generated
-is omitted; a record, an instance key or a historical event line that no longer matches the
-schema — or that belongs to another deployment — is dropped (`state_rebuilt` or
-`events_pruned` in the result), but a damaged registration value does not drop its
-record (below); a record with no usable retention timestamp is dropped rather than
-kept forever;
-a ledger state outside the ledger's own vocabulary is counted as `invalid`
-(`ledger_state_unknown`). None of those is a failure: derived evidence that
-cannot be validated is discarded, not published.
+What the command reads from the provider, the ledger and its record is validated
+before it is published. An ownership tag that is not one this deployment generated
+is omitted; a record or an instance key that no longer matches the schema is
+dropped (`state_rebuilt` in the result), but a damaged registration value does not
+drop its record (below); a record with no usable retention timestamp is dropped
+rather than kept forever; a ledger state outside the ledger's own vocabulary is
+counted as `invalid` (`ledger_state_unknown`). None of those is a failure: derived
+evidence that cannot be validated is discarded, not published.
+
+The event file is the command's own output, and its earlier lines are not checked
+again. Each run replaces the file whole, so an interrupted run leaves no partial
+line, and carries those lines forward as they are until the size bound drops the
+oldest. Do not edit the file by hand.
 
 The same rule covers the decoding of the record. `export` refuses a record file
 that holds `NaN`, `Infinity` or `-Infinity`, or in which a JSON object names a

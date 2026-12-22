@@ -788,8 +788,6 @@ class PrerequisiteTests(unittest.TestCase):
     def test_missing_template_version_error_is_drift_via_adapter_translation(self):
         modules, ClientError = botocore_error_modules()
         with mock.patch.dict(sys.modules, modules):
-            # The adapter classifies this code as AWS_UNCERTAIN, not
-            # AWS_REFUSED; the not-found detail still proves absence.
             self.ec2.errors["describe_launch_template_versions"] = ClientError(
                 "InvalidLaunchTemplateId.VersionNotFound"
             )

@@ -61,6 +61,7 @@ python -m ci_burst status --config deployment.toml
 python -m ci_burst export --config deployment.toml --state-file observed.json --events-file worker-events.ndjson --metrics-file ci-burst.prom
 python -m ci_burst reap   --config deployment.toml [--apply]
 python -m ci_burst prune-registrations --config deployment.toml [--apply]
+python -m ci_burst close-intent --config deployment.toml --operation ID [--apply]
 ```
 
 A minimal configuration is in [docs/operations.md](docs/operations.md), which

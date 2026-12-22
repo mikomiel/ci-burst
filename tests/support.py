@@ -92,6 +92,8 @@ class FakeAws:
         self.on_owned_instances = None
         self.on_instances = None
         self.on_console_output = None
+        self.token_instances = []
+        self.spot_requests = []
 
     def _maybe_raise(self):
         if self.error is not None:
@@ -135,6 +137,14 @@ class FakeAws:
         if self.owned_instances_error is not None:
             raise self.owned_instances_error
         return list(self.instances_result)
+
+    def instances_by_token(self, client_token):
+        self.calls.append(("instances_by_token", client_token))
+        return list(self.token_instances)
+
+    def open_spot_requests(self, since):
+        self.calls.append(("open_spot_requests", since))
+        return list(self.spot_requests)
 
     def console_output(self, instance_ids, *, deadline=None):
         self._check_deadline(deadline, "GetConsoleOutput read")

@@ -122,6 +122,30 @@ A timeout or lost launch response MUST be treated as uncertain creation rather t
 - **THEN** the intent and reservation remain outstanding
 - **AND** no replacement launch is admitted
 
+#### Scenario: AWS rejects the first request with a code that proves no instance
+- **WHEN** the first request ends with a client error that AWS documents as a rejection, such as a vCPU limit, a full subnet or an unsupported type
+- **THEN** the operation is `failed` and its reservation is released
+
+#### Scenario: AWS keeps the Spot request open
+- **WHEN** the first request ends with `SpotMaxPriceTooLow`
+- **THEN** the operation is `uncertain`, because the open request can still start an instance
+
+### Requirement: Evidence-based close of an unresolved launch
+An operator command MUST close an operation without a confirmed instance only when 15 minutes have passed since its expiry and complete provider reads show no open one-time Spot request created since it and no instance, in any state, with its client token or ownership tags. Otherwise it MUST refuse with a reason and change nothing. Without `--apply` it MUST NOT write. A close MUST hold the writer lock from before the reads, charge a full worker lifetime and keep the row.
+
+#### Scenario: Nothing was launched
+- **WHEN** the wait has passed and the complete reads show neither an instance nor an open Spot request
+- **THEN** a run without `--apply` reports `would_close` and a run with it closes the operation
+- **AND** the operation no longer stops admission
+
+#### Scenario: The launch could still have an instance
+- **WHEN** the wait has not passed, a read is incomplete, an open Spot request can belong to the launch or an instance in any state does
+- **THEN** the operation keeps its state, token and reservation
+
+#### Scenario: An instance appears after the close
+- **WHEN** a later inventory shows an instance with the closed operation's tag
+- **THEN** no launch is admitted and expiry cleanup selects the instance
+
 ### Requirement: Narrow resource ownership
 Every launch MUST atomically tag its deployment, operation and expiry. Discovery and cleanup MUST select only that ownership scope. Resources with missing, contradictory or foreign ownership MUST NOT be terminated by the controller.
 
@@ -340,3 +364,29 @@ The bootstrap MUST capture the one-job runner process's exit status before its u
 - **WHEN** the lifetime `timeout` ends the runner process with 124 or 137
 - **THEN** the bootstrap emits one timeout marker with that status and exits with it
 - **AND** token cleanup, registration-file removal, sync and shutdown still run
+
+### Requirement: Offline registrations of ended workers are pruned by identity and age
+The registration prune MUST identify a registration by its id and uuid, not by its name, and MUST age it from the first time it saw that id with that uuid. It MUST delete only a registration that is ephemeral, offline, named `burst-...` and aged at least the worker lifetime plus the configured margin, and only when a second read by id shows the same uuid and still meets those conditions. It MUST delete at most the configured cap per run and MUST NOT send a delete request without `--apply`.
+
+#### Scenario: A reused name does not inherit an age
+- **WHEN** a registration with a new id appears under the name that an older registration held
+- **THEN** its age starts at its own first sight, not at the older registration's
+- **AND** the prune does not delete it until that age reaches the lifetime plus the margin
+
+#### Scenario: An old offline registration is deleted after the second read
+- **WHEN** `--apply` runs and an ephemeral, offline `burst-...` registration is aged at least the lifetime plus the margin
+- **THEN** the prune reads it again by id
+- **AND** it deletes the registration when the uuid is unchanged and skips it when the uuid differs
+
+#### Scenario: A dry run deletes nothing
+- **WHEN** the prune runs without `--apply`
+- **THEN** it reports the registrations it would delete
+- **AND** it sends no delete request
+
+### Requirement: A failure about one registration does not stop the prune
+A refused second read or delete of one registration MUST NOT stop the deletion of the other chosen registrations. The prune MUST stop early only for a refusal that every request would meet: a missing or invalid token, HTTP 401 or 403, or an unreachable server. A run with a refused read or delete MUST report it and exit non-zero.
+
+#### Scenario: One registration always refuses its deletion
+- **WHEN** `--apply` runs and the server answers the delete of the oldest candidate with HTTP 500
+- **THEN** the prune deletes the other chosen candidates
+- **AND** it reports the refused registration and exits non-zero

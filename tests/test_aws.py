@@ -485,6 +485,83 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(recorded["service"], "ec2")
         self.assertEqual(recorded["region"], "eu-central-1")
 
+    def test_a_rejected_launch_is_definite_only_for_a_code_that_proves_no_instance(self):
+        # SpotMaxPriceTooLow is not definite: AWS documents that the Spot request stays open.
+        cases = {
+            "InsufficientFreeAddressesInSubnet": False,
+            "InstanceLimitExceeded": False,
+            "InvalidAMIID.Unavailable": False,
+            "InvalidGroup.NotFound": False,
+            "InvalidLaunchTemplateId.Malformed": False,
+            "InvalidLaunchTemplateId.VersionNotFound": False,
+            "InvalidSecurityGroupID.NotFound": False,
+            "InvalidSubnetID.Malformed": False,
+            "InvalidSubnetID.NotFound": False,
+            "InvalidSubnetId.NotFound": False,
+            "OptInRequired": False,
+            "PendingVerification": False,
+            "Unsupported": False,
+            "UnsupportedOperation": False,
+            "VcpuLimitExceeded": False,
+            "SpotMaxPriceTooLow": True,
+            "IdempotentParameterMismatch": True,
+            "RequestLimitExceeded": True,
+            "InternalError": True,
+        }
+        for code, uncertain in cases.items():
+            ClientError, modules = sdk_client_error(code)
+            client = mock.Mock()
+            client.run_instances.side_effect = ClientError()
+            with self.subTest(code=code), mock.patch.dict(sys.modules, modules):
+                with self.assertRaises(ProviderRefusal) as raised:
+                    Aws(self.config, client=client).run_spot({})
+                self.assertEqual(raised.exception.uncertain, uncertain)
+                self.assertFalse(is_capacity_failure(raised.exception))
+
+    def test_the_client_token_read_covers_every_page(self):
+        def page(instance_id, **more):
+            return {"Reservations": [{"Instances": [{"InstanceId": instance_id}]}], **more}
+
+        client = mock.Mock()
+        client.describe_instances.side_effect = [page("i-1", NextToken="next"), page("i-2")]
+        found = Aws(self.config, client=client).instances_by_token("ci-burst-op")
+        self.assertEqual([item.instance_id for item in found], ["i-1", "i-2"])
+        filters = [{"Name": "client-token", "Values": ["ci-burst-op"]}]
+        self.assertEqual(
+            [call.kwargs for call in client.describe_instances.call_args_list],
+            [{"Filters": filters}, {"Filters": filters, "NextToken": "next"}],
+        )
+
+    def test_open_spot_requests_keeps_what_this_launch_could_have_left(self):
+        def moment(value):
+            return datetime.fromtimestamp(value, timezone.utc)
+
+        client = mock.Mock()
+        client.describe_spot_instance_requests.side_effect = [
+            {
+                "SpotInstanceRequests": [
+                    {"SpotInstanceRequestId": "sir-older", "CreateTime": moment(OBSERVED_AT - 1)},
+                    {"SpotInstanceRequestId": "sir-same", "CreateTime": moment(OBSERVED_AT)},
+                ],
+                "NextToken": "next",
+            },
+            {"SpotInstanceRequests": [{"SpotInstanceRequestId": "sir-undated"}]},
+        ]
+        found = Aws(self.config, client=client).open_spot_requests(OBSERVED_AT)
+        self.assertEqual(found, ["sir-same", "sir-undated"])
+        self.assertEqual(
+            client.describe_spot_instance_requests.call_args_list[0].kwargs["Filters"],
+            [{"Name": "state", "Values": ["open"]}, {"Name": "type", "Values": ["one-time"]}],
+        )
+
+    def test_an_unreadable_spot_request_response_is_not_an_empty_one(self):
+        for response in ({}, None, {"SpotInstanceRequests": [None]}, {"SpotInstanceRequests": [{}]}):
+            client = mock.Mock()
+            client.describe_spot_instance_requests.return_value = response
+            with self.subTest(response=response), self.assertRaises(ProviderRefusal) as raised:
+                Aws(self.config, client=client).open_spot_requests(0)
+            self.assertEqual(raised.exception.reason, "AWS_INVENTORY_INCOMPLETE")
+
     def test_unclassified_client_exception_is_uncertain(self):
         class RaisingClient:
             def describe_instances(self, **kwargs):

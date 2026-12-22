@@ -96,6 +96,12 @@ MAX_RESUME_AGE_SECONDS = 900
 #: stays outstanding until the record could have disappeared.
 INSTANCE_RETENTION_SECONDS = 60 * 60
 
+#: No send can start once an intent's own lifetime has elapsed. This much later the
+#: last send has also timed out and the AWS inventory shows what it created. It is
+#: also more than the host's clock can differ from the one that stamps a Spot
+#: request, because AWS rejects a signature that is further off.
+CLOSE_WAIT_SECONDS = 15 * 60
+
 #: Only a worker that is booting or running can still claim a waiting job. An
 #: operation in any other state covers none, although it can still hold a slot.
 COVERING_STATES = ("starting", "running")
@@ -220,7 +226,9 @@ class Controller:
     def _plan(self):
         self._require_record_apart_from_ledger()
         result = self._base("plan")
-        result["inventory_note"] = "apply reconciles the cloud inventory; plan reads only durable state"
+        result["inventory_note"] = (
+            "apply reconciles the cloud inventory; plan reads no instance inventory and does not resume or reconcile"
+        )
         state = self._read_state(required=False)
         result["state"] = state
         if state.get("invalid"):
@@ -267,14 +275,7 @@ class Controller:
         # writer.
         self.ledger.acquire_writer()
         try:
-            self.ledger.connect(
-                create=True,
-                backfill=(
-                    self.config.aws.max_spot_price,
-                    self.config.budget.incidental_per_hour,
-                    self.config.budget.non_compute_allowance,
-                ),
-            )
+            self.ledger.connect(create=True, backfill=self._backfill())
             if self._deadline_reached(deadline):
                 return self._deferred(result, PHASE_INVENTORY)
             account = self.aws.account_id()
@@ -507,7 +508,77 @@ class Controller:
             )
         return result
 
+    def close_intent(self, operation_id, apply=False):
+        """Close one unresolved launch once the provider shows that it left nothing.
+
+        The row stays as the record: an instance that carries its tag later is still
+        found, blocks launches and is terminated on its expiry tag. Without ``apply``
+        this is a dry run.
+        """
+        result = self._base("close-intent")
+        result["operation"] = operation_id
+        result["apply"] = bool(apply)
+        try:
+            if apply:
+                # Before the reads: no other writer may send this intent after them.
+                self.ledger.acquire_writer()
+            self.ledger.connect(create=False, read_only=not apply, backfill=self._backfill())
+            operation = self.ledger.operation(operation_id)
+            reason = self._close_refusal(operation, result)
+            if reason is not None:
+                result["decision"] = "refused"
+                result["reasons"] = [reason]
+                return result
+            if apply:
+                with self.ledger.transaction():
+                    self._settle_unretained(operation)
+                    self.ledger.set_state(operation_id, "terminal", detail="closed_no_instance")
+            result["decision"] = "closed" if apply else "would_close"
+            return result
+        finally:
+            self.ledger.close()
+
+    def _close_refusal(self, operation, result):
+        """The reason that the evidence does not allow a close, or ``None``."""
+        if operation is None:
+            return "operation_not_found"
+        if operation.state not in ("intent", "uncertain") or operation.instance_id is not None:
+            return "operation_not_unresolved"
+        if (
+            operation.region != self.config.aws.region
+            or operation.account != self.aws.account_id()
+            or self._deployment_changed(operation) is not None
+        ):
+            return SCOPE_CHANGED
+        result["closable_at"] = operation.expires_at + CLOSE_WAIT_SECONDS
+        if self.clock() < result["closable_at"]:
+            return "close_too_early"
+        # Before the instance reads: a request that is fulfilled in between then
+        # shows as an instance instead of falling between the two.
+        requests = self.aws.open_spot_requests(operation.created_at - CLOSE_WAIT_SECONDS)
+        if requests:
+            result["open_spot_requests"] = requests
+            return "spot_request_open"
+        instances = self.aws.instances_by_token(operation.client_token)
+        instances += [
+            instance
+            for instance in self.aws.owned_instances(self.config.deployment)
+            if instance.tags.get(OPERATION_TAG) == operation.id
+        ]
+        if instances:
+            result["instances"] = sorted({instance.instance_id for instance in instances})
+            return "instance_found"
+        return None
+
     # -- internals ------------------------------------------------------
+    def _backfill(self):
+        """The configured cost inputs that an upgrade of an earlier ledger records."""
+        return (
+            self.config.aws.max_spot_price,
+            self.config.budget.incidental_per_hour,
+            self.config.budget.non_compute_allowance,
+        )
+
     def _base(self, command):
         return {
             "command": command,
@@ -736,7 +807,7 @@ class Controller:
         )
 
     def _require_record_apart_from_ledger(self):
-        """Refuse a ledger that is the queue-wait record (``loads`` refuses its name) before anything opens."""
+        """Refuse a ledger that is the queue-wait record (``load`` refuses its name) before anything opens."""
         ledger = self.config.state.database
         path = ledger.parent / QUEUE_SEEN_FILE
         if self.config.controller.min_queue_wait_seconds and (

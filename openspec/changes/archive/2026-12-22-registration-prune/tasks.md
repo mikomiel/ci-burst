@@ -1,5 +1,8 @@
 # Tasks
 
+Archived 2026-12-22. The open live and operator tasks are tracked in
+https://github.com/mikomiel/ci-burst/issues/273.
+
 Sections 1 and 2 are product-source tasks. Section 3 is operator work: it needs its own
 approval, and no source task stands in for it.
 

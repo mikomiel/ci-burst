@@ -34,17 +34,12 @@ operation's stored lifetime.
 - **THEN** its cost uses the higher of the configured maximum and the frozen request `MaxPrice`
 - **AND** a row without a recorded incidental rate uses the configured rate
 
-#### Scenario: The accepted price was not recorded
-- **WHEN** an operation has no recorded price
-- **THEN** its cost is computed at the configured maximum price
-- **AND** the estimate over-states rather than under-states the charge
-
 ### Requirement: Settlement
 
 An operation that reaches a terminal state MUST be settled exactly once, and a
 stored settled cost MUST NOT be rewritten by a later reconcile, retry or
-configuration change. An instance that aged out unobserved MUST be settled at a
-full configured lifetime at its recorded price, or at the frozen request
+configuration change. An instance that aged out unobserved MUST be settled at its
+full stored lifetime at its recorded price, or at the frozen request
 `MaxPrice` when none was recorded. A definite pre-launch failure MUST settle at
 zero.
 
@@ -55,7 +50,7 @@ zero.
 
 #### Scenario: An instance ages out unobserved
 - **WHEN** the provider no longer returns an instance after the retention window
-- **THEN** the operation is settled at its full configured lifetime
+- **THEN** the operation is settled at its full stored lifetime
 - **AND** the settlement uses the frozen request `MaxPrice` when no price was recorded
 - **AND** it is not treated as a zero-cost launch
 

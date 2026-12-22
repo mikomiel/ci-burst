@@ -13,7 +13,7 @@ visible as an event rather than as a stalled queue.
 The command MUST read evidence only from the provider console of instances that carry this
 deployment's ownership tags. It MUST NOT call the queue interface, hold a queue
 credential, or mutate any provider resource. It MUST bound one run at a small fixed number
-of console reads and a fixed number of bytes per console.
+of console reads and a fixed number of bytes per console, and keep the end of a longer one.
 
 #### Scenario: Owned instances are observed
 - **WHEN** the deployment owns instances and the command runs
@@ -29,6 +29,32 @@ of console reads and a fixed number of bytes per console.
 #### Scenario: An instance ages out
 - **WHEN** the provider no longer knows one of the owned instance identifiers
 - **THEN** that instance is skipped without failing the run
+
+#### Scenario: A console is longer than the byte bound
+- **WHEN** the text of a console exceeds the bound
+- **THEN** the command reads its last bytes, where the markers of a worker's end are
+
+### Requirement: A refused read costs only its own worker
+
+The run MUST read each console by itself, start no first read after a fixed time bound and publish the reads that answered. It MUST refuse and write nothing when no first read answers. A record MUST hold in `console` what the last read of its worker gave: `read` for text, `empty` for none, `failed` for a refused or unanswered read. A failed read MUST NOT create a record or remove an earlier observation. An absent marker MUST NOT be taken as proof that nothing happened.
+
+#### Scenario: One first read is refused
+- **WHEN** the provider refuses one first read of a run and answers another
+- **THEN** the run publishes the answered read and reports `console_read_failed` and `console_read_deferred`
+- **AND** a record that the refused worker already has holds `failed` and keeps its markers
+
+#### Scenario: First reads are slow
+- **WHEN** the time bound of the first reads ends before every first read has started
+- **THEN** the run publishes the answered reads and reports `console_read_deferred`
+
+#### Scenario: No first read answers
+- **WHEN** the provider refuses every first read of a run
+- **THEN** the command refuses with the provider's reason
+- **AND** it writes no event, record or metrics file
+
+#### Scenario: An answer without text
+- **WHEN** the provider answers a read with no console text
+- **THEN** the record holds `empty`
 
 ### Requirement: Closed marker vocabulary
 The command MUST recognise only a closed vocabulary of console markers and fixed failure kinds. The process marker MUST NOT be read as a Forgejo job verdict. No console text MAY be published, so truncation MUST NOT be used as redaction.
@@ -258,22 +284,28 @@ The command MUST persist what it has already emitted, MUST prune those per-insta
 
 ### Requirement: Stable metrics textfile
 
-The command MUST write one Prometheus textfile atomically, MUST expose counters
-that do not fall when an instance terminates or when a per-instance record
-expires, and MUST expose a per-run timestamp that a consumer can use to detect a
-stopped exporter. Cumulative counters MUST be persisted separately from the
-expiring per-instance records.
+The command MUST write one Prometheus textfile atomically, MUST expose counters that do not fall when an instance terminates or when a per-instance record expires, and MUST expose a per-run timestamp that a consumer can use to detect a stopped exporter. Cumulative counters MUST be persisted separately from the expiring per-instance records. When the ledger is readable, the textfile MUST also expose cost gauges.
+
+#### Scenario: The ledger is readable
+- **WHEN** the ledger can be read
+- **THEN** the textfile MUST expose tracked spend, forward commitment, allowance and remaining allowance as gauges in micro-units of currency
 
 #### Scenario: A successful run
 - **WHEN** the command completes
 - **THEN** the textfile names the deployment on every series
 - **AND** the run timestamp reflects that run
 - **AND** launches and registrations are counters
+- **AND** spend, commitment, allowance and remaining allowance are gauges
 
 #### Scenario: A record expires
 - **WHEN** a per-instance record passes the retention window
 - **THEN** the record is pruned
 - **AND** the cumulative counters keep the contribution it made
+
+#### Scenario: The ledger is absent or unreadable
+- **WHEN** the ledger cannot be read
+- **THEN** the cost gauges are omitted and the run reports that the ledger was omitted
+- **AND** the worker counters and the run timestamp are still published
 
 #### Scenario: The write fails
 - **WHEN** the textfile cannot be replaced
@@ -281,10 +313,11 @@ expiring per-instance records.
 
 ### Requirement: Every input is validated before it is republished
 
-The command republishes four inputs: the instance list and its ownership tags,
-the persisted observation record, the existing event file and the ledger. Each
-MUST be accepted only when it matches its documented schema, and an invalid
-value MUST be dropped or bucketed rather than copied into an output.
+The command MUST accept the instance list and its ownership tags, the persisted
+observation record and the ledger only where each matches its documented schema,
+and MUST drop or bucket an invalid value rather than copy it into an output. The
+event file is the command's own output: a run MUST replace it whole and MUST
+carry its earlier lines forward unchanged, up to the size bound.
 
 #### Scenario: A foreign ownership tag
 - **WHEN** an owned instance carries an operation tag this deployment did not generate
@@ -294,9 +327,10 @@ value MUST be dropped or bucketed rather than copied into an output.
 - **WHEN** the record holds an identity, instance key, zone, state or exit code outside the closed vocabulary
 - **THEN** that value is dropped, the record is rebuilt, and the run continues
 
-#### Scenario: A historical event line no longer matches the schema
-- **WHEN** the existing event file holds a line that does not validate against its own kind's schema, or one that belongs to another deployment
-- **THEN** the line is dropped when the file is rewritten and the result notes the drop
+#### Scenario: Earlier event lines are carried forward
+- **WHEN** the event file holds lines from earlier runs
+- **THEN** the rewritten file holds them byte for byte, before the new lines
+- **AND** above the size bound the oldest lines are dropped whole
 
 #### Scenario: A record cannot be aged
 - **WHEN** a persisted record has no usable retention timestamp
@@ -368,7 +402,7 @@ that refuses MUST NOT count a worker. A record MUST add at most one to each coun
 - **THEN** the worker is counted as unregistered once
 
 #### Scenario: An ended worker is missing from one inventory
-- **WHEN** the provider omits an ended worker from one inventory, lists it again, and its console then shows the registration
+- **WHEN** the provider omits an ended worker from one inventory within one hour of its last read, lists it again, and its console then shows the registration
 - **THEN** the worker is counted as registered and not as unregistered
 
 #### Scenario: A worker disappears before a final state was read
@@ -460,7 +494,7 @@ non-terminal candidates exceed `MAX_CONSOLE_READS` (16), with
 
 ### Requirement: One writer per set of export files
 
-A deployment MUST give each set of export files (the record, the event file, the metrics textfile and the collector file the unit publishes it to) one writer: the shipped unit `ci-burst-export.service`, which systemd runs one at a time. A command run outside the unit MUST name its own record, event file and textfile and MUST NOT write the unit's collector file.
+A deployment MUST give each set of export files (the record, the event file, the metrics textfile and the collector file the unit publishes it to) one writer: the shipped unit `ci-burst-export.service`, which systemd runs one at a time. An operator who runs `export` outside the unit MUST pass their own `--state-file`, `--events-file` and `--metrics-file` and MUST NOT write the unit's collector file. The command does not check this: its first two paths default to the unit's files.
 
 #### Scenario: A manual export of the unit's files
 - **WHEN** an operator wants an export of the unit's set of export files

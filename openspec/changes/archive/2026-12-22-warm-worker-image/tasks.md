@@ -1,5 +1,8 @@
 # Tasks
 
+Archived 2026-12-22. The open live and operator tasks are tracked in
+https://github.com/mikomiel/ci-burst/issues/273.
+
 Sections 1 to 5 are product-source tasks. They authorize no deployment, no
 credential, no image creation and no launch-template change. Section 6 lists the
 operator steps that need their own approval, and no source task stands in for

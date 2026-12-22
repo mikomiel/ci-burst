@@ -1,5 +1,14 @@
 # Proposal
 
+## Withdrawn
+
+Withdrawn on 2026-12-22 by operator decision. ci-burst deleted the pipeline.
+It was never enabled, its modules were 41% of the package, and the warm cache
+that it builds measured 1% to 11% shorter jobs in one sample. The delta specs of
+this change were never synced to `openspec/specs/`. The
+[manual runbook](../../../../docs/warm-image.md#manual-runbook) remains. The rest
+of this directory is the record of the withdrawn design.
+
 ## Why
 
 The warm worker image is built by hand. An operator makes a source archive,

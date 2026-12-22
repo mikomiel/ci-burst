@@ -1,0 +1,328 @@
+"""Contract tests for ``deploy/runner/image/worker_image.py``.
+
+The EC2 boundary is a fake that keeps instances and images in memory. When the
+SDK is installed, every call is also checked against the SDK's own request model.
+"""
+
+import contextlib
+import fcntl
+import gzip
+import importlib.util
+import io
+import random
+import tempfile
+import unittest
+from datetime import datetime
+from pathlib import Path
+from unittest import mock
+
+from support import write_config
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "deploy" / "runner" / "image" / "worker_image.py"
+spec = importlib.util.spec_from_file_location("worker_image", SCRIPT)
+worker_image = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(worker_image)
+
+HAS_SDK = importlib.util.find_spec("boto3") is not None
+DIGEST = "ab" * 32
+OWNER = {"Key": "ci-burst:image-deployment", "Value": "test-deployment"}
+WARM_ENV = {
+    "WARM_SRC_URL": "https://source.invalid/a.tar.gz?token=synthetic",
+    "WARM_SRC_SHA256": DIGEST,
+    "WARM_COMMANDS": "first 'quoted'\nsecond",
+    "WARM_GATE_COMMAND": "gate",
+    "UNRELATED": "not-for-the-builder",
+}
+WARM_READY = ["WARM ok gate secs=22", f"WARM_SOURCE_SHA256 {DIGEST}", "IMAGE_READY"]
+
+
+class FakeEc2:
+    def __init__(self):
+        self.calls = []
+        self.versions = {3: "ami-pinned", 4: "ami-next"}
+        self.images = [{"ImageId": "ami-pinned", "RootDeviceName": "/dev/xvda", "Tags": []}]
+        self.builders = {}
+        self.consoles = [WARM_READY]
+        self.fail = {}
+        self.snapshot_result = "success"
+
+    def __getattr__(self, name):
+        if not hasattr(FakeEc2, f"on_{name}"):
+            raise AttributeError(name)
+
+        def call(**kwargs):
+            self.calls.append((name, kwargs))
+            if name in self.fail:
+                raise self.fail[name]
+            return getattr(self, f"on_{name}")(**kwargs)
+
+        return call
+
+    def names(self):
+        return [name for name, _ in self.calls]
+
+    def arguments(self, wanted):
+        return next(kwargs for name, kwargs in self.calls if name == wanted)
+
+    def get_waiter(self, name):
+        waiter = mock.Mock()
+        if name in self.fail:
+            waiter.wait.side_effect = self.fail[name]
+        return waiter
+
+    def on_describe_launch_template_versions(self, LaunchTemplateName, Versions):
+        return {
+            "LaunchTemplateVersions": [
+                {"VersionNumber": number, "LaunchTemplateData": {"ImageId": image}}
+                for number, image in self.versions.items()
+                if str(number) in Versions
+            ]
+        }
+
+    def on_describe_images(self, ImageIds=None, Owners=None, Filters=None):
+        if ImageIds:
+            return {"Images": [image for image in self.images if image["ImageId"] in ImageIds]}
+        assert Filters == [{"Name": f"tag:{OWNER['Key']}", "Values": [OWNER["Value"]]}]
+        return {"Images": [image for image in self.images if OWNER in image["Tags"]]}
+
+    def on_describe_instances(self, Filters=None, InstanceIds=None):
+        found = [
+            {"InstanceId": name, "State": {"Name": state}}
+            for name, state in self.builders.items()
+            if (name in InstanceIds if InstanceIds else state in Filters[1]["Values"])
+        ]
+        return {"Reservations": [{"Instances": found}]}
+
+    def on_run_instances(self, **kwargs):
+        self.builders["i-new"] = "running"
+        return {"Instances": [{"InstanceId": "i-new"}]}
+
+    def on_get_console_output(self, InstanceId, Latest):
+        lines = self.consoles.pop(0) if len(self.consoles) > 1 else self.consoles[0]
+        return {"Output": "\r\n".join(lines)} if lines else {}
+
+    def on_terminate_instances(self, InstanceIds):
+        self.builders.update(dict.fromkeys(InstanceIds, "terminated"))
+
+    def on_create_image(self, **kwargs):
+        return {"ImageId": "ami-new"}
+
+    def on_create_launch_template_version(self, **kwargs):
+        return {"LaunchTemplateVersion": {"VersionNumber": 5}}
+
+    def on_deregister_image(self, ImageId, DeleteAssociatedSnapshots):
+        self.images = [image for image in self.images if image["ImageId"] != ImageId]
+        return {"DeleteSnapshotResults": [{"SnapshotId": "snap-1", "ReturnCode": self.snapshot_result}]}
+
+
+@unittest.skipUnless(HAS_SDK, "boto3 is not installed")
+class ScriptCase(unittest.TestCase):
+    config = None
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = write_config(directory.name, config=self.config)
+        self.ec2 = FakeEc2()
+        for target in ("time.sleep", "signal.signal"):
+            patcher = mock.patch(target)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def run_script(self, *argv, environ=WARM_ENV):
+        self.out = io.StringIO()
+        with contextlib.redirect_stdout(self.out), contextlib.redirect_stderr(self.out):
+            code = worker_image.main(["--config", str(self.path), *argv], ec2=self.ec2, environ=environ)
+        self.assert_calls_fit_the_sdk()
+        return code
+
+    def assert_calls_fit_the_sdk(self):
+        import boto3
+        from botocore.validate import validate_parameters
+
+        client = boto3.client(
+            "ec2", region_name="eu-central-1", aws_access_key_id="x", aws_secret_access_key="x"
+        )
+        for name, kwargs in self.ec2.calls:
+            if name == "run_instances":
+                kwargs = {**kwargs, "UserData": ""}  # the SDK encodes the bytes before it validates
+            model = client.meta.service_model.operation_model(client.meta.method_to_api_mapping[name])
+            validate_parameters(kwargs, model.input_shape)
+
+
+class BuildTests(ScriptCase):
+    NETWORK = ("--instance-type", "m9g.xlarge", "--subnet-id", "subnet-1", "--security-group-id", "sg-1")
+
+    def build(self, recipe="warm", *extra, environ=WARM_ENV):
+        return self.run_script("build", recipe, *self.NETWORK, *extra, environ=environ)
+
+    def assertFailedClean(self, code):
+        self.assertEqual(code, 1, self.out.getvalue())
+        self.assertNotIn("create_launch_template_version", self.ec2.names())
+        self.assertNotIn("running", self.ec2.builders.values())
+
+    def test_a_ready_builder_becomes_an_unused_version_and_is_terminated(self):
+        self.assertEqual(self.build(), 0, self.out.getvalue())
+        launch = self.ec2.arguments("run_instances")
+        self.assertEqual(launch["ImageId"], "ami-pinned")
+        self.assertEqual(launch["InstanceInitiatedShutdownBehavior"], "terminate")
+        self.assertTrue(launch["BlockDeviceMappings"][0]["Ebs"]["DeleteOnTermination"])
+        self.assertNotIn("IamInstanceProfile", launch)
+        for kwargs in (launch, self.ec2.arguments("create_image")):
+            for tagged in kwargs["TagSpecifications"]:
+                self.assertIn(OWNER, tagged["Tags"])
+                self.assertIn({"Key": "warm-source-sha256", "Value": DIGEST}, tagged["Tags"])
+                # The controller would count and reap an instance with its own tags.
+                self.assertFalse([t for t in tagged["Tags"] if t["Key"] in ("ci-burst:managed", "ci-burst:deployment")])
+        version = self.ec2.arguments("create_launch_template_version")
+        self.assertEqual((version["SourceVersion"], version["LaunchTemplateData"]), ("3", {"ImageId": "ami-new"}))
+        self.assertEqual(self.ec2.builders, {"i-new": "terminated"})
+        self.assertIn("workers still use version 3", self.out.getvalue())
+
+    def test_the_user_data_is_the_recipe_with_its_quoted_inputs(self):
+        self.build()
+        text = gzip.decompress(self.ec2.arguments("run_instances")["UserData"]).decode()
+        self.assertTrue(text.startswith("#!/bin/bash\nexport WARM_SRC_URL="))
+        self.assertIn("export WARM_COMMANDS='first '\"'\"'quoted'\"'\"'\nsecond'\n", text)
+        self.assertNotIn("UNRELATED", text)
+        shipped = (SCRIPT.parent / "warm-cache.sh").read_text(encoding="utf-8")
+        self.assertTrue(text.endswith(shipped.split("\n", 1)[1]))
+        self.assertNotIn("token=synthetic", self.out.getvalue())
+
+    def test_a_marker_with_the_kernel_and_cloud_init_prefix_is_accepted(self):
+        self.ec2.consoles = [None, [f"[  279.87] cloud-init[671]: {line}" for line in WARM_READY]]
+        self.assertEqual(self.build(), 0, self.out.getvalue())
+
+    def test_a_console_without_every_proof_makes_no_image(self):
+        framed = [f"  | {line}" for line in WARM_READY]
+        cases = {
+            "no gate": WARM_READY[1:],
+            "another source": [WARM_READY[0], f"WARM_SOURCE_SHA256 {'cd' * 32}", "IMAGE_READY"],
+            "framed consumer output": framed,
+            "prefixed consumer output": [f"cloud-init[1]: {line}" for line in framed],
+            "a failure after the marker": [*WARM_READY, "warm exiting rc=1; no image"],
+        }
+        for label, console in cases.items():
+            with self.subTest(label), mock.patch("time.monotonic", side_effect=[0, *[1e9] * 9]):
+                self.ec2 = FakeEc2()
+                self.ec2.consoles = [console]
+                self.assertFailedClean(self.build())
+                self.assertNotIn("create_image", self.ec2.names())
+
+    def test_a_builder_that_ends_early_fails_the_build(self):
+        self.ec2.consoles = [["STEP inputs ok"]]
+        self.ec2.on_run_instances = lambda **_: self.ec2.builders.update({"i-new": "terminated"}) or {
+            "Instances": [{"InstanceId": "i-new"}]
+        }
+        self.assertFailedClean(self.build())
+        self.assertIn("builder is terminated", self.out.getvalue())
+
+    def test_any_failure_leaves_no_builder_and_no_image(self):
+        from botocore.exceptions import ClientError
+
+        error = ClientError({"Error": {"Code": "Synthetic", "Message": "refused"}}, "Synthetic")
+        for step in ("instance_running", "get_console_output", "create_image", "image_available"):
+            with self.subTest(step):
+                self.ec2 = FakeEc2()
+                self.ec2.fail = {step: error}
+                self.assertFailedClean(self.build())
+                self.assertEqual("deregister_image" in self.ec2.names(), step == "image_available")
+        with self.subTest("an interrupt"):
+            self.ec2 = FakeEc2()
+            self.ec2.fail = {"image_available": KeyboardInterrupt()}
+            with self.assertRaises(KeyboardInterrupt):
+                self.build()
+            self.assertEqual(self.ec2.builders, {"i-new": "terminated"})
+            self.assertIn("deregister_image", self.ec2.names())
+
+    def test_a_builder_that_a_killed_run_left_is_terminated_before_the_launch(self):
+        self.ec2.builders = {"i-old": "running"}
+        self.assertEqual(self.build(), 0, self.out.getvalue())
+        self.assertLess(self.ec2.names().index("terminate_instances"), self.ec2.names().index("run_instances"))
+        self.assertEqual(self.ec2.builders["i-old"], "terminated")
+
+    def test_a_missing_or_oversized_input_refuses_before_any_call(self):
+        noise = "".join(random.Random(1).choices("abcdefghijklmnopqrstuvwxyz0123456789", k=20000))
+        cases = [{**WARM_ENV, name: ""} for name in WARM_ENV if name.startswith("WARM_")]
+        for environ in [*cases, {**WARM_ENV, "WARM_COMMANDS": noise}]:
+            self.assertEqual(self.build(environ=environ), 1)
+        self.assertEqual(self.build("base", environ={}), 1)
+        self.assertEqual(self.ec2.calls, [])
+
+    def test_the_base_recipe_needs_its_own_probe_result(self):
+        environ = {"RUFF_VERSION": "0.17.4"}
+        self.ec2.consoles = [["PROBE end have=33 miss=0", "IMAGE_READY"]]
+        self.assertEqual(self.build("base", environ=environ), 1)
+        self.assertIn("--base-image", self.out.getvalue())
+        self.assertEqual(self.build("base", "--base-image", "ami-pinned", environ=environ), 0, self.out.getvalue())
+        self.assertNotIn("warm-source-sha256", str(self.ec2.calls))
+
+    def test_only_one_run_holds_the_configuration(self):
+        with open(self.path, "rb") as other:
+            fcntl.flock(other, fcntl.LOCK_EX)
+            self.assertEqual(self.build(), 1)
+            self.assertEqual(self.run_script("prune", "--apply"), 1)
+        self.assertEqual(self.ec2.calls, [])
+
+
+class PruneTests(ScriptCase):
+    config = {
+        "aws": {
+            "availability_zones": [
+                {"zone": "eu-central-1a", "subnet_id": "subnet-0123456789abcdef0"},
+                {"zone": "eu-central-1b", "subnet_id": "subnet-0123456789abcdef1", "launch_template_version": 4},
+            ]
+        }
+    }
+
+    def setUp(self):
+        super().setUp()
+        self.ec2.versions[2] = "ami-rollback"
+        order = ["ami-foreign", "ami-pinned", "ami-next", "ami-rollback", "ami-old", "ami-new1", "ami-new2", "ami-failed"]
+        self.ec2.images = [
+            {
+                "ImageId": name,
+                "Name": name,
+                "CreationDate": datetime(2026, 12, day).isoformat(),
+                "State": "failed" if name == "ami-failed" else "available",
+                "Tags": [] if name == "ami-foreign" else [OWNER],
+            }
+            for day, name in enumerate(order, 1)
+        ]
+
+    def left(self):
+        return {image["ImageId"] for image in self.ec2.images}
+
+    def test_a_dry_run_lists_and_deletes_nothing(self):
+        self.assertEqual(self.run_script("prune", "--keep", "2"), 0, self.out.getvalue())
+        self.assertNotIn("deregister_image", self.ec2.names())
+        self.assertIn("would delete ami-old", self.out.getvalue())
+        self.assertIn("keep ami-next ami-next (pinned)", self.out.getvalue())
+
+    def test_apply_keeps_every_pin_the_newest_and_images_of_others(self):
+        self.assertEqual(self.run_script("prune", "--keep", "2", "--pin", "2", "--apply"), 0, self.out.getvalue())
+        self.assertEqual(
+            self.left(), {"ami-foreign", "ami-pinned", "ami-next", "ami-rollback", "ami-new1", "ami-new2"}
+        )
+        self.assertTrue(self.ec2.arguments("deregister_image")["DeleteAssociatedSnapshots"])
+
+    def test_an_unknown_pin_refuses_every_deletion(self):
+        cases = {"missing version": {3: "ami-pinned"}, "indirect image": {3: "ami-pinned", 4: "resolve:ssm:x"}}
+        for label, versions in cases.items():
+            with self.subTest(label):
+                self.ec2.versions = versions
+                self.assertEqual(self.run_script("prune", "--apply"), 1)
+                self.assertIn("version 4", self.out.getvalue())
+        self.path.unlink()
+        self.assertEqual(self.run_script("prune", "--apply"), 1)
+        self.assertNotIn("deregister_image", self.ec2.names())
+
+    def test_a_snapshot_that_stays_is_named_and_fails_the_command(self):
+        self.ec2.snapshot_result = "client-error"
+        self.assertEqual(self.run_script("prune", "--keep", "2", "--apply"), 1)
+        self.assertIn("SNAPSHOTS NOT DELETED: snap-1", self.out.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -149,6 +149,27 @@ class SharedPolicyTests(unittest.TestCase):
             self.assertTrue(iam_authority_problems({"Statement": [good, copy.deepcopy(good)]}))
 
 
+class ImageBuildPolicyTests(unittest.TestCase):
+    READS = {"ec2:DescribeInstances", "ec2:DescribeImages", "ec2:DescribeLaunchTemplateVersions"}
+
+    def test_every_write_is_scoped_to_the_ownership_tag_or_a_named_resource(self):
+        for statement in statements(load(POLICY_DIR / "image-build-policy.json")):
+            with self.subTest(sid=statement["Sid"]):
+                if set(actions(statement)) <= self.READS or statement["Effect"] == "Deny":
+                    continue
+                keys = {key for test in statement.get("Condition", {}).values() for key in test}
+                tagged = any(key.endswith("Tag/ci-burst:image-deployment") for key in keys)
+                named = not any(resource == "*" or resource.endswith("/*") for resource in resources(statement))
+                self.assertTrue(tagged or named or statement["Sid"] == "UseTheBuilderNetwork")
+
+    def test_a_builder_cannot_get_an_instance_profile(self):
+        policy = load(POLICY_DIR / "image-build-policy.json")
+        deny = next(s for s in statements(policy) if s["Effect"] == "Deny")
+        self.assertEqual(deny["Action"], "ec2:RunInstances")
+        self.assertEqual(deny["Condition"], {"Null": {"ec2:InstanceProfile": "false"}})
+        self.assertNotIn("iam:PassRole", [action for s in statements(policy) for action in actions(s)])
+
+
 class ControllerHasNoIamClientTests(unittest.TestCase):
     def test_package_constructs_no_iam_client(self):
         sources = sorted(PACKAGE.rglob("*.py"))

@@ -7,6 +7,7 @@ old launch-template version.
 | File | Purpose |
 |---|---|
 | [`provision.sh`](provision.sh) | The build recipe: OS packages, the pinned toolchain, the unprivileged runner account and a post-install inventory check. Run it as root on a fresh Debian 13 arm64 builder. |
+| [`worker_image.py`](worker_image.py) | The command a person runs from a checkout: `build base` and `build warm` make an image and a launch-template version from the two recipes, `prune` deletes old images. It never changes which version workers use. |
 | [`warm-cache.sh`](warm-cache.sh) | Optional warm-cache layer, run as the user data of a builder launched from the current worker image. It warms the job account's cache from a consumer's source archive and commands and prints `IMAGE_READY`. [`docs/warm-image.md`](../../../docs/warm-image.md) owns the runbook and the examples. |
 | [`../cache-env.sh`](../cache-env.sh) | The one definition of the job-account cache environment. `provision.sh` installs a byte-identical copy at `/etc/ci-burst/cache-env.sh`, and a test fails when `bootstrap.sh`, `provision.sh` or `warm-cache.sh` differs from it. |
 | [`../bootstrap.sh`](../bootstrap.sh) | The recorded deployment's captured runtime user data, published as its launch-template version. It installs nothing; it reads the registration token, registers one ephemeral runner, runs one job and terminates. |
@@ -99,9 +100,9 @@ that sets the version.
 ### Optional warm layer
 
 [`warm-cache.sh`](warm-cache.sh) installs no package and no tool. It creates the
-cache directory `/var/lib/forgejo-runner/cache` (lines 324-325). It runs the
-consumer's warm commands as the `runner` account (lines 327-331). The clean-up
-then keeps only that directory in the runner home (lines 339-351).
+cache directory `/var/lib/forgejo-runner/cache`. It runs the
+consumer's warm commands as the `runner` account. The clean-up
+then keeps only that directory in the runner home.
 
 What the warm commands leave in the cache is consumer-defined, so this section
 lists none of it. Warm-layer contents are not on the list above, so a job may not
@@ -161,53 +162,33 @@ build resolved; it does not make a later build resolve the same set.
 A build that cannot write the file exits non-zero and never prints
 `IMAGE_READY`, so a ready builder is one whose inputs were recorded. The file
 stays inside the image; the recipe sends it nowhere. Qualification remains
-operator-run: [Build](#build) step 5 checks the toolchain on a launched worker,
+operator-run: [Build](#build) step 3 checks the toolchain on a launched worker,
 and this file records what was installed, not that the check passed.
 
 ## Build
 
-1. Launch a disposable builder matching the worker architecture — a fresh
-   Debian 13 arm64 instance satisfies the recipe's base-image prerequisite — in
-   the deployment's subnet with
-   `InstanceInitiatedShutdownBehavior=terminate` and delete-on-termination
-   storage. The recipe's watchdog and EXIT trap run `shutdown -h now`; with the
-   default `stop`, a finished or failed build would stop the instance and keep
-   its volume instead of disappearing. The provision script needs no Forgejo
-   credential and no instance profile; the worker's registration is the runtime
-   bootstrap's job, after the image is published.
-2. Build the user data with the ruff pin prepended, publish it, and wait for
-   `IMAGE_READY` on the serial console:
+1. Choose the ruff release this image should carry and a Debian 13 arm64 base image
+   with cloud-init, and build. The [runbook](../../../docs/warm-image.md#3-build-the-image)
+   describes the credentials, the network options and the failure behaviour, which are
+   the same for both recipes.
 
    ```sh
-   sed '1a export RUFF_VERSION=0.17.4' deploy/runner/image/provision.sh \
-     > /tmp/worker-image-user-data.sh
+   RUFF_VERSION=0.17.4 uv run python deploy/runner/image/worker_image.py \
+     --config <deployment.toml> --profile <your-profile> \
+     build base --base-image <debian-image-id> \
+     --instance-type <instance-type> --subnet-id <subnet-id> \
+     --security-group-id <security-group-id> --volume-gib <size-gib>
    ```
 
-   Keep the `#!/bin/bash` shebang on line 1; the inserted `export` must follow
-   it, or cloud-init runs the user data with `/bin/sh` and the recipe's process
-   substitution fails.
-
-   Choose the ruff release this image should carry; the example above uses
-   0.17.4, and 0.17.3 reproduces the recorded 2026-11-10 image. The script
-   prints `STEP` markers and a `PROBE end have=N miss=M` line; any `MISS` fails
-   the build. The 3600 s watchdog and the EXIT trap run `shutdown -h now`; with
-   the launch behaviour above that terminates the builder, so snapshot it while
-   it is still running.
-3. Create the image without rebooting the builder:
-
-   ```sh
-   aws ec2 create-image --instance-id <builder> \
-     --name "ci-burst-worker-arm64-<YYYYMMDD-HHMM>" \
-     --description "ci-burst worker: Debian 13 arm64, pinned toolchain" \
-     --no-reboot
-   ```
-
-4. Create a new launch-template version from the current one with the new
-   `ImageId`. Keep the production pin on the current version. If you keep the
-   recorded bootstrap, the user data is unchanged: [`../bootstrap.sh`](../bootstrap.sh)
-   is the published bytes. A different bootstrap is your own fork; see
-   § Deployment-specific provenance.
-5. In an [isolated canary](../../../docs/warm-image.md#canary-and-cutover) of
+   The recipe prints `STEP` markers and a `PROBE end have=N miss=M` line; any `MISS`
+   fails the build. Its EXIT trap and 3600 s watchdog run `shutdown -h now`, which
+   terminates the builder.
+2. The command prints the number of a new launch-template version, a copy of the
+   pinned version with only `ImageId` changed. Keep the production pin on the current
+   version. The user data is unchanged: if you keep the recorded bootstrap,
+   [`../bootstrap.sh`](../bootstrap.sh) is the published bytes. A different bootstrap
+   is your own fork; see § Deployment-specific provenance.
+3. In an [isolated canary](../../../docs/warm-image.md#canary-and-cutover) of
    the new image, run the toolchain checks in the
    [pilot checklist](../../../docs/pilot-checklist.md#1-image-and-template) as
    `runner`. After the canary passes, record the current launch-template
@@ -227,22 +208,13 @@ consumer's jobs would download, as one more layer on a finished image;
 [`docs/warm-image.md`](../../../docs/warm-image.md) owns its inputs, runbook and
 examples, and this section only places it in the build flow above.
 
-- **Same builder contract.** Launch the builder with
-  `InstanceInitiatedShutdownBehavior=terminate` and delete-on-termination
-  storage, with no instance profile. The script arms its lifetime timer first and
-  runs `shutdown -h now` after a failed build, as `provision.sh` does, so the
-  default `stop` would again keep a failed builder and its volume.
-- **Same snapshot rule.** On success the script prints `IMAGE_READY` and stays up
-  for a bounded snapshot window (default 1800 s, at most 3600 s) instead of
-  powering off, so [Build](#build) step 3 applies unchanged: create the image
-  while the builder is running. `provision.sh` idles for up to 7200 s but its
-  3600 s watchdog ends the builder sooner; the warm script's window is explicit
-  and its lifetime timer is the outer bound.
+- **Same command.** `worker_image.py build warm` launches the builder with the same
+  settings, waits for the same marker and makes the version the same way.
 - **Different base.** The builder starts from the current worker image, not a
-  fresh Debian instance, and the script needs no `RUFF_VERSION` or other pin.
+  fresh Debian instance, and the recipe needs no `RUFF_VERSION` or other pin.
   It runs consumer commands, so it never prints their output unframed; only the
-  script prints `IMAGE_READY`.
-- **Same rollout.** Follow [Build](#build) steps 3 to 5. Canary the new image
+  recipe prints `IMAGE_READY`.
+- **Same rollout.** Follow [Build](#build) step 3. Canary the new image
   from a separate test launch template before changing the deployment pin.
   Do not launch the production template version for the canary.
 

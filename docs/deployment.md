@@ -7,7 +7,7 @@ the order in which everything is installed. The details stay with their owners:
 | Document | Owns |
 | --- | --- |
 | [runner-setup.md](runner-setup.md) | worker IAM role, registration credential, network placement, launch template, user data |
-| [warm-image.md](warm-image.md) | the optional warm-cache layer for the worker image: the manual runbook and per-ecosystem examples |
+| [warm-image.md](warm-image.md) | the optional warm-cache layer for the worker image: the build runbook, the cleanup of old images and per-ecosystem examples |
 | [container.md](container.md) | image build, host paths, container mounts, credential files, systemd units |
 | [operations.md](operations.md) | configuration contract, queue contract, cost scope, identities, rollback, status semantics |
 | [pilot-checklist.md](pilot-checklist.md) | the preparation record you fill in, which is not authorization |

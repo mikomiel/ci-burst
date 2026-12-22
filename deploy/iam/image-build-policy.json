@@ -1,0 +1,123 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadImagesBuildersAndVersions",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DescribeInstances",
+        "ec2:DescribeImages",
+        "ec2:DescribeLaunchTemplateVersions"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "UseTheBuilderNetwork",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": [
+        "arn:aws:ec2:eu-central-1::image/ami-*",
+        "arn:aws:ec2:eu-central-1:123456789012:subnet/subnet-0123456789abcdef0",
+        "arn:aws:ec2:eu-central-1:123456789012:security-group/sg-0123456789abcdef0",
+        "arn:aws:ec2:eu-central-1:123456789012:network-interface/*"
+      ]
+    },
+    {
+      "Sid": "LaunchOnlyTaggedBuilders",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": [
+        "arn:aws:ec2:eu-central-1:123456789012:instance/*",
+        "arn:aws:ec2:eu-central-1:123456789012:volume/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/ci-burst:image-deployment": "example-ci-burst"
+        }
+      }
+    },
+    {
+      "Sid": "DenyAnyInstanceProfile",
+      "Effect": "Deny",
+      "Action": "ec2:RunInstances",
+      "Resource": "arn:aws:ec2:eu-central-1:123456789012:instance/*",
+      "Condition": {
+        "Null": {
+          "ec2:InstanceProfile": "false"
+        }
+      }
+    },
+    {
+      "Sid": "TagOnlyOnCreation",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": [
+        "arn:aws:ec2:eu-central-1:123456789012:instance/*",
+        "arn:aws:ec2:eu-central-1:123456789012:volume/*",
+        "arn:aws:ec2:eu-central-1::image/*",
+        "arn:aws:ec2:eu-central-1::snapshot/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/ci-burst:image-deployment": "example-ci-burst",
+          "ec2:CreateAction": [
+            "RunInstances",
+            "CreateImage"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "ReadAndEndOnlyTaggedBuilders",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:GetConsoleOutput",
+        "ec2:TerminateInstances",
+        "ec2:CreateImage"
+      ],
+      "Resource": "arn:aws:ec2:eu-central-1:123456789012:instance/*",
+      "Condition": {
+        "StringEquals": {
+          "ec2:ResourceTag/ci-burst:image-deployment": "example-ci-burst"
+        }
+      }
+    },
+    {
+      "Sid": "CreateOnlyTaggedImages",
+      "Effect": "Allow",
+      "Action": "ec2:CreateImage",
+      "Resource": [
+        "arn:aws:ec2:eu-central-1::image/*",
+        "arn:aws:ec2:eu-central-1::snapshot/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/ci-burst:image-deployment": "example-ci-burst"
+        }
+      }
+    },
+    {
+      "Sid": "AddVersionsToTheWorkerTemplateOnly",
+      "Effect": "Allow",
+      "Action": "ec2:CreateLaunchTemplateVersion",
+      "Resource": "arn:aws:ec2:eu-central-1:123456789012:launch-template/lt-0123456789abcdef0"
+    },
+    {
+      "Sid": "DeleteOnlyTaggedImagesAndSnapshots",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DeregisterImage",
+        "ec2:DeleteSnapshot"
+      ],
+      "Resource": [
+        "arn:aws:ec2:eu-central-1::image/*",
+        "arn:aws:ec2:eu-central-1::snapshot/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "ec2:ResourceTag/ci-burst:image-deployment": "example-ci-burst"
+        }
+      }
+    }
+  ]
+}

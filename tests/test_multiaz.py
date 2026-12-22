@@ -276,25 +276,37 @@ class PlanTests(MultiZoneCase):
         self.assertIn(("template", "ci-burst-runner", 4), self.aws.calls)
         self.assertEqual(result["candidates"][1]["launch_template_version"], 4)
 
-    def test_a_price_read_failure_refuses_instead_of_skipping(self):
+    def test_a_price_read_failure_skips_only_its_own_pool(self):
         controller = self.build(
             quotes={
-                "eu-central-1a": ProviderRefusal("AWS_REFUSED", "AccessDenied"),
+                "eu-central-1a": ProviderRefusal("AWS_UNCERTAIN", "InternalError", uncertain=True),
                 "eu-central-1b": zone_quote("eu-central-1b", 30_000, self.clock),
             }
         )
 
         result = controller.plan()
 
-        self.assertEqual(result["decision"], "refused")
-        self.assertIn("spot_price_unavailable", result["reasons"])
-        self.assertEqual(result["refusal"], {"reason": "AWS_REFUSED", "detail": "AccessDenied"})
-        # Price evidence is unavailable for the whole decision, so no later
-        # candidate is silently selected.
-        self.assertEqual(
-            [call[2] for call in self.aws.calls if call[0] == "spot_quote"],
-            ["eu-central-1a"],
+        self.assertEqual(result["decision"], "would_launch")
+        self.assertEqual(result["selected"]["zone"], "eu-central-1b")
+        self.assertNotIn("refusal", result)
+        failed = result["candidates"][0]
+        self.assertEqual((failed["status"], failed["reason"]), ("skipped", "spot_price_unavailable"))
+        self.assertEqual(failed["refusal"], {"reason": "AWS_UNCERTAIN", "detail": "InternalError"})
+        self.assertNotIn("refusal", result["candidates"][1])
+
+    def test_a_price_read_failure_refuses_when_no_pool_has_a_price(self):
+        controller = self.build(
+            quotes={
+                "eu-central-1a": ProviderRefusal("AWS_REFUSED", "AccessDenied"),
+                "eu-central-1b": None,
+            }
         )
+
+        result = controller.plan()
+
+        self.assertEqual(result["decision"], "refused")
+        self.assertEqual(result["reasons"], ["spot_price_unavailable", "no_eligible_candidate"])
+        self.assertEqual(result["refusal"], {"reason": "AWS_REFUSED", "detail": "AccessDenied"})
 
     def test_plan_refuses_when_no_candidate_is_eligible(self):
         controller = self.build(

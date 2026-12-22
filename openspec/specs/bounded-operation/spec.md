@@ -64,7 +64,8 @@ A plan whose placement evaluation completes MUST report every configured placeme
 
 #### Scenario: The provider refuses a quote read
 - **WHEN** the provider refuses a Spot price request during placement
-- **THEN** placement is not evaluated, the plan reports the refusal with the reason `spot_price_unavailable` and lists no candidates
+- **THEN** that pool is skipped with the reason `spot_price_unavailable` and the provider's refusal, and the other pools are evaluated
+- **AND** the plan is refused with that refusal only when no pool is eligible
 
 #### Scenario: One candidate exceeds the price ceiling
 - **WHEN** a configured pool has a fresh quote above the configured maximum price
@@ -160,7 +161,7 @@ Every AWS client MUST carry bounded connect and read timeouts without changing r
 - **AND** a larger value is refused as invalid configuration
 
 ### Requirement: A slow provider produces a bounded incomplete pass
-When the pass deadline is reached, `apply` MUST return `decision="refused"` with `reasons=["pass_deadline_exceeded"]` and a `phases_deferred` list naming the phases that did not complete, including when the read that crossed it returned no usable quote. It MUST NOT send an expired intent or a quote the deadline interrupted, and it MUST NOT terminate an instance it did not select. A phase that has already started MUST complete.
+When the pass deadline is reached before `launch` starts, `apply` MUST return `decision="refused"` with `reasons=["pass_deadline_exceeded"]` and a `phases_deferred` list naming the phases that did not complete, including when the read that crossed it returned no usable quote. It MUST NOT send an expired intent or a quote the deadline interrupted, and it MUST NOT terminate an instance it did not select. A phase that has already started MUST complete, except as specified for a batch.
 
 #### Scenario: A slow quote read exhausts the pass
 - **WHEN** a Spot quote read advances the clock past the pass deadline
@@ -182,6 +183,18 @@ When the pass deadline is reached, `apply` MUST return `decision="refused"` with
 - **WHEN** the pass deadline is reached before `expire` starts
 - **THEN** no owned instance is terminated
 - **AND** the pass reports `expire` and the later phases as deferred
+
+### Requirement: The pass deadline ends a batch between launches
+`apply` MUST check the pass deadline before it commits each worker of a batch and before it sends each capacity fallback. After the deadline it MUST NOT commit or send another launch, and it MUST release the operation of a worker whose requests were all rejected for capacity. The result MUST carry `pass_deadline_exceeded` and defer `launch`. Workers already launched MUST stay.
+
+#### Scenario: The deadline passes during a batch
+- **WHEN** the deadline passes while an accepted worker's request is in flight and more workers are admitted
+- **THEN** `apply` reports `launched` with the reason `pass_deadline_exceeded`
+- **AND** the ledger holds one operation for each worker already launched and no other
+
+#### Scenario: The deadline passes during a capacity rejection
+- **WHEN** a pool rejects a worker for capacity after the deadline and another pool remains
+- **THEN** no further request is sent and the operation is `failed` without a reservation
 
 ### Requirement: Mutations do not take the pass deadline
 The deadline MUST NOT be passed into `_send`, `RunInstances` or `TerminateInstances`. A frozen intent and its client token MUST be committed before the send, so a cancellation after a possibly accepted launch keeps the existing uncertain reconciliation path and resumes with the same token.

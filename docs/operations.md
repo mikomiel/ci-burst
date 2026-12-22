@@ -1131,10 +1131,12 @@ If any worker in the batch ends in anything other than an accepted launch, the
 controller stops the batch and leaves the workers already launched in place. It
 does not terminate them to make the batch uniform.
 
-The shared admission lifetime is re-read before each worker is committed. If it
-elapsed while an earlier request was in flight, the batch stops with
-`admission_expired` and no further operation is created: the decision is
-`launched` when a worker already launched, otherwise `refused`. A later worker
+The pass deadline is checked before each worker is committed. If it passed while
+an earlier request was in flight, the batch stops with `pass_deadline_exceeded`,
+`phases_deferred` names `launch` and no further operation is created: the
+decision is `launched` when a worker already launched, otherwise `refused`. The
+next capacity fallback of a worker is not sent after the deadline either; its
+operation is then `failed` and its slot is free. A later worker
 with no fresh candidate stops the same way with `spot_price_stale`.
 
 Lowering `controller.max_instances` below the number of live owned workers never
@@ -1385,9 +1387,9 @@ plus the `selected` candidate. A candidate is `skipped` with a stable reason
 `spot_price_above_cap`, `template_placement_mismatch` or
 `template_bootstrap_missing`); when none is eligible the decision is `refused`
 with those reasons and `no_eligible_candidate`. A provider error while reading a
-price refuses the whole plan (`spot_price_unavailable`) instead of silently
-dropping a configured candidate; only an answered quote that is absent from the
-requested scope marks that candidate skipped. A configured template version that
+price skips only that candidate: it carries `spot_price_unavailable` and the
+provider's answer as `refusal`. When no candidate is eligible, the result carries
+the first of these answers as its own `refusal`. A configured template version that
 cannot be read or is unusable refuses the plan with `template_unusable` and
 `template_error` rather than dropping that candidate.
 
@@ -1634,9 +1636,9 @@ Three different times bound one admission pass:
   step and not a whole response. When the pass budget is reached, the
   remaining phases are deferred and the pass reports `refused` with
   `pass_deadline_exceeded` and `phases_deferred`; it does not send an expired
-  intent or a stale quote, and its mutation phases are not interrupted once
-  started. A call already in flight can return after the budget; the next
-  check reports the overrun.
+  intent or a stale quote. A batch ends between two launches, never inside one,
+  and reports `launched` when it launched a worker. A call already in flight can
+  return after the budget; the next check reports the overrun.
 - `TimeoutStartSec=300` on the shipped apply unit is the outer systemd bound.
   It is longer than the whole accepted pass-deadline range (`30..290`), not
   only the default, so even the longest configured budget leaves headroom for

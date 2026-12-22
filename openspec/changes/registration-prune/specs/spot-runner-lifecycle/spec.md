@@ -19,3 +19,11 @@ The registration prune MUST identify a registration by its id and uuid, not by i
 - **WHEN** the prune runs without `--apply`
 - **THEN** it reports the registrations it would delete
 - **AND** it sends no delete request
+
+### Requirement: A failure about one registration does not stop the prune
+A refused second read or delete of one registration MUST NOT stop the deletion of the other chosen registrations. The prune MUST stop early only for a refusal that every request would meet: a missing or invalid token, HTTP 401 or 403, or an unreachable server. A run with a refused read or delete MUST report it and exit non-zero.
+
+#### Scenario: One registration always refuses its deletion
+- **WHEN** `--apply` runs and the server answers the delete of the oldest candidate with HTTP 500
+- **THEN** the prune deletes the other chosen candidates
+- **AND** it reports the refused registration and exits non-zero

@@ -152,16 +152,44 @@ class PruneTests(unittest.TestCase):
         self.assertEqual(client.delete.call_count, 0)
         self.assertIn("1", self.stored())  # a skipped registration keeps its clock
 
-    def test_a_refusal_ends_the_loop_and_the_state_is_still_saved(self):
-        for failure in ({"delete_error": REFUSAL}, {"read_error": REFUSAL}):
-            with self.subTest(**failure):
+    def test_a_refusal_about_one_registration_does_not_stop_the_later_deletions(self):
+        broken = ObservationRefusal("FORGEJO_UNEXPECTED_STATUS", "HTTP 500")
+        garbled = ObservationRefusal("FORGEJO_RUNNERS_INVALID_JSON")
+        for operation, failure in (("delete", broken), ("read", broken), ("read", garbled)):
+            with self.subTest(operation=operation, reason=failure.reason):
                 self.seed(id1=THRESHOLD + 1, id2=THRESHOLD)
-                client = writer(reg(1), reg(2), **failure)
-                report = self.run_prune(listing(reg(1), reg(2), reg(3)), client, apply=True)
-                self.assertEqual(report["failed"], {"1": {"reason": REFUSAL.reason, "detail": "HTTP 403"}})
-                self.assertEqual((report["decision"], report["deleted"]), ("prune_failed", []))
-                self.assertEqual(client.read.call_count, 1)  # the loop ended at the first refusal
-                self.assertEqual(set(self.stored()), {"1", "2", "3"})
+                client = writer(reg(1), reg(2))
+                getattr(client, operation).side_effect = [failure, reg(2) if operation == "read" else True]
+                report = self.run_prune(listing(reg(1), reg(2)), client, apply=True)
+                self.assertEqual(report["failed"], {"1": failure.as_dict()})
+                self.assertEqual((report["decision"], report["deleted"]), ("prune_failed", [2]))
+                self.assertEqual(set(self.stored()), {"1"})
+
+    def test_a_failed_registration_counts_against_the_cap(self):
+        self.seed(id1=THRESHOLD + 2, id2=THRESHOLD + 1, id3=THRESHOLD)
+        client = writer(reg(1), reg(2), reg(3))
+        client.delete.side_effect = [ObservationRefusal("FORGEJO_UNEXPECTED_STATUS", "HTTP 500"), True]
+        report = self.run_prune(listing(reg(1), reg(2), reg(3)), client, apply=True, config=self.load(cap=2))
+        self.assertEqual((report["deleted"], client.read.call_args_list), ([2], [mock.call(1), mock.call(2)]))
+
+    def test_a_refusal_that_every_request_would_meet_ends_the_run_and_the_state_is_still_saved(self):
+        refusals = (
+            ObservationRefusal("FORGEJO_UNEXPECTED_STATUS", "HTTP 401"),
+            REFUSAL,
+            ObservationRefusal("FORGEJO_UNAVAILABLE", "URLError"),
+            ObservationRefusal("FORGEJO_TOKEN_MISSING", "PRUNE_TOKEN"),
+            ObservationRefusal("FORGEJO_TOKEN_INVALID", "PRUNE_TOKEN"),
+        )
+        for refusal in refusals:
+            for failure in ({"delete_error": refusal}, {"read_error": refusal}):
+                with self.subTest(**failure):
+                    self.seed(id1=THRESHOLD + 1, id2=THRESHOLD)
+                    client = writer(reg(1), reg(2), **failure)
+                    report = self.run_prune(listing(reg(1), reg(2), reg(3)), client, apply=True)
+                    self.assertEqual(report["failed"], {"1": refusal.as_dict()})
+                    self.assertEqual((report["decision"], report["deleted"]), ("prune_failed", []))
+                    self.assertEqual(client.read.call_count, 1)
+                    self.assertEqual(set(self.stored()), {"1", "2", "3"})
 
     def test_a_refused_list_leaves_the_state_as_it_was(self):
         self.seed(id1=5)

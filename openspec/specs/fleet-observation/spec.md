@@ -32,6 +32,18 @@ The controller MUST accept the registration statuses `active`, `idle` and `offli
 - **THEN** the read is not refused
 - **AND** the registration is counted as an active registration and not as an offline registration
 
+### Requirement: Registration without labels
+The controller MUST accept a registration whose `labels` value is `null` and MUST count it by its status, as any other registration. Forgejo reports `null` for a runner that registered and did not send its labels yet. The controller MUST refuse the whole read with `FORGEJO_RUNNERS_UNEXPECTED_SHAPE` when `labels` is absent or is any other value that is not an array of non-empty strings.
+
+#### Scenario: Runner ended before it sent its labels
+- **WHEN** the registration list holds an `offline` ephemeral registration whose `labels` value is `null`
+- **THEN** the read is not refused
+- **AND** the registration is counted as an offline registration
+
+#### Scenario: Labels are absent
+- **WHEN** a registration has no `labels` key
+- **THEN** the read is refused with `FORGEJO_RUNNERS_UNEXPECTED_SHAPE` and the snapshot is reported as unavailable
+
 ### Requirement: Registration list that cannot be decoded
 The controller MUST refuse a registration list that it cannot decode as JSON with `FORGEJO_RUNNERS_INVALID_JSON`.
 

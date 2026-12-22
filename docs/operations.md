@@ -562,6 +562,12 @@ never a zero count. The detail gives only the zero-based position of the
 registration in the list, for example `runner 2 status is not recognized`; no
 part of the value is echoed. The match is exact, so `Idle` is refused.
 
+A runner sends its labels after it registers. Until then Forgejo reports
+`"labels": null`, and a runner that ends in between keeps that value. Such a
+registration counts by its status, and `prune-registrations` treats it as any
+other. A missing `labels` key, or any other value that is not a list of names,
+refuses the whole read with `FORGEJO_RUNNERS_UNEXPECTED_SHAPE`.
+
 The two endpoints are read separately and are not atomic: the snapshot can show
 more running attempts than active registrations, and the result then carries a
 note rather than a negative estimate. The registrations are the repository's,

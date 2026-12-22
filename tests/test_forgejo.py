@@ -179,12 +179,27 @@ class ObserverTests(unittest.TestCase):
             (b'[{"name": "x", "status": "active", "labels": [], "ephemeral": "yes"}]', "FORGEJO_RUNNERS_UNEXPECTED_SHAPE"),
             (b'[{"name": "", "status": "active", "labels": [], "ephemeral": true}]', "FORGEJO_RUNNERS_UNEXPECTED_SHAPE"),
             (b'[{"name": "x", "status": "active", "labels": [1], "ephemeral": true}]', "FORGEJO_RUNNERS_UNEXPECTED_SHAPE"),
+            (b'[{"name": "x", "status": "active", "labels": [""], "ephemeral": true}]', "FORGEJO_RUNNERS_UNEXPECTED_SHAPE"),
+            (b'[{"name": "x", "status": "active", "labels": "", "ephemeral": true}]', "FORGEJO_RUNNERS_UNEXPECTED_SHAPE"),
+            (b'[{"name": "x", "status": "active", "labels": {}, "ephemeral": true}]', "FORGEJO_RUNNERS_UNEXPECTED_SHAPE"),
+            (b'[{"name": "x", "status": "active", "ephemeral": true}]', "FORGEJO_RUNNERS_UNEXPECTED_SHAPE"),
         ]
         for body, reason in cases:
             with self.subTest(body=body):
                 with self.assertRaises(ObservationRefusal) as raised:
                     self.runners(body)
                 self.assertEqual(raised.exception.reason, reason)
+
+    def test_a_registration_that_never_sent_its_labels_is_counted(self):
+        # Forgejo stores the labels in a second call after the registration. A runner
+        # that ends before it keeps `null`, and one such row must not hide the fleet.
+        records = [listed(1), listed(2, labels=None), listed(3, status="idle", labels=None)]
+        snapshot, _ = self.runners(json.dumps(records).encode())
+        self.assertEqual((snapshot.total, snapshot.active, snapshot.offline), (3, 1, 2))
+        self.assertEqual(
+            (snapshot.ephemeral_total, snapshot.ephemeral_active, snapshot.ephemeral_offline),
+            (3, 1, 2),
+        )
 
     def test_idle_registrations_count_as_active_not_offline(self):
         # Forgejo reports a connected runner as `active` or `idle` and a lost one as
@@ -555,6 +570,10 @@ class ObserverTests(unittest.TestCase):
         self.assertEqual(url, ForgejoObserver(self.config).runners_endpoint())
         self.assertEqual(headers["Authorization"], "token queue-secret")
         self.assertEqual(self.registrations([])[0], ())
+
+    def test_a_registration_that_never_sent_its_labels_stays_in_the_prune_list(self):
+        rows, _ = self.registrations([listed(1), listed(2, labels=None)])
+        self.assertEqual(rows[1], Registration(2, "uuid-2", "burst-host-a", "offline", True))
 
     def test_a_row_without_a_usable_id_or_uuid_or_a_repeated_id_refuses_the_whole_list(self):
         bad = [[listed(1, id=value)] for value in (..., 0, -3, 1.5, "7", True, None)]

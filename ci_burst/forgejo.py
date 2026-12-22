@@ -850,8 +850,13 @@ def _runner_record(record, index):
     if not isinstance(status, str) or status not in RUNNER_STATUSES:
         # The value is never echoed: a response field can hold any text, a secret included.
         raise ObservationRefusal("FORGEJO_RUNNERS_UNKNOWN_STATUS", f"{where} status is not recognized")
-    labels = record.get("labels")
-    if not isinstance(labels, list) or any(not isinstance(label, str) or not label for label in labels):
+    # A runner sends its labels after it registers, in a second call. Until then
+    # the server holds a Go nil slice, which marshals as null. A runner that ends
+    # between the two calls keeps it. An absent key is still a shape error.
+    labels = record.get("labels", ...)
+    if labels is not None and (
+        not isinstance(labels, list) or any(not isinstance(label, str) or not label for label in labels)
+    ):
         raise ObservationRefusal("FORGEJO_RUNNERS_UNEXPECTED_SHAPE", f"{where}.labels must be an array of labels")
     ephemeral = record.get("ephemeral")
     if type(ephemeral) is not bool:

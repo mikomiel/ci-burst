@@ -4,7 +4,7 @@ ci-burst is a small controller that adds AWS Spot runners while one Forgejo
 repository has queued jobs. Licence: GPL-3.0-only. GitHub is the only
 writable source and pull-request surface; the target branch is `main`.
 Non-goals: another scheduler, a dashboard, a provider plugin framework, a
-published image, a dependency on a private platform.
+dependency on a private platform.
 
 ## Checks
 

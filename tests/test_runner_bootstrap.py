@@ -1308,6 +1308,10 @@ class ClaimLoopTests(TailHarness, unittest.TestCase):
             self.read_lines("timeouts"),
             [f"--signal=TERM --kill-after=60 {3480 - self.UPTIME}"] * 3,
         )
+        self.assertFalse(
+            (self.stub / "fd9").exists(), "the runner must not inherit the console copy descriptor"
+        )
+        self.assertEqual(completed.returncode, 0)
 
     def test_no_poll_starts_after_the_spot_notice(self):
         # The notice arrives while an empty poll runs: the signal ends or misses
@@ -1320,10 +1324,6 @@ class ClaimLoopTests(TailHarness, unittest.TestCase):
         self.assertEqual(completed.returncode, 0)
         self.assertEqual(self.read_text("cleanup"), "cleanup")
         self.assertFalse((self.work / ".runner").exists())
-        self.assertFalse(
-            (self.stub / "fd9").exists(), "the runner must not inherit the console copy descriptor"
-        )
-        self.assertEqual(completed.returncode, 0)
 
     def test_empty_polls_then_a_claim_timeout(self):
         window = int(_literal_value("CLAIM_WINDOW_SECONDS"))

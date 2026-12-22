@@ -152,13 +152,6 @@ class GateTests(unittest.TestCase):
             driver.run_review(api, apply=True)
         self.assertEqual([item[:2] for item in api.published], [(HEAD, "pending")])
 
-    def test_closed_event_head_is_revoked(self):
-        api = FakeGitHub()
-        api.prs = []
-        result = driver.run_review(api, event_head=HEAD, apply=True)
-        self.assertEqual(result[HEAD][0], "pending")
-        self.assertEqual(api.published[0][:2], (HEAD, "pending"))
-
     def test_unchanged_draft_does_not_poison_a_ready_pr_on_another_head(self):
         api = FakeGitHub()
         draft = pull(1, OTHER)
@@ -209,12 +202,12 @@ class GateTests(unittest.TestCase):
             driver.run_review(api, apply=True)
         self.assertEqual({x[:2] for x in api.published}, {(HEAD, "pending"), (OTHER, "pending")})
 
-    def test_failed_enumeration_can_revoke_event_head_without_guessing_others(self):
+    def test_failed_enumeration_publishes_nothing(self):
         api = FakeGitHub()
         api.fail_listing = True
         with self.assertRaises(driver.ApiError):
-            driver.run_review(api, event_head=HEAD, apply=True)
-        self.assertEqual([x[:2] for x in api.published], [(HEAD, "pending")])
+            driver.run_review(api, apply=True)
+        self.assertEqual(api.published, [])
 
 
 class MergerTests(unittest.TestCase):
@@ -281,7 +274,8 @@ class ContextTests(unittest.TestCase):
                 self.assertEqual(driver.main(["review", "--apply"]), 0)
         self.assertEqual(api.published, [(HEAD, "success", "approved_at_head")])
         for change in ({"GITHUB_REF": "refs/heads/feature"}, {"GITHUB_REPOSITORY": "example/project"},
-                       {"GITHUB_WORKFLOW_REF": "mikomiel/ci-burst/.github/workflows/review-gate.yml@refs/heads/feature"}):
+                       {"GITHUB_WORKFLOW_REF": "mikomiel/ci-burst/.github/workflows/review-gate.yml@refs/heads/feature"},
+                       {"GITHUB_EVENT_NAME": "pull_request_target"}):
             with mock.patch.dict(os.environ, dict(env, **change), clear=True):
                 with mock.patch.object(driver, "GitHub") as constructor, contextlib.redirect_stderr(io.StringIO()):
                     self.assertEqual(driver.main(["review", "--apply"]), 2)

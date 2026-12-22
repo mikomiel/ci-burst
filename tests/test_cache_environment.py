@@ -176,7 +176,7 @@ class DivergenceDetectionTests(unittest.TestCase):
         self.assertIn("UV_CACHE_DIR", problems[0])
 
     def test_a_dropped_variable_names_the_variable(self):
-        lines = [l for l in self.bootstrap.splitlines() if "npm_config_cache=" not in l]
+        lines = [row for row in self.bootstrap.splitlines() if "npm_config_cache=" not in row]
         problems = copy_problems("bootstrap.sh", "\n".join(lines), self.shared)
         self.assertEqual(len(problems), 1)
         self.assertIn("npm_config_cache is missing", problems[0])

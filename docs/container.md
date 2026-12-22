@@ -19,18 +19,13 @@ CI build; neither needs a credential.
 ## What the image is
 
 - One command per process: `plan`, `apply`, `status` or `reap --apply`, with
-  `--config` pointing at the mounted TOML. The optional warm-image build adds
-  the `image` group (`image plan`, `image run`, `image status`,
-  `image promote`), run the same way as one-off containers; see
-  [Run the image commands](#run-the-image-commands).
+  `--config` pointing at the mounted TOML.
 - Non-root: the process runs as UID/GID 10001.
 - No daemon, no published ports, no healthcheck. A run finishes with the
   controller's exit code: `0` completed decision, `2` refusal with nothing
   mutated, `1` provider or cleanup failure. A cleanup pass that refused an owned
   resource (`cleanup_degraded`) is a cleanup failure and exits `1`. The exit
-  code is the only completion signal. The `image` group differs: its exit `2`
-  names what the run declined, and the run may have changed state before it
-  declined ([exit codes](operations.md#image-commands)).
+  code is the only completion signal.
 - The units run it with a read-only root filesystem and a tmpfs for `/tmp`.
   Every durable write belongs in the mounted state directory; the tmpfs covers
   transient files.
@@ -105,10 +100,9 @@ podman build --network=host --tag localhost/ci-burst:latest .
 ```
 
 The build context is default-deny: only `pyproject.toml`, `uv.lock`,
-`README.md`, `LICENSE`, `ci_burst/` and `deploy/runner/image/warm-cache.sh` enter it.
-The build installs the CLI with the dependency versions of `uv.lock`, and copies
-the warm script to `/srv/ci-burst/share/warm-cache.sh` for automated image
-builds. Nothing is pushed.
+`README.md`, `LICENSE` and `ci_burst/` enter it.
+The build installs the CLI with the dependency versions of `uv.lock`. Nothing is
+pushed.
 
 Both hosts run the same local tag, so do this on each host.
 
@@ -128,16 +122,6 @@ cleanup credentials.
 | `/etc/ci-burst/aws-scaling` | scaler | read-only directory | scaling credentials, launch-capable profile |
 | `/etc/ci-burst/aws-cleanup` | cleanup | read-only directory | cleanup credentials, describe/terminate only |
 | `/etc/ci-burst/forgejo.env` | scaler | podman env-file, not mounted | Forgejo token |
-| `/var/lib/ci-burst-warm-image` | scaler, image commands only | writable directory | image state file, its lock, the event file, the metrics textfile |
-| `/etc/ci-burst/aws-image` | scaler, image commands only | read-only directory | image role profile: the source identity and the assume-role profile, no scaling or cleanup keys |
-| `/etc/ci-burst/forgejo-image.env` | scaler, image commands only | podman env-file, not mounted | image token, a different variable from the Forgejo token |
-| `/etc/ci-burst-deployment` | scaler, image commands only | read-only directory; writable for `promote --write` | the dedicated directory of the deployment TOML |
-
-The last four rows are optional and belong to the image commands.
-[deployment.md](deployment.md#the-image-build-paths-optional) shows how to create
-them and [Run the image commands](#run-the-image-commands) mounts them. The image
-state directory is not inside `/var/lib/ci-burst`, so no image container sees the
-scaling ledger.
 
 Prepare the scaler host:
 
@@ -223,9 +207,6 @@ host as token access, keep the file mode `0600`, and rotate the token if that
 access changes hands. A token-file option is a follow-up, not part of this
 change. Do not put AWS keys in this file; cloud credentials are mounted files.
 
-The image commands use a separate read-only token in `forgejo-image.env`, never
-this one; [deployment.md](deployment.md#the-image-token) owns it.
-
 ## Run one command manually
 
 The scheduled units run the same shape with their fixed container name. Run
@@ -279,123 +260,6 @@ source to one container's private category and breaks any other container using
 it at that moment, so do not mix `:z` and `:Z` on one source. Where relabeling
 is not permitted, apply a `container_file_t` label to the paths once with
 `chcon` instead.
-
-## Run the image commands
-
-The `image` commands belong to the optional automated warm-image build.
-[operations.md](operations.md#image-commands) owns their meaning, exit codes and
-reason codes, and [deployment.md](deployment.md#the-image-tables-optional) owns the
-`[image]` tables. No unit or timer runs them: you start each one as a one-off
-container on the scaler host, and the apply, reap and export units stay as they
-are. The reaper host takes none of this. While `[image]` is absent or
-`enabled = false`, each line below answers `disabled` before it opens a state file
-or builds a client.
-
-To build an image, run the build line. A build lasts longer than one pass, so
-`--until-done` repeats passes in the one container until the build ends:
-
-```sh
-podman run --rm --init --network ci-burst --name ci-burst-image-manual \
-  --read-only \
-  --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m \
-  --volume /etc/ci-burst-deployment:/etc/ci-burst-deployment:ro \
-  --volume /var/lib/ci-burst-warm-image:/var/lib/ci-burst-warm-image:rw \
-  --volume /etc/ci-burst/aws-image:/etc/ci-burst/aws:ro \
-  --env-file /etc/ci-burst/forgejo-image.env \
-  localhost/ci-burst:latest image run --apply --until-done --config /etc/ci-burst-deployment/deployment.toml
-```
-
-The container gets the dedicated TOML directory read-only
-([deployment.md](deployment.md#the-dedicated-toml-directory) holds the TOML in
-it), the image role profile directory read-only, the image state directory writable
-at the path `[image].state_directory` names, and the image token env-file. It gets
-no scaling credential, no cleanup credential, no scaling ledger and no
-`forgejo.env`. For `image plan` and `image run` without `--apply`, replace the
-command and keep everything else. `image status --refresh` reads only the provider
-with the image role and nothing from the forge, so keep the mounts and leave out the
-env-file. `image status` without `--refresh` makes no provider call, so it needs
-neither the profile directory nor the token.
-
-The line mounts the dedicated directory of the TOML, never the file itself and never
-all of `/etc/ci-burst`. `promote --write` replaces the TOML atomically, and a bind
-mount of the single file keeps serving the replaced inode, with the old pins. Every
-`image` command refuses a file that is itself a mount point (`IMAGE_CONFIG_MOUNTED`), and
-on Linux also when the mount table of the process (`/proc/self/mountinfo`) cannot be read:
-the container must keep it readable, and `image` never treats an unreadable table as a pass. The
-check runs again when `--until-done` reloads the file and when the deletion rule loads it, so a
-`--config` link that is retargeted to a mounted file ends the run.
-With the directory mounted, retention reads the replacement
-file that a promotion wrote on its next pass: retention reloads the
-TOML on every pass, to find the pins it must keep. The rest of a run keeps the
-configuration that the container loaded when it started: `--until-done` loads the file
-again before every pass and ends with `IMAGE_CONFIG_CHANGED` when the settings differ.
-So finish or stop a running
-`image run --apply --until-done` container before `promote --write`,
-`promote --rollback --write` or a hand edit of the pin, and start a fresh container
-afterwards: the state file keeps the active build, and the fresh container resumes
-it. A hand edit of the pin takes no lock, so before one also pause any scheduler
-of image runs and wait until no `image run --apply` is running: a pass that has
-already planned its deletions does not read the pin again, and can remove the
-image you are about to pin. Do not widen the mount to `/etc/ci-burst`, which holds
-the credential directories and the env-files.
-
-While any image command runs, do not edit a setting of the file other than the pin,
-replace or re-link the file, swap a mount or move the state directory. The one
-exception is `enabled = false`, which stops the image path. It does not stop a
-running command: follow [Rolling back an image](operations.md#rolling-back-an-image)
-and wait until no `image run --apply` runs.
-[Operator contract while an image command runs](operations.md#operator-contract-while-an-image-command-runs)
-says what ci-burst checks and what it does not promise.
-
-To promote a candidate, or to roll back, run the promotion line. Before the final
-preview, pause any scheduler of image runs and wait until no `image run --apply`
-of any kind is running, and keep it so through the write. Name the candidate with
-`--version N` in both the preview and the write, and canary the image of that
-version from a separate test launch template
-([warm-image.md](warm-image.md#canary-and-cutover)): without `--version`, each command selects the newest verified
-candidate again. `promote` is local: it makes
-no AWS or forge call and holds no credential, so its container has no network, no
-credential mount and no env-file, and a read-only root filesystem:
-
-```sh
-podman run --rm --init --network none --name ci-burst-promote-manual \
-  --read-only \
-  --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m \
-  --volume /etc/ci-burst-deployment:/etc/ci-burst-deployment:rw \
-  --volume /var/lib/ci-burst-warm-image:/var/lib/ci-burst-warm-image:rw \
-  localhost/ci-burst:latest image promote --config /etc/ci-burst-deployment/deployment.toml --version N --write
-```
-
-The line has two writable host mounts and no more. The dedicated TOML directory is
-writable because `--write` creates a backup, a lock file and a temporary file there
-and replaces the TOML. The image state directory is writable because the promotion
-records its journal row and its event there. Everything else that the container can
-write is a tmpfs that vanishes with it: the explicit one on `/tmp`, and those that
-Podman adds to a read-only container by default (`--read-only-tmpfs` covers `/dev`,
-`/dev/shm`, `/run` and `/var/tmp`). `promote` writes its own files only to the two
-directories. The explicit option stays because Podman mounts a writable tmpfs on
-`/tmp` of a read-only container anyway, and the option caps that one at 64 MiB and
-forbids execution in it.
-
-Leave out `--write`, and keep `--version N`, to print the evidence and the one-line
-diff with the same mounts. For a rollback, use `--rollback` in place of
-`--version N`. The directory must hold
-only the TOML, its `.bak.*` backups, its lock file and its promote temporary file,
-or the command refuses with `PROMOTE_DIRECTORY_NOT_DEDICATED`
-([deployment.md](deployment.md#the-dedicated-toml-directory)). The shipped scaling
-units still mount the TOML as one file. They run no `image` command, so
-`IMAGE_CONFIG_MOUNTED` does not concern them: change only the host side of the
-`--volume` that each unit uses for it, so that it reads the file in this directory;
-the container side and `--config` stay as they are. An `image` command always runs
-with the directory mounted.
-
-A manual run is named `ci-burst-image-manual` or `ci-burst-promote-manual`. If one
-does not exit after `Ctrl-C`, remove it by name with `podman rm --force`; a
-survivor blocks the next run of the same name and can still be inside a provider
-call. With SELinux enforcing, the rule above holds: a source that two lines mount
-takes the shared `:z`, and only a source that one line uses alone may take `:Z`.
-Both lines mount the image state directory and the dedicated TOML directory, so
-both take `:z`.
 
 ## Scheduled operation with systemd
 
@@ -668,20 +532,17 @@ What a promotion does and does not do:
   `/var/lib/ci-burst-image/builds/images/<image-id>.json` (the image ID without
   its `sha256:` prefix): the build inputs it resolved — the `Dockerfile` sha256
   and its `FROM` line, the base-image digest, the built image ID and the Python
-  distribution set read from the candidate with `--network=none` — plus a
-  bounded list of attestations, one per source commit that produced those
-  bytes, each with the source and tree SHA, the podman version and a UTC
-  timestamp; the JSON carries `schema: ci-burst.build-inputs.v2`. A
+  distribution set read from the candidate with `--network=none` — plus an
+  attestation list with the source and tree SHA, the podman version and a UTC
+  timestamp of the build; the JSON carries `schema: ci-burst.build-inputs.v2`. A
   source-keyed reference, `/var/lib/ci-burst-image/builds/sha-<12>.json`, names
   the record that source currently builds; it carries
   `schema: ci-burst.build-inputs-ref.v1` with the source SHA, the image ID and
   the record path, and never the inputs themselves. The run logs
-  `build_inputs: <record>` for a new record,
-  `build_inputs_attested: <record> source=<sha>` when it appends a second source
-  to an existing one, `build_inputs_kept: <record>` when the source is already
-  attested, and `build_inputs_ref: <reference>`. A record or reference that
-  cannot be written fails the run before promotion, so an image that serves is
-  an image whose inputs were recorded;
+  `build_inputs: <record>` for a new record, `build_inputs_kept: <record>` when
+  the image already has one, and `build_inputs_ref: <reference>`. A record or
+  reference that cannot be written fails the run before promotion, so an image
+  that serves is an image whose inputs were recorded;
 - it **reports** unit drift instead of installing it: the repository's
   `deploy/` units are compared with the installed ones, and a difference logs
   `units_drift: <names>` (or `units_current`). Installing a changed unit stays
@@ -714,14 +575,16 @@ What a promotion does and does not do:
   exercises exactly the networking that unit uses;
 - a fetch, archive, build or smoke failure keeps the previous image in place and
   logs one line with a reason code (`fetch_failed`, `archive_failed`,
-  `unpack_failed`, `build_failed`, `build_inputs_failed`,
-  `build_inputs_full`, `smoke_failed`, `tag_failed`, `inspect_failed`,
-  `exists_failed`, `previous_tag_failed`, `promote_failed`, plus the
-  informational `units_drift`, `units_not_installed`, `units_current`,
-  `build_inputs_attested` and `build_inputs_kept`) in
+  `unpack_failed`, `build_failed`, `build_inputs_failed`, `smoke_failed`,
+  `tag_failed`, `inspect_failed`, `exists_failed`, `previous_tag_failed`,
+  `promote_failed`, plus the informational `units_drift`,
+  `units_not_installed`, `units_current` and `build_inputs_kept`) in
   `journalctl -u ci-burst-refresh.service`. Only a confirmed absent
   `localhost/ci-burst:latest` (podman's "absent" status) may skip the rollback
-  handle; a failed inspection or a storage error fails the run instead;
+  handle; a failed inspection or a storage error fails the run instead. Every exit, also on `TERM`, removes the `candidate` name, so a failed
+  run leaves no dangling candidate image, and an image that another tag names
+  stays. The next run builds that image again and reuses only the layers that a
+  tagged image still holds;
 - the smoke run is one execution of the command this host's scheduled unit runs,
   from the candidate, against this host's own configuration and its own
   credentials: `plan` on a controller host (it writes nothing and launches
@@ -756,9 +619,8 @@ build tools can resolve to other versions. The build record captures the package
 that the candidate holds, so an image can be traced to its inputs. That is recording, not
 reproducibility: a rebuild of the same source is expected to produce a new
 record, and it may produce a different image ID. If the rebuild resolves
-exactly the same image from the same source, that source is already attested,
-the record is kept as it is — including its original timestamps — and only the
-source-keyed reference moves.
+exactly the same image, the record is kept as it is — including its original
+timestamps — and only the source-keyed reference moves.
 
 A base-image digest bump or a dependency change is therefore a reviewed input
 change in a pull request. It is not a relabel of an unchanged source SHA onto
@@ -766,41 +628,20 @@ new bytes; the `sha-<12>` tag always means "built from this commit", never
 "built from these inputs". Rollback retags an image that already exists, so it
 restores the bytes that tag names without changing the recorded inputs.
 
-The image-keyed record is authoritative, and its attestation list is
-append-only. One image ID can come from more than one source commit: a commit
-that changes only `docs/`, `tests/` or `deploy/` files is excluded by
-`.dockerignore`, and the Dockerfile copies only the application and packaging
-inputs and the one warm script, so a build of it returns the bytes already
-recorded under a different source. The exception is
-`deploy/runner/image/warm-cache.sh`: the image ships it for automated image
-builds, so a commit that changes only that file changes the image. When the build inputs match, the run appends an attestation with the
-new source SHA, tree SHA, engine version and timestamp and promotes normally;
-the identical source and tree is a no-op that leaves the file byte-for-byte
-unchanged. When the recorded build inputs differ — the `Dockerfile` sha256, the
-`FROM` line, the base-image digest or the Python distribution set — the image
-identity and the recorded inputs disagree: the run keeps the first record,
-writes `<image-id>.json.conflict` beside it with the candidate, and refuses
-promotion. Resolving that contradiction is a human decision rather than a
-silent overwrite.
-
-The attestation list is capped at 8 sources. A new source for an already
-recorded image is refused with `build_inputs_full` once the list is full,
-rather than silently dropping an older attestation that a `sha-<12>` tag or an
-earlier reference may still name; the operator prunes the record deliberately
-and rebuilds. A repeated source and tree never consumes a slot.
+The image-keyed record is authoritative and is written once. One image ID
+belongs to one source commit: every build carries its commit in the
+`org.opencontainers.image.revision` label, and the label is part of the image
+configuration that the ID is computed from.
 
 Records are retained, not replaced, and nothing prunes them automatically. Each
 record is a few kilobytes of JSON, so the accumulation cost is one file per
 image ID; the pruning cost is operator time, because a deleted record cannot be
 reconstructed from the image. They are pruned manually, in the same sweep as
 unused image tags, keeping the record for every image ID that `latest`,
-`previous` or a `sha-<12>` tag still names. The attestation cap bounds one
-record; at the cap the operator prunes that record's list, or the whole record
-once no tag names its image, and the run never chooses a source to discard. The
-source-keyed reference is safe to overwrite: it is a pointer, and after a
-failed promotion it can name a candidate that never served, which is why the
-serving image is identified by `podman image inspect` rather than by the
-reference.
+`previous` or a `sha-<12>` tag still names. The source-keyed reference is safe
+to overwrite: it is a pointer, and after a failed promotion it can name a
+candidate that never served, which is why the serving image is identified by
+`podman image inspect` rather than by the reference.
 
 Rollback retags a previous image, and it must not race a refresh: the timer only
 schedules, and a run that started before the operator acted would move `latest`
@@ -913,8 +754,8 @@ topology.
   earlier schema is refused with `unresolved_intent_lifetime_mismatch` until an
   operator resolves it. Drain before the upgrade: stop admission as in rollback
   step 1, run `status`, and replace the image only when `state.operations` lists
-  no operation in state `intent` or `uncertain`; a refused legacy intent has no
-  supported recovery in the product. A host whose `ci-burst-refresh.timer`
+  no operation in state `intent` or `uncertain`; a refused legacy intent stops
+  launches until it can be closed. A host whose `ci-burst-refresh.timer`
   follows `origin/main` replaces the image by itself within minutes of a merge,
   so on such a host either drain before the change that brings schema 5 is
   merged, with admission stopped from the final check until the new image is
@@ -926,8 +767,7 @@ topology.
   promoted, and only then `systemctl enable --now ci-burst-refresh.timer`.
   Keep cleanup running either way. If one is found after the upgrade, keep
   admission stopped, keep cleanup running, do not delete or edit the row, and
-  escalate: an empty owned inventory does not prove that its request was never
-  sent. `plan`, `status` and `export` accept versions 1
+  [close it](operations.md#close-an-unresolved-launch). `plan`, `status` and `export` accept versions 1
   through 5 and never create or migrate the file, so they keep reading an
   earlier schema until the first writable run. The previous release refuses a
   schema it does not know, so rolling the image back after an upgrade needs
@@ -993,14 +833,15 @@ installed it becomes:
    do not launch a replacement, do not delete the intent and do not start
    `apply` again. `reap --apply` terminates the instance once its expiry tag
    has passed, so keep cleanup running and confirm the terminal state with
-   `status`. Removing an owned instance before its expiry needs an operator
+   `status`. [Close](operations.md#close-an-unresolved-launch) an intent that
+   left no instance. Removing an owned instance before its expiry needs an operator
    action with the cleanup identity; the product has no ad-hoc terminate
    command. Terminate only resources the evidence proves are owned.
 5. Revert the source change through a reviewed pull request. Do not rewrite
    published history.
 
 The image pin is not part of this order. A routine rollback of a warm image moves
-the pin back ([operations.md](operations.md#rolling-back-an-image)). When the old
+the pin back ([warm-image.md](warm-image.md#canary-and-cutover)). When the old
 image must not run again, treat it as an incident: a recorded launch intent can
 still retry on it, so stop admission as above as well.
 
@@ -1028,8 +869,6 @@ outlive it. A manual `reap --apply` run does not replace the recurring schedule.
 ## Not included
 
 - A token-file option; the env-file route is inspect-visible by design today.
-- A unit or timer that runs the `image` commands, and automatic promotion. The
-  image commands are one-off containers that you start.
 - A daemon, published ports, a healthcheck, or readiness probing. One run, one
   exit code.
 - Signal-driven shutdown as the cleanup guarantee. The units force-remove their

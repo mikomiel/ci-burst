@@ -284,10 +284,7 @@ parameterised example; if your deployment needs different values, fork it and
 publish your own version (see [Worker bootstrap](#worker-bootstrap)).
 
 An optional warm-cache layer, added on top of this image so jobs do not download
-their packages on every worker, is described in [warm-image.md](warm-image.md). It
-covers the opt-in automated build (the `image` commands) and the manual runbook, and
-it is the one owner of both. The automated build starts from the cold base image
-that its own build launch template names, so the image above stays the base.
+their packages on every worker, is described in [warm-image.md](warm-image.md).
 
 ### Worker bootstrap
 

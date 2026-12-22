@@ -15,9 +15,6 @@ class Refusal(Exception):
         self.reason = reason
         self.detail = detail
         self.uncertain = uncertain
-        #: Facts that a command found before it refused, printed next to the error (``promote`` puts its
-        #: ``pending_journal`` here). Ids, digests and codes only, as in any result.
-        self.report = {}
 
     def as_dict(self):
         data = {"reason": self.reason}
@@ -40,10 +37,6 @@ class StateRefusal(Refusal):
 
 class ProviderRefusal(Refusal):
     """AWS refused or could not answer the requested read or mutation."""
-
-
-class ImageRefusal(Refusal):
-    """The inputs of an automated image build are absent or out of bounds."""
 
 
 #: The local pass budget ended before the next read, phase or mutation could

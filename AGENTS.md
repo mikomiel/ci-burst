@@ -90,7 +90,7 @@ npm run check:spec
 - For the product security boundaries and the private reporting route, read
   `SECURITY.md`.
 - For requirements, read `openspec/specs/`. `openspec/changes/archive/` holds
-  the design and acceptance record of the delivered change.
+  the design and acceptance records of the delivered changes.
 - For a specification, use controlled technical English.
 
 ## Reporting

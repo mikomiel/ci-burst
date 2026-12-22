@@ -782,6 +782,10 @@ class Controller:
                 except DeadlineRefusal:
                     raise
                 except Refusal as error:
+                    # An unclear answer (expired credentials, throttling, a
+                    # timeout) can also lose a launch response, whatever the pool.
+                    if error.uncertain:
+                        raise
                     refusal = error.as_dict()
                 reason = "spot_price_unavailable" if quote is None else None
                 plans.append(CandidatePlan(candidate, instance_type, template, quote, reason, refusal))
@@ -922,7 +926,15 @@ class Controller:
             decision["decision"] = "refused"
             reasons.append("template_unusable")
             return decision, ()
-        plans = self._candidate_plans(templates, deadline=deadline)
+        try:
+            plans = self._candidate_plans(templates, deadline=deadline)
+        except DeadlineRefusal:
+            raise
+        except Refusal as refusal:
+            decision["decision"] = "refused"
+            decision["refusal"] = refusal.as_dict()
+            reasons.append("spot_price_unavailable")
+            return decision, ()
         # Every quote read is synchronous and can be slow. Freshness, scope,
         # the cap, admission and the lifetime are evaluated against the clock
         # after the last read, so a slow provider cannot keep stale evidence
@@ -1146,8 +1158,9 @@ class Controller:
                 if decision == "refused" and len(launches) > 1:
                     # A refusal means nothing was mutated. This batch already
                     # launched at least one worker, so report the stop as a
-                    # launch failure instead.
-                    decision = "launch_failed"
+                    # launch failure instead, unless only the pass deadline
+                    # stopped it.
+                    decision = "launched" if "phases_deferred" in attempt else "launch_failed"
                 result["decision"] = decision
                 for key in ("reasons", "refusal", "phases_deferred"):
                     if key in attempt:

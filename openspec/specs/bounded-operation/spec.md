@@ -63,9 +63,14 @@ A live launch MUST require explicit apply, fresh qualified demand, reconciled ow
 A plan whose placement evaluation completes MUST report every configured placement pool in order — its instance type, availability-zone candidate, subnet and launch-template version — with the Spot price used for it, or an explicit null when no price was read, and MUST identify the selected pool when one is selected. A pool above the configured price ceiling MUST be skipped rather than treated as a fatal error while another pool remains eligible.
 
 #### Scenario: The provider refuses a quote read
-- **WHEN** the provider refuses a Spot price request during placement
+- **WHEN** the provider definitely refuses a Spot price request during placement
 - **THEN** that pool is skipped with the reason `spot_price_unavailable` and the provider's refusal, and the other pools are evaluated
 - **AND** the plan is refused with that refusal only when no pool is eligible
+
+#### Scenario: A quote read has an uncertain outcome
+- **WHEN** a Spot price request ends without a definite provider answer, such as an expired credential, throttling or a timeout
+- **THEN** placement is not evaluated, the plan reports the refusal with the reason `spot_price_unavailable` and lists no candidates
+- **AND** `apply` commits no intent, even when another pool has an eligible quote
 
 #### Scenario: One candidate exceeds the price ceiling
 - **WHEN** a configured pool has a fresh quote above the configured maximum price
@@ -195,6 +200,7 @@ When the pass deadline is reached before `launch` starts, `apply` MUST return `d
 #### Scenario: The deadline passes during a capacity rejection
 - **WHEN** a pool rejects a worker for capacity after the deadline and another pool remains
 - **THEN** no further request is sent and the operation is `failed` without a reservation
+- **AND** `apply` reports `launched` when an earlier worker launched, otherwise `refused`
 
 ### Requirement: Mutations do not take the pass deadline
 The deadline MUST NOT be passed into `_send`, `RunInstances` or `TerminateInstances`. A frozen intent and its client token MUST be committed before the send, so a cancellation after a possibly accepted launch keeps the existing uncertain reconciliation path and resumes with the same token.

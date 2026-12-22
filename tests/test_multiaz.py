@@ -279,7 +279,7 @@ class PlanTests(MultiZoneCase):
     def test_a_price_read_failure_skips_only_its_own_pool(self):
         controller = self.build(
             quotes={
-                "eu-central-1a": ProviderRefusal("AWS_UNCERTAIN", "InternalError", uncertain=True),
+                "eu-central-1a": ProviderRefusal("AWS_REFUSED", "InvalidParameterValue"),
                 "eu-central-1b": zone_quote("eu-central-1b", 30_000, self.clock),
             }
         )
@@ -291,7 +291,7 @@ class PlanTests(MultiZoneCase):
         self.assertNotIn("refusal", result)
         failed = result["candidates"][0]
         self.assertEqual((failed["status"], failed["reason"]), ("skipped", "spot_price_unavailable"))
-        self.assertEqual(failed["refusal"], {"reason": "AWS_UNCERTAIN", "detail": "InternalError"})
+        self.assertEqual(failed["refusal"], {"reason": "AWS_REFUSED", "detail": "InvalidParameterValue"})
         self.assertNotIn("refusal", result["candidates"][1])
 
     def test_a_price_read_failure_refuses_when_no_pool_has_a_price(self):

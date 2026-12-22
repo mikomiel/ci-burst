@@ -1891,6 +1891,41 @@ class FleetTests(ControllerCase):
         self.assertEqual((operation.state, operation.detail), ("failed", "pass_deadline_exceeded"))
         self.assertEqual(operation.reservation_micros, 0)
 
+    def test_a_later_worker_stopped_at_a_fallback_by_the_deadline_is_no_failure(self):
+        config = self.zone_config(max_instances=2)
+        zones = ("eu-central-1a", "eu-central-1b")
+        quotes = {zone: quote(clock=self.clock, availability_zone=zone) for zone in zones}
+        aws = FakeAws(spot_quote=quotes)
+
+        def reject_the_second_worker(request):
+            if request["Placement"]["AvailabilityZone"] == "eu-central-1b":
+                self.clock.advance(240)
+                raise ProviderRefusal("AWS_REFUSED", "InsufficientInstanceCapacity")
+
+        aws.on_run = reject_the_second_worker
+        controller = self.build(observation=observation_demand(2), aws=aws, config=config)
+        result = controller.apply()
+        self.assertEqual(result["decision"], "launched")
+        self.assertEqual(result["reasons"], ["pass_deadline_exceeded"])
+        self.assertEqual(result["phases_deferred"], ["launch"])
+        self.assertEqual([entry["decision"] for entry in result["launches"]], ["launched", "refused"])
+        states = {operation.id: operation.state for operation in self.reopened().operations()}
+        self.assertEqual([states[entry["operation"]] for entry in result["launches"]], ["starting", "failed"])
+
+    def test_an_uncertain_price_read_stops_the_pass_before_any_intent(self):
+        config = self.zone_config(max_instances=1)
+        quotes = {
+            "eu-central-1a": quote(clock=self.clock, availability_zone="eu-central-1a"),
+            "eu-central-1b": ProviderRefusal("AWS_UNCERTAIN", "ExpiredToken", uncertain=True),
+        }
+        controller = self.build(observation=observation_demand(), aws=FakeAws(spot_quote=quotes), config=config)
+        result = controller.apply()
+        self.assertEqual(result["decision"], "refused")
+        self.assertEqual(result["reasons"], ["spot_price_unavailable"])
+        self.assertEqual(result["refusal"], {"reason": "AWS_UNCERTAIN", "detail": "ExpiredToken"})
+        self.assertEqual(self.aws.mutations(), [])
+        self.assertEqual(self.reopened().operations(), [])
+
     def test_a_stale_first_choice_skips_to_the_next_fresh_candidate(self):
         config = self.zone_config(max_instances=2)
         quotes = {

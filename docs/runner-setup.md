@@ -255,7 +255,7 @@ The image must provide what the bootstrap below assumes:
   instance, `runner.file: /var/lib/forgejo-runner/.runner`, capacity 1 and the
   cache directories;
 - the `aws` CLI, which the bootstrap uses to read the registration token, and
-  `iptables` for the metadata block;
+  `iptables` and `ip6tables` for the metadata block;
 - the job toolchain the queue needs, not only the runner binary. Runner classes
   differ by architecture, never by installed packages, so a job may be batched
   onto any runner of its architecture. Without one of those tools a job either
@@ -296,7 +296,7 @@ or an example. The byte hash pinned in
 that captured artifact only; it does not describe or validate a version you
 publish. It runs as root, reads the registration token from the SSM SecureString
 parameter, registers one ephemeral runner named `burst-<hostname>`, blocks the
-metadata service for the job account, polls for a task during a bounded claim
+metadata service for every account except root, polls for a task during a bounded claim
 window ([The claim window](#the-claim-window)), runs at most one job and always
 terminates the instance.
 
@@ -327,7 +327,10 @@ status, so the `bootstrap exiting rc=<n>` line is truthful. These markers
 describe the worker process lifecycle and never the Forgejo job result: a runner
 can exit 0 after a job that failed, and the job's verdict stays with Forgejo.
 A poll that finds no task while the claim window is open is not a job attempt and
-prints no marker. [operations.md § Worker evidence](operations.md#worker-evidence)
+prints no marker. The job timeout ends a job at uptime 3480 seconds
+(`JOB_END_UPTIME_SECONDS`), so its marker and the clean-up come before the
+3600-second lifetime shutdown. Each `STEP` line ends with the uptime, for example
+`STEP register up=21s`. [operations.md § Worker evidence](operations.md#worker-evidence)
 owns how the exporter reads them.
 
 The bootstrap also watches the Spot interruption notice, as root, because the job
@@ -339,7 +342,9 @@ value is captured at registration, before the job account owns that directory,
 and read with `jq` as one field only: the file's token is never copied or
 printed. A value that cannot be captured is published as `unknown` and becomes
 `null` in the worker-event. The watcher starts after registration, so a notice
-during registration is not observed. A metadata read that fails is not fatal: the worker keeps the
+during registration is not observed. The watcher also sets a root-owned flag, and
+the claim loop starts no poll once the flag exists; a worker that ends this way
+prints no step and no one-job marker, and exits with status 0. A metadata read that fails is not fatal: the worker keeps the
 lifetime and job-timeout bounds it had before, and no marker is written. The marker becomes the `spot-interruption` worker-event
 ([operations.md § The Spot interruption marker](operations.md#the-spot-interruption-marker));
 it records that the notice was observed and that a signal delivery was
@@ -370,15 +375,16 @@ no job needs ends itself instead of idling until its maximum lifetime.
   configuration, tags or controller input.
 - The bootstrap checks the claim deadline before the first poll, after each empty
   poll and again after each pause, and it starts no poll at or after the deadline.
+  The window closes earlier when less than 60 seconds are left before the job
+  timeout, or when the clock or the uptime cannot be read.
   A worker can end up to one pause after the deadline, and boot comes before the
   window, so the window is not a maximum idle time of 300 seconds.
 - The deadline never interrupts a running poll, because a running poll may
-  already hold a job. A job that a poll receives keeps the job timeout and the
-  instance lifetime exactly as before, and the lifetime shutdown stays the outer
-  bound on every path.
+  already hold a job. The job timeout and the instance lifetime bound a job that a
+  poll receives, and the lifetime shutdown stays the outer bound on every path.
 - When the window passes with no task, the worker prints one `STEP claim-timeout`
-  marker, removes the registration file and exits with status 0 through the same
-  exit trap as every other ending, so the console shows `bootstrap exiting rc=0`.
+  marker and exits with status 0 through the same exit trap as every other ending,
+  which removes the registration file, so the console shows `bootstrap exiting rc=0`.
   It prints neither the `job` step marker nor a `bootstrap one-job` marker,
   because no job attempt happened. A window that ends on schedule is the designed
   outcome, so the status is 0, and 124 and 137 stay the job-timeout statuses. A

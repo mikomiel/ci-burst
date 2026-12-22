@@ -365,6 +365,33 @@ The bootstrap MUST capture the one-job runner process's exit status before its u
 - **THEN** the bootstrap emits one timeout marker with that status and exits with it
 - **AND** token cleanup, registration-file removal, sync and shutdown still run
 
+### Requirement: No poll starts after a Spot interruption notice
+When the bootstrap reads a Spot interruption notice, it MUST record the notice where the job account cannot change it, after it prints the interruption marker and before it signals the runner. It MUST check that record before each poll and MUST NOT start a poll once it exists. That ending is not a job attempt and MUST NOT print a step marker or a `bootstrap one-job` marker.
+
+#### Scenario: The notice arrives while an empty poll runs
+- **WHEN** the notice is recorded during a poll that ends empty
+- **THEN** no further poll starts and the bootstrap exits with status 0
+- **AND** the cleanup and the shutdown run
+
+### Requirement: The job timeout ends before the instance lifetime
+The bootstrap MUST end a job at a fixed uptime that is earlier than the lifetime shutdown. The time between them MUST cover the kill delay, the one-job marker and the cleanup.
+
+#### Scenario: A job reaches the timeout
+- **WHEN** a job still runs at the fixed uptime
+- **THEN** the job timeout ends the one-job process and the bootstrap prints its timeout marker
+- **AND** the cleanup runs before the lifetime shutdown
+
+### Requirement: Only root reaches the metadata service
+Before the first poll, the bootstrap MUST reject traffic to the instance metadata addresses from every account except root, on IPv4 and, when the kernel has IPv6, on IPv6. When a rule cannot be set, the bootstrap MUST exit before the first poll.
+
+#### Scenario: A process of another account requests metadata
+- **WHEN** a process with a non-root uid connects to an instance metadata address
+- **THEN** the connection is rejected
+
+#### Scenario: A firewall rule fails
+- **WHEN** a rule cannot be set
+- **THEN** the worker runs no job, cleans up and shuts down
+
 ### Requirement: Offline registrations of ended workers are pruned by identity and age
 The registration prune MUST identify a registration by its id and uuid, not by its name, and MUST age it from the first time it saw that id with that uuid. It MUST delete only a registration that is ephemeral, offline, named `burst-...` and aged at least the worker lifetime plus the configured margin, and only when a second read by id shows the same uuid and still meets those conditions. It MUST delete at most the configured cap per run and MUST NOT send a delete request without `--apply`.
 

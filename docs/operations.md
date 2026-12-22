@@ -1651,17 +1651,9 @@ and names one reason:
 The command reads the open Spot requests first and then the instances, by client
 token and by ownership tags. A failed or incomplete read is an error with exit
 code `2` and closes nothing. The Spot request read needs
-`ec2:DescribeSpotInstanceRequests`, which the shipped scaling policy does not
-grant; without it the command ends with `AWS_REFUSED`. No other command uses it:
-
-```json
-{
-  "Sid": "ReadOpenSpotRequestsToCloseAnIntent",
-  "Effect": "Allow",
-  "Action": "ec2:DescribeSpotInstanceRequests",
-  "Resource": "*"
-}
-```
+`ec2:DescribeSpotInstanceRequests`, which no other command uses. A scaling
+identity whose attached policy predates that grant gets `AWS_REFUSED`: attach the
+current [scaling policy](../deploy/iam/scaling-policy.json).
 
 A closed operation is `terminal` with the detail `closed_no_instance`. It is
 charged for a full worker lifetime, because a worker can have run and left the
@@ -1674,8 +1666,8 @@ terminates it, because its expiry tag has passed.
 Use two routes, both machine identities; never copy a human login cache and
 never place credentials on a worker.
 
-- **Scaling identity**: read instance, template and Spot-price data; launch up
-  to the configured fleet size; create the ownership tags; request termination.
+- **Scaling identity**: read instance, template, Spot-price and Spot-request data;
+  launch up to the configured fleet size; create the ownership tags; request termination.
   It needs no IAM administration, image creation, VPC construction or secret
   access.
 - **Cleanup identity**: describe and terminate owned instances only. It must

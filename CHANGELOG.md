@@ -9,6 +9,13 @@ The version, this file and the release tag are maintained by
 conventional commits on `main`; [CONTRIBUTING.md](CONTRIBUTING.md#releases)
 owns the release boundary. Do not edit a released section by hand.
 
+## [0.15.1](https://github.com/mikomiel/ci-burst/compare/v0.15.0...v0.15.1) (2026-12-22)
+
+
+### Fixed
+
+* **prune:** continue past a registration that cannot be deleted ([#274](https://github.com/mikomiel/ci-burst/issues/274)) ([5200609](https://github.com/mikomiel/ci-burst/commit/5200609ea117bfe702dfde87e1e4899eabf6ae5a))
+
 ## [0.15.0](https://github.com/mikomiel/ci-burst/compare/v0.14.0...v0.15.0) (2026-12-22)
 
 

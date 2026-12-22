@@ -24,7 +24,6 @@ operator procedure in ``docs/container.md``.
 import configparser
 import contextlib
 import fnmatch
-import json
 import os
 import re
 import shlex
@@ -339,7 +338,7 @@ class RefreshTests(unittest.TestCase):
         # A completed decision is required, not "any document": a config refusal
         # is exit 2 and must fail the smoke.
         self.assertIn('if [ "$attempt" -ge 2 ]', self.script)
-        self.assertIn('if refusal=$(accepted_smoke); then', self.script)
+        self.assertIn('document.get("decision") not in accepted', self.script)
         self.assertIn("--name ci-burst-refresh-smoke", self.script)
 
     def test_retries_the_smoke_once_and_only_once(self):
@@ -354,8 +353,8 @@ class RefreshTests(unittest.TestCase):
 
     def test_the_smoke_command_is_the_hosts_role_and_never_guessed(self):
         self.assertIn("SMOKE_COMMAND=${CI_BURST_SMOKE_COMMAND:-plan}", self.script)
-        self.assertIn('ACCEPTED_DECISIONS="wait would_launch"', self.script)
-        self.assertIn('ACCEPTED_DECISIONS="planned"', self.script)
+        self.assertIn('plan) ACCEPTED_DECISIONS="wait would_launch"', self.script)
+        self.assertIn('reap) ACCEPTED_DECISIONS="planned"', self.script)
         # An unknown command must refuse: guessing an accepted set for it is how
         # a role mismatch would promote an image that cannot do its job.
         self.assertIn("smoke_command_invalid", self.script)
@@ -520,42 +519,6 @@ class RefreshBehaviourTests(unittest.TestCase):
             text=True,
             timeout=60,
         )
-
-    def test_an_operational_refusal_promotes_the_candidate(self):
-        # A controller that correctly refuses to launch must still receive the
-        # fix for that state.
-        for document in (
-            {"decision": "refused", "reasons": ["recent_launches_futile"]},
-            {"decision": "refused", "reasons": ["budget_allowance_exhausted"]},
-            {"decision": "refused", "refusal": {"reason": "SCOPE_CHANGED"}},
-        ):
-            with self.subTest(document=document):
-                (self.state / "deployed-sha").unlink(missing_ok=True)
-                completed = self.run_script(smoke=json.dumps(document), smoke_rc="2")
-                self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
-                self.assertIn("smoke_refusal_accepted", completed.stdout)
-                self.assertNotIn("smoke_retry", completed.stdout)
-                self.assertTrue((self.state / "deployed-sha").exists())
-
-    def test_any_other_refusal_never_promotes(self):
-        listed = {"decision": "refused", "reasons": ["recent_launches_futile"]}
-        cases = [
-            (listed, "1", {}),
-            (listed, "2", {"CI_BURST_SMOKE_COMMAND": "reap"}),
-            ({"decision": "refused", "reasons": []}, "2", {}),
-            ({"decision": "refused", "reasons": "recent_launches_futile"}, "2", {}),
-            ({"decision": "refused", "reasons": ["recent_launches_futile", "template_unusable"]}, "2", {}),
-            ({"decision": "refused", "refusal": {"reason": "FORGEJO_UNAVAILABLE"}}, "2", {}),
-            # A provider refusal, not a market without a quote.
-            ({"decision": "refused", "reasons": ["budget_allowance_exhausted"],
-              "refusal": {"reason": "AWS_REFUSED"}}, "2", {}),
-        ]
-        for document, status, extra in cases:
-            with self.subTest(document=document, status=status, extra=extra):
-                completed = self.run_script(smoke=json.dumps(document), smoke_rc=status, **extra)
-                self.assertEqual(completed.returncode, 2, completed.stdout + completed.stderr)
-                self.assertIn("smoke_failed", completed.stdout)
-                self.assertFalse((self.state / "deployed-sha").exists())
 
     def test_a_failed_run_drops_only_its_candidate_name(self):
         completed = self.run_script(smoke_rc="1")

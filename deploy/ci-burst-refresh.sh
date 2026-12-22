@@ -14,8 +14,7 @@
 #
 # The smoke run is one execution from the candidate against this host's own
 # configuration and its own credentials, and it must complete with a decision
-# or with a listed operational refusal. Which command it runs depends on the
-# host's role:
+# rather than refuse. Which command it runs depends on the host's role:
 #   * a controller host runs `plan` (observation only: writes nothing, allocates
 #     nothing, launches nothing) with the scaling credentials;
 #   * a cleanup-only host runs `reap` without `--apply` (inventory and expiry
@@ -119,23 +118,16 @@ image_identity() {
     printf '%s\n' "$1"
 }
 
-# The accepted outcome depends on the role's command: `plan` reports `wait` or
+# The accepted decision depends on the role's command: `plan` reports `wait` or
 # `would_launch` when it observed and decided to do nothing; `reap` without
 # `--apply` reports `planned` after selecting expired instances without
 # requesting their termination, so a nonempty `expired` list is still `planned`.
-# A controller that correctly refuses must still receive the fix for that state,
-# so the listed `plan` refusals pass too. An `error`, any other decision or any
-# other reason fails the smoke. A command this script does not know refuses
-# before anything is built, rather than guessing an accepted set for it.
+# A refusal document, an `error`, or any other decision fails the smoke. A
+# command this script does not know refuses before anything is built, rather
+# than guessing an accepted set for it.
 case "$SMOKE_COMMAND" in
-    plan)
-        ACCEPTED_DECISIONS="wait would_launch"
-        ACCEPTED_REFUSALS="recent_launches_futile budget_allowance_exhausted SCOPE_CHANGED"
-        ;;
-    reap)
-        ACCEPTED_DECISIONS="planned"
-        ACCEPTED_REFUSALS=""
-        ;;
+    plan) ACCEPTED_DECISIONS="wait would_launch" ;;
+    reap) ACCEPTED_DECISIONS="planned" ;;
     *) log "smoke_command_invalid: $SMOKE_COMMAND"; exit 2 ;;
 esac
 
@@ -493,37 +485,6 @@ if ! podman "$@" "$work/src" >/dev/null; then
     exit 2
 fi
 
-# Succeeds when the smoke document and exit status are an accepted outcome, and
-# prints the reasons of an accepted refusal.
-accepted_smoke() {
-    printf '%s' "$smoke" | SMOKE_RC="$smoke_rc" ACCEPTED_DECISIONS="$ACCEPTED_DECISIONS" \
-        ACCEPTED_REFUSALS="$ACCEPTED_REFUSALS" python3 -c '
-import json
-import os
-import sys
-
-document = json.load(sys.stdin)
-if not isinstance(document, dict) or "error" in document:
-    raise SystemExit(1)
-status = os.environ["SMOKE_RC"]
-decision = document.get("decision")
-if status == "0":
-    if decision not in os.environ["ACCEPTED_DECISIONS"].split():
-        raise SystemExit(1)
-    raise SystemExit(0)
-if status != "2" or decision != "refused":
-    raise SystemExit(1)
-# An admission refusal names `reasons`, a scope refusal names `refusal`. Both are
-# read, so a provider refusal beside a listed reason does not pass.
-reasons = list(document.get("reasons", []))
-if "refusal" in document:
-    reasons.append(document["refusal"]["reason"])
-if not reasons or not set(reasons) <= set(os.environ["ACCEPTED_REFUSALS"].split()):
-    raise SystemExit(1)
-print(" ".join(reasons))
-' 2>/dev/null
-}
-
 attempt=1
 while :; do
     smoke_rc=0
@@ -540,12 +501,8 @@ while :; do
     fi
     set -- "$@" "$IMAGE:candidate" "$SMOKE_COMMAND" --config /etc/ci-burst/deployment.toml
     smoke=$(podman "$@" 2>/dev/null) || smoke_rc=$?
-    if refusal=$(accepted_smoke); then
-        break
-    fi
     if [ "$smoke_rc" -eq 0 ]; then
-        log "smoke_failed: $want did not print an accepted $SMOKE_COMMAND decision"
-        exit 2
+        break
     fi
     if [ "$attempt" -ge 2 ]; then
         log "smoke_failed: $want exit $smoke_rc"
@@ -558,7 +515,29 @@ while :; do
     attempt=$((attempt + 1))
     sleep "$SMOKE_RETRY_SECONDS"
 done
-[ -z "$refusal" ] || log "smoke_refusal_accepted: $want $refusal"
+# The smoke gate accepts only a completed, non-refusal decision for this host's
+# role. A refusal document (`decision: refused`, or `error`) means the candidate
+# cannot read this host's configuration, which is exactly what the next scheduled
+# run would hit. A new decision needs this list updated deliberately, in the same
+# change that introduces it.
+# The smoke has no ledger, so it does not judge host state.
+if ! printf '%s' "$smoke" | ACCEPTED_DECISIONS="$ACCEPTED_DECISIONS" python3 -c '
+import json
+import os
+import sys
+
+document = json.load(sys.stdin)
+if not isinstance(document, dict):
+    raise SystemExit(1)
+if "error" in document:
+    raise SystemExit(1)
+accepted = set(os.environ.get("ACCEPTED_DECISIONS", "").split())
+if document.get("decision") not in accepted:
+    raise SystemExit(1)
+' 2>/dev/null; then
+    log "smoke_failed: $want did not print an accepted $SMOKE_COMMAND decision"
+    exit 2
+fi
 
 short=$(printf '%s' "$want" | cut -c1-12)
 

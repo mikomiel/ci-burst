@@ -714,11 +714,10 @@ What a promotion does and does not do:
   `unpack_failed`, `build_failed`, `build_inputs_failed`, `smoke_failed`,
   `tag_failed`, `inspect_failed`, `exists_failed`, `previous_tag_failed`,
   `promote_failed`, plus the informational `units_drift`,
-  `units_not_installed`, `units_current`, `build_inputs_kept` and
-  `smoke_refusal_accepted`) in `journalctl -u ci-burst-refresh.service`. Only a
-  confirmed absent `localhost/ci-burst:latest` (podman's "absent" status) may
-  skip the rollback handle; a failed inspection or a storage error fails the run
-  instead. Every exit, also on `TERM`, removes the `candidate` name, so a failed
+  `units_not_installed`, `units_current` and `build_inputs_kept`) in
+  `journalctl -u ci-burst-refresh.service`. Only a confirmed absent
+  `localhost/ci-burst:latest` (podman's "absent" status) may skip the rollback
+  handle; a failed inspection or a storage error fails the run instead. Every exit, also on `TERM`, removes the `candidate` name, so a failed
   run leaves no dangling candidate image, and an image that another tag names
   stays. The next run builds that image again and reuses only the layers that a
   tagged image still holds;
@@ -728,19 +727,14 @@ What a promotion does and does not do:
   nothing), `reap` without `--apply` on a cleanup-only host (it selects expired
   instances but requests no termination). It must **complete with a decision from
   the accepted set for that command** — `wait` or `would_launch` for `plan`,
-  `planned` for `reap`. A `plan` refusal also passes when every reason it names
-  is one that a correct controller reports about its own state:
-  `recent_launches_futile`, `budget_allowance_exhausted` or `SCOPE_CHANGED`.
-  Otherwise that state would block the image that fixes it. The run logs
-  `smoke_refusal_accepted` with the reasons. `SCOPE_CHANGED` refuses before the
-  queue is read, so such a smoke does not prove Forgejo access. Any other
-  refusal means the candidate cannot read this host's configuration or reach its
-  dependencies, which is what the next scheduled run would hit. A new outcome is
-  rejected until the script's lists are extended deliberately. The document is
-  validated with the host's `python3`, which the lifecycle test below already
-  requires. One failed run is retried once after 20 seconds
-  (`CI_BURST_SMOKE_RETRY_SECONDS`), because an unreachable Forgejo or AWS is not
-  evidence about the image; a second failure keeps the previous image.
+  `planned` for `reap` — because a refusal document means the candidate cannot
+  read this host's configuration, which is exactly what the next scheduled run
+  would hit. A new decision is rejected until the script's accepted set is
+  extended deliberately. The document is validated with the host's `python3`, which the
+  lifecycle test below already requires. One transient failure retries the run
+  once after 20 seconds (`CI_BURST_SMOKE_RETRY_SECONDS`), because an unreachable
+  Forgejo or AWS is not evidence about the image; a second failure keeps the
+  previous image.
 
 ### Source identity and image identity
 

@@ -92,17 +92,6 @@ A refused untag or prune MUST be logged with its reason and the number of tags s
 - **WHEN** the retention step cannot create or write its temporary files
 - **THEN** retention removes nothing, logs a retention failure and still completes successfully
 
-### Requirement: The smoke run accepts a closed set of outcomes
-The candidate MUST complete the host's role command before promotion: exit 0 with `wait` or `would_launch` from `plan`, or `planned` from `reap`. A `plan` refusal (exit 2) MUST also pass when every reason it names is `recent_launches_futile`, `budget_allowance_exhausted` or `SCOPE_CHANGED`. Every other outcome MUST NOT promote.
-
-#### Scenario: A correct operational refusal
-- **WHEN** `plan` refuses with only reasons of that set
-- **THEN** the candidate is promoted and the run logs the accepted reasons
-
-#### Scenario: A provider refusal
-- **WHEN** `plan` refuses with any other reason, also beside a listed one
-- **THEN** the serving image does not change
-
 ### Requirement: A run that does not promote leaves no candidate image
 On every exit the refresh MUST remove the candidate name, so an image that only that name holds is deleted. It MUST NOT remove any other name, so an image that `latest`, `previous` or a build tag names stays. A termination signal MUST stop the run, and the same cleanup MUST apply.
 

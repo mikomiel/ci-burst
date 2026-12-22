@@ -1109,7 +1109,7 @@ Only after that burst is understood, turn admission on:
 
 ```sh
 systemctl enable --now ci-burst-apply.timer
-journalctl -u ci-burst-apply.service -f     # one JSON line per run
+journalctl -u ci-burst-apply.service -f     # one indented JSON document per run
 ```
 
 Keep the `reap` timer running on its own host for the whole pilot. Its output
@@ -1170,6 +1170,7 @@ A malformed inventory is a refusal, not an empty fleet: the controller neither
 settles an operation nor launches a replacement from a response it could not
 parse.
 
-`status` prints the last decision and the operation's state without mutating
-anything. A refused cleanup stays visible and does not free its slot; a
+`status` prints the recorded operations, the budget and the cloud inventory
+without mutating anything. It does not print the last decision; the journal of the
+unit that made it does. A refused cleanup stays visible and does not free its slot; a
 termination request is not evidence that the instance is gone.

@@ -22,7 +22,9 @@ operator procedure in ``docs/container.md``.
 """
 
 import configparser
+import contextlib
 import fnmatch
+import os
 import re
 import shlex
 import shutil
@@ -157,8 +159,11 @@ class ExportUnitTests(unittest.TestCase):
         # The start timeout covers the whole run. A run whose first reads finish
         # within 180 seconds, the bound of the release without repeated reads, must
         # also end its repeated reads, which the run bounds itself, and their saves.
-        from ci_burst.export import REPEATED_READ_SECONDS
+        from ci_burst.aws import CONNECT_TIMEOUT_SECONDS, READ_TIMEOUT_SECONDS
+        from ci_burst.export import FIRST_READ_SECONDS, REPEATED_READ_SECONDS
 
+        # The run bounds its own first reads, and one read that is still failing then ends within the 180.
+        self.assertLessEqual(FIRST_READ_SECONDS + CONNECT_TIMEOUT_SECONDS + READ_TIMEOUT_SECONDS, 180)
         self.assertGreaterEqual(int(self.service["Service"]["timeoutstartsec"]), 180 + REPEATED_READ_SECONDS + 30)
 
     def test_runs_the_export_command_read_only(self):
@@ -467,6 +472,7 @@ class RefreshBehaviourTests(unittest.TestCase):
             '    fi\n'
             '    exit "$CI_BURST_TEST_SMOKE_RC" ;;\n'
             '  "build "*) ctx= ; for a in "$@"; do ctx=$a; done\n'
+            '    [ -z "${CI_BURST_TEST_TERM_ON_BUILD:-}" ] || kill -TERM $PPID\n'
             '    { find "$ctx" -type f | sort; echo marker:; cat "$ctx/ci_burst/marker.py" 2>/dev/null; } '
             '> "$CI_BURST_TEST_CONTEXT"; exit 0 ;;\n'
             '  "image exists "*) exit "${CI_BURST_TEST_EXISTS_RC:-0}" ;;\n'
@@ -514,7 +520,38 @@ class RefreshBehaviourTests(unittest.TestCase):
             env=environment,
             capture_output=True,
             text=True,
+            timeout=60,
         )
+
+    def test_a_failed_run_drops_only_its_candidate_name(self):
+        completed = self.run_script(smoke_rc="1")
+        self.assertEqual(completed.returncode, 2, completed.stdout + completed.stderr)
+        calls = self.calls.read_text(encoding="utf-8").splitlines()
+        removals = [call for call in calls if call.startswith(("rmi ", "untag ", "image prune "))]
+        self.assertEqual(removals, ["rmi localhost/ci-burst:candidate"])
+
+    def test_term_stops_the_run(self):
+        completed = self.run_script(CI_BURST_TEST_TERM_ON_BUILD="1")
+        self.assertEqual(completed.returncode, 143, completed.stdout + completed.stderr)
+        calls = self.calls.read_text(encoding="utf-8")
+        self.assertNotIn("run --rm", calls)
+        self.assertIn("rmi localhost/ci-burst:candidate", calls)
+        self.assertFalse((self.state / "deployed-sha").exists())
+
+    def test_a_fifo_at_the_deployed_ref_does_not_block_the_run(self):
+        self.state.mkdir()
+        path = self.state / "deployed-sha"
+        os.mkfifo(path)
+
+        def release():
+            # Frees a reader that is still blocked, when this test fails.
+            with contextlib.suppress(OSError):
+                os.close(os.open(path, os.O_WRONLY | os.O_NONBLOCK))
+
+        self.addCleanup(release)
+        completed = self.run_script()
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        self.assertEqual(path.read_text(encoding="utf-8").strip(), self.want)
 
     def test_a_refusal_document_never_promotes(self):
         completed = self.run_script(

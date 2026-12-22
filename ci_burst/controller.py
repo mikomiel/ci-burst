@@ -96,6 +96,12 @@ MAX_RESUME_AGE_SECONDS = 900
 #: stays outstanding until the record could have disappeared.
 INSTANCE_RETENTION_SECONDS = 60 * 60
 
+#: No send can start once an intent's own lifetime has elapsed. This much later the
+#: last send has also timed out and the AWS inventory shows what it created. It is
+#: also more than the host's clock can differ from the one that stamps a Spot
+#: request, because AWS rejects a signature that is further off.
+CLOSE_WAIT_SECONDS = 15 * 60
+
 #: Only a worker that is booting or running can still claim a waiting job. An
 #: operation in any other state covers none, although it can still hold a slot.
 COVERING_STATES = ("starting", "running")
@@ -173,6 +179,8 @@ class CandidatePlan:
     template: Template
     quote: SpotQuote | None
     reason: str | None
+    #: The provider's answer when the price read of this pool failed.
+    refusal: dict | None = None
 
     @property
     def eligible(self):
@@ -197,6 +205,8 @@ class CandidatePlan:
         }
         if self.reason is not None:
             data["reason"] = self.reason
+        if self.refusal is not None:
+            data["refusal"] = self.refusal
         return data
 
 
@@ -269,14 +279,7 @@ class Controller:
         # writer.
         self.ledger.acquire_writer()
         try:
-            self.ledger.connect(
-                create=True,
-                backfill=(
-                    self.config.aws.max_spot_price,
-                    self.config.budget.incidental_per_hour,
-                    self.config.budget.non_compute_allowance,
-                ),
-            )
+            self.ledger.connect(create=True, backfill=self._backfill())
             if self._deadline_reached(deadline):
                 return self._deferred(result, PHASE_INVENTORY)
             account = self.aws.account_id()
@@ -349,12 +352,7 @@ class Controller:
                 self._fleet_evidence(observation, result, deadline=deadline)
                 return result
             result.update(decision)
-            # Mutations never take the deadline. Once the intent is committed
-            # and _send may have been accepted, the existing uncertain
-            # reconciliation path owns the outcome.
-            if self._deadline_reached(deadline):
-                return self._deferred(result, PHASE_LAUNCH)
-            launched = self._launch(result, decision, plans, account)
+            launched = self._launch(result, decision, plans, account, deadline)
             self._fleet_evidence(observation, launched, deadline=deadline)
             return launched
         finally:
@@ -509,7 +507,77 @@ class Controller:
             )
         return result
 
+    def close_intent(self, operation_id, apply=False):
+        """Close one unresolved launch once the provider shows that it left nothing.
+
+        The row stays as the record: an instance that carries its tag later is still
+        found, blocks launches and is terminated on its expiry tag. Without ``apply``
+        this is a dry run.
+        """
+        result = self._base("close-intent")
+        result["operation"] = operation_id
+        result["apply"] = bool(apply)
+        try:
+            if apply:
+                # Before the reads: no other writer may send this intent after them.
+                self.ledger.acquire_writer()
+            self.ledger.connect(create=False, read_only=not apply, backfill=self._backfill())
+            operation = self.ledger.operation(operation_id)
+            reason = self._close_refusal(operation, result)
+            if reason is not None:
+                result["decision"] = "refused"
+                result["reasons"] = [reason]
+                return result
+            if apply:
+                with self.ledger.transaction():
+                    self._settle_unretained(operation)
+                    self.ledger.set_state(operation_id, "terminal", detail="closed_no_instance")
+            result["decision"] = "closed" if apply else "would_close"
+            return result
+        finally:
+            self.ledger.close()
+
+    def _close_refusal(self, operation, result):
+        """The reason that the evidence does not allow a close, or ``None``."""
+        if operation is None:
+            return "operation_not_found"
+        if operation.state not in ("intent", "uncertain") or operation.instance_id is not None:
+            return "operation_not_unresolved"
+        if (
+            operation.region != self.config.aws.region
+            or operation.account != self.aws.account_id()
+            or self._deployment_changed(operation) is not None
+        ):
+            return SCOPE_CHANGED
+        result["closable_at"] = operation.expires_at + CLOSE_WAIT_SECONDS
+        if self.clock() < result["closable_at"]:
+            return "close_too_early"
+        # Before the instance reads: a request that is fulfilled in between then
+        # shows as an instance instead of falling between the two.
+        requests = self.aws.open_spot_requests(operation.created_at - CLOSE_WAIT_SECONDS)
+        if requests:
+            result["open_spot_requests"] = requests
+            return "spot_request_open"
+        instances = self.aws.instances_by_token(operation.client_token)
+        instances += [
+            instance
+            for instance in self.aws.owned_instances(self.config.deployment)
+            if instance.tags.get(OPERATION_TAG) == operation.id
+        ]
+        if instances:
+            result["instances"] = sorted({instance.instance_id for instance in instances})
+            return "instance_found"
+        return None
+
     # -- internals ------------------------------------------------------
+    def _backfill(self):
+        """The configured cost inputs that an upgrade of an earlier ledger records."""
+        return (
+            self.config.aws.max_spot_price,
+            self.config.budget.incidental_per_hour,
+            self.config.budget.non_compute_allowance,
+        )
+
     def _base(self, command):
         return {
             "command": command,
@@ -707,17 +775,20 @@ class Controller:
                 if reason is not None:
                     plans.append(CandidatePlan(candidate, instance_type, template, None, reason))
                     continue
-                # A provider error here is not a candidate property: the price
-                # evidence itself is unavailable, so the whole plan refuses
-                # rather than silently dropping a configured candidate.
                 self._check_deadline(deadline, PHASE_ADMISSION)
-                quote = self.aws.spot_quote(instance_type, candidate.availability_zone, deadline=deadline)
-                if quote is None:
-                    plans.append(
-                        CandidatePlan(candidate, instance_type, template, None, "spot_price_unavailable")
-                    )
-                    continue
-                plans.append(CandidatePlan(candidate, instance_type, template, quote, None))
+                quote = refusal = None
+                try:
+                    quote = self.aws.spot_quote(instance_type, candidate.availability_zone, deadline=deadline)
+                except DeadlineRefusal:
+                    raise
+                except Refusal as error:
+                    # An unclear answer (expired credentials, throttling, a
+                    # timeout) can also lose a launch response, whatever the pool.
+                    if error.uncertain:
+                        raise
+                    refusal = error.as_dict()
+                reason = "spot_price_unavailable" if quote is None else None
+                plans.append(CandidatePlan(candidate, instance_type, template, quote, reason, refusal))
         return plans
 
     def _recent_launches(self, slot, aged_at):
@@ -893,6 +964,9 @@ class Controller:
                 if plan.reason is not None and plan.reason not in reasons:
                     reasons.append(plan.reason)
             reasons.append("no_eligible_candidate")
+            refusal = next((plan.refusal for plan in plans if plan.refusal is not None), None)
+            if refusal is not None:
+                decision["refusal"] = refusal
             return decision, plans
         window_start = current_window(now, self.config.budget.window_seconds)
         per_launch = self.cost.per_launch_micros()
@@ -983,7 +1057,7 @@ class Controller:
             request["SubnetId"] = plan.candidate.subnet_id
         return request
 
-    def _launch(self, result, decision, plans, account):
+    def _launch(self, result, decision, plans, account, deadline):
         """Launch the admitted workers, one operation and token per worker.
 
         The pool order is rotated cyclically by the worker index within the
@@ -992,10 +1066,11 @@ class Controller:
         as skipped. Rotating inside the preferred type keeps the batch spread
         across zones, while a later type is reached only by a definite capacity
         rejection, so the order stays the preference. A worker is committed only
-        while the shared admission lifetime remains, so a slow earlier request
-        cannot create an intent that is already expired. A launch that does not
-        end accepted stops the rest of the batch; the workers already launched
-        stay in place.
+        before the pass deadline, which ends long before the shared expiry. The
+        send itself never takes the deadline: once a request may have been
+        accepted, the uncertain reconciliation path owns the outcome. A launch
+        that does not end accepted stops the rest of the batch; the workers
+        already launched stay in place.
         """
         eligible = [plan for plan in plans if plan.eligible]
         preferred = eligible[0].instance_type
@@ -1010,12 +1085,10 @@ class Controller:
         launches = []
         result["launches"] = launches
         for index in range(decision["launch_count"]):
-            if decision["expires_at"] <= self.clock():
-                # The shared lifetime can elapse while an earlier worker's
-                # request is in flight; committing another intent now would
-                # create an instance that is expired on arrival.
-                result["decision"] = "launched" if launches else "refused"
-                result.setdefault("reasons", []).append("admission_expired")
+            if self._deadline_reached(deadline):
+                self._deferred(result, PHASE_LAUNCH)
+                if launches:
+                    result["decision"] = "launched"
                 return result
             start = index % width
             rotated = eligible[start:width] + eligible[:start] + eligible[width:]
@@ -1058,7 +1131,7 @@ class Controller:
             # recoverable and never a reason to allocate a second operation for
             # the same worker slot.
             attempt = {}
-            self._send_candidates(operation, order, attempt, decision)
+            self._send_candidates(operation, order, attempt, decision, deadline)
             attempts = skipped + attempt.get("attempts", [])
             accepted_zone, accepted_type = self._accepted_pool(attempts, operation)
             launches.append(
@@ -1085,10 +1158,11 @@ class Controller:
                 if decision == "refused" and len(launches) > 1:
                     # A refusal means nothing was mutated. This batch already
                     # launched at least one worker, so report the stop as a
-                    # launch failure instead.
-                    decision = "launch_failed"
+                    # launch failure instead, unless only the pass deadline
+                    # stopped it.
+                    decision = "launched" if "phases_deferred" in attempt else "launch_failed"
                 result["decision"] = decision
-                for key in ("reasons", "refusal"):
+                for key in ("reasons", "refusal", "phases_deferred"):
                     if key in attempt:
                         result[key] = attempt[key]
                 result["attempts"] = attempts
@@ -1123,7 +1197,7 @@ class Controller:
         request = final.request()
         return request["Placement"]["AvailabilityZone"], request.get("InstanceType", "")
 
-    def _send_candidates(self, operation, plans, result, decision):
+    def _send_candidates(self, operation, plans, result, decision, deadline):
         """Attempt the ordered pools within one admission.
 
         Only a definite capacity rejection, which proves that no instance was
@@ -1139,18 +1213,14 @@ class Controller:
         attempted = None
         for index, plan in enumerate(plans):
             if index:
-                now = self.clock()
-                if decision["expires_at"] <= now:
-                    # The next candidate would create an instance that is
-                    # expired before it boots. Nothing was created, so the slot
-                    # is released.
-                    self.ledger.fail_without_reservation(operation.id, detail="admission_expired")
-                    result["decision"] = "refused"
-                    result.setdefault("reasons", []).append("admission_expired")
+                if self._deadline_reached(deadline):
+                    # Nothing was created, so the slot is released.
+                    self.ledger.fail_without_reservation(operation.id, detail=PASS_DEADLINE_EXCEEDED)
+                    self._deferred(result, PHASE_LAUNCH)
                     result["operation"] = operation.id
                     result["attempts"] = attempts
                     return
-                if now - plan.quote.observed_at > self.config.aws.price_max_age_seconds:
+                if self.clock() - plan.quote.observed_at > self.config.aws.price_max_age_seconds:
                     # The quote that made this candidate eligible in _decide
                     # has aged out while the previous attempt was running. It
                     # must not be frozen or sent; a later candidate may still

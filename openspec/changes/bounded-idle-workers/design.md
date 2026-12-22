@@ -350,10 +350,9 @@ The halves roll back separately.
   the new bytes. Workers that already run the new bootstrap end by their own claim
   window or lifetime.
 - Reader half: revert the added step name. The reader then ignores
-  `STEP claim-timeout`, and the next run drops retained `claim-timeout` event
-  lines from the stream, as the closed vocabulary already does for a name it does
-  not ship. That is accepted: the lines are evidence for a consumer, not state this
-  command needs.
+  `STEP claim-timeout`. Retained `claim-timeout` event lines stay in the event
+  file until its size bound drops them. That is accepted: the lines are evidence
+  for a consumer, not state this command needs.
 - Controller half: remove `controller.claim_grace_seconds` from the deployment
   configuration first, because an earlier release refuses the unknown key. Then
   revert and deploy. Admission returns to its earlier behaviour.

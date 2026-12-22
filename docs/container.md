@@ -10,6 +10,7 @@ The image and units are source artifacts. CI builds the image from the
 repository root on every push to `main` and every pull request to prove the
 `Dockerfile` still builds, using the workflow's read-only token. That job
 publishes nothing: no registry login, no push, no release and no deployment.
+Only the [release workflow](../CONTRIBUTING.md#releases) publishes an image.
 The only tag it creates is a local one inside the ephemeral runner, and a green
 build is neither a release nor a deployment. A local build downloads the base
 image and `boto3`, so it needs network access, as does the CI build; neither
@@ -85,9 +86,18 @@ Forgejo server. The one legitimate exception is the cleanup host, where `reap`
 talks only to AWS and the host's podman networking has no egress; that host
 installs `deploy/ci-burst-reap-host-network.conf` and nothing else changes.
 
-## Build the image
+## Get the image
 
-From a checkout of this repository:
+The units run the local tag `localhost/ci-burst:latest`. Give that tag to the
+image of a release, with the version instead of `X.Y.Z`:
+
+```sh
+podman pull ghcr.io/mikomiel/ci-burst:X.Y.Z
+podman tag ghcr.io/mikomiel/ci-burst:X.Y.Z localhost/ci-burst:latest
+```
+
+Or build it from a checkout of this repository. A host with the
+[refresh timer](#keep-the-image-current) builds it on its own:
 
 ```sh
 podman build --network=host --tag localhost/ci-burst:latest .
@@ -97,10 +107,9 @@ The build context is default-deny: only `pyproject.toml`, `uv.lock`,
 `README.md`, `LICENSE`, `ci_burst/` and `deploy/runner/image/warm-cache.sh` enter it.
 The build installs the CLI with the dependency versions of `uv.lock`, and copies
 the warm script to `/srv/ci-burst/share/warm-cache.sh` for automated image
-builds. The tag stays local; nothing is pushed.
+builds. Nothing is pushed.
 
-Both hosts run the same local tag. Build it on each host, or build once and
-copy it with `podman save` and `podman load`. No registry is involved.
+Both hosts run the same local tag, so do this on each host.
 
 ## Prepare the host paths
 
@@ -1017,9 +1026,6 @@ outlive it. A manual `reap --apply` run does not replace the recurring schedule.
 
 ## Not included
 
-- A published or signed image, a registry push, a release tag, or an image
-  artifact that outlives the CI job. CI builds the image only to prove it still
-  builds.
 - A token-file option; the env-file route is inspect-visible by design today.
 - A unit or timer that runs the `image` commands, and automatic promotion. The
   image commands are one-off containers that you start.

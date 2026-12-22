@@ -25,13 +25,33 @@ public project licensed under GPL-3.0-only.
   and never moves its own pin.
 
 The product source is implemented, covered by standard-library tests and
-released. A release is source history, not a deployment: this repository
-publishes no image, and the deployment procedure and the live Forgejo contract
-qualification are the operator's records. `qualification = "fixtures-only"` is
+released. A release publishes a container image, but it is not a deployment: the
+deployment procedure and the live Forgejo contract qualification are the
+operator's records. `qualification = "fixtures-only"` is
 the shipped default and blocks `apply` until an operator records that evidence.
 AWS resources, IAM, networking, registration credentials and the runner image
 remain operator-owned prerequisites. No cost-saving or absolute AWS-billing-cap
 claim has been established.
+
+## Install
+
+A release publishes a container image for `linux/amd64` and `linux/arm64`.
+Replace `X.Y.Z` with a version from
+[GitHub Releases](https://github.com/mikomiel/ci-burst/releases):
+
+```sh
+podman pull ghcr.io/mikomiel/ci-burst:X.Y.Z
+```
+
+To verify that this repository built the image, run:
+
+```sh
+gh attestation verify oci://ghcr.io/mikomiel/ci-burst:X.Y.Z --repo mikomiel/ci-burst
+```
+
+Versions up to 0.13.1 have no image.
+[docs/container.md](docs/container.md#get-the-image) shows how to use the image
+with the systemd units, or how to build it.
 
 ## Try it
 
@@ -72,8 +92,7 @@ Once those exist, the
 identities, hosts, configuration, scheduling and live qualification. The
 [pilot checklist](docs/pilot-checklist.md) is a preparation record, not
 authorization. Running the controller from a container beside Forgejo, driven
-by systemd timers, is described in [docs/container.md](docs/container.md); the
-image is built locally and none is published. A worker subnet with no internet
+by systemd timers, is described in [docs/container.md](docs/container.md). A worker subnet with no internet
 path of its own needs the optional in-VPC router in [docs/router.md](docs/router.md).
 
 ## Project stage
@@ -89,8 +108,8 @@ proposal.
 
 [Release Please](https://github.com/googleapis/release-please) maintains the
 version and [changelog](CHANGELOG.md) from merged conventional commits. It
-creates a lightweight `v`-prefixed tag and publishes an immutable GitHub
-Release. [CONTRIBUTING.md](CONTRIBUTING.md#releases) describes release approval
+creates a lightweight `v`-prefixed tag, and the tag starts the workflow that
+publishes the image and then an immutable GitHub Release. [CONTRIBUTING.md](CONTRIBUTING.md#releases) describes release approval
 and publication. Deployment has its own approval and evidence.
 
 ## Checks

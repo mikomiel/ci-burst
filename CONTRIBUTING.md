@@ -167,6 +167,9 @@ new run on the same tag:
 gh workflow run release.yml --ref vMAJOR.MINOR.PATCH
 ```
 
+GitHub creates the package as private, so the first release stops at the anonymous
+pull. Make the package `ci-burst` public, then run the failed jobs again.
+
 Before 1.0, a `feat` commit is a minor release, a `fix` or `perf` commit is a
 patch, and a breaking change is a minor release. A released section lists
 `feat`, `fix` and `perf` entries; `docs`, `ci`, `chore`, `test` and `refactor`

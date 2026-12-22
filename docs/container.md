@@ -10,11 +10,11 @@ The image and units are source artifacts. CI builds the image from the
 repository root on every push to `main` and every pull request to prove the
 `Dockerfile` still builds, using the workflow's read-only token. That job
 publishes nothing: no registry login, no push, no release and no deployment.
-Only the [release workflow](../CONTRIBUTING.md#releases) publishes an image.
 The only tag it creates is a local one inside the ephemeral runner, and a green
-build is neither a release nor a deployment. A local build downloads the base
-image and `boto3`, so it needs network access, as does the CI build; neither
-needs a credential.
+build is neither a release nor a deployment. Only the [release
+workflow](../CONTRIBUTING.md#releases) publishes an image. A local build
+downloads the base image and `boto3`, so it needs network access, as does the
+CI build; neither needs a credential.
 
 ## What the image is
 
@@ -97,7 +97,8 @@ podman tag ghcr.io/mikomiel/ci-burst:X.Y.Z localhost/ci-burst:latest
 ```
 
 Or build it from a checkout of this repository. A host with the
-[refresh timer](#keep-the-image-current) builds it on its own:
+[refresh timer](#keep-the-image-current) builds it on its own, and replaces
+an image that you tagged by hand when `main` changes:
 
 ```sh
 podman build --network=host --tag localhost/ci-burst:latest .

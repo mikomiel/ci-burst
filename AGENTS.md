@@ -62,9 +62,9 @@ npm run check:spec
   `.github/`, `scripts/`, `tests/`, `ci_burst/`, `docs/`, the licence and the
   dependency files. Do not narrow that boundary to unblock a pull request.
 - A source change does not authorize a release tag. A maintainer merges the
-  release pull request to authorize the tag and the GitHub Release. Neither
-  authorizes a package, an image, a deployment, a cloud resource, a
-  credential or an IAM change.
+  release pull request to authorize the tag, the controller image and the GitHub
+  Release. Neither authorizes a package, a warm worker image, a deployment, a
+  cloud resource, a credential or an IAM change.
 
 ## Content boundary
 

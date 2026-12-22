@@ -18,10 +18,6 @@ ci-burst = "ci_burst.cli:main"
 [dependency-groups]
 dev = ["ruff==0.17.8"]
 
-[tool.ruff]
-# The image modules are due for removal; lint does not cover them.
-extend-exclude = ["ci_burst/image*.py", "tests/test_image*.py"]
-
 [tool.ruff.lint]
 # Ruff's classic defaults and unused arguments. The list is explicit so that an
 # upgrade does not widen it by itself.

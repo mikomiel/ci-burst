@@ -65,6 +65,19 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(1, done.returncode, done.stdout)
         self.assertIn("FAILED: test_a.py", done.stdout)
 
+    def test_the_code_under_test_comes_from_the_checkout_of_the_runner(self) -> None:
+        # Another checkout in the working directory must not answer for this one.
+        with tempfile.TemporaryDirectory() as elsewhere:
+            Path(elsewhere, "ci_burst").mkdir()
+            Path(elsewhere, "ci_burst", "__init__.py").write_text("raise ImportError('other checkout')\n")
+            Path(elsewhere, "suite").mkdir()
+            Path(elsewhere, "suite", "test_a.py").write_text("import ci_burst\n" + PASSING)
+            done = subprocess.run(
+                [sys.executable, str(RUNNER), "suite"], cwd=elsewhere, capture_output=True, text=True, timeout=60
+            )
+
+        self.assertEqual(0, done.returncode, done.stdout)
+
     def test_a_run_without_any_test_fails(self) -> None:
         for modules in ({}, {"test_a": "import unittest\n"}):
             with self.subTest(modules=modules):

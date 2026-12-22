@@ -843,7 +843,7 @@ class Prerequisites:
             )
         return _record("placement", target, status="drift", facts=facts, reasons=["egress_route_missing"]), None
 
-    def _router(self, candidate, facts, egress):
+    def _router(self, candidate, facts, egress):  # noqa: ARG002
         """Check the instance that carries the candidate's egress.
 
         A managed gateway is outside this contract and is reported as a fact. A

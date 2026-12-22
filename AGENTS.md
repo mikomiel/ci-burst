@@ -10,12 +10,14 @@ dependency on a private platform.
 
 ```sh
 npm ci --ignore-scripts
+npm run check:lint
 npm run check:policy
 npm run check:spec
 ```
 
-- Prerequisites: Node.js 22.20 or newer and Python 3.12 or newer.
-  `package-lock.json` pins the planning tools.
+- Prerequisites: Node.js 22.20 or newer, Python 3.12 or newer and uv.
+  `package-lock.json` pins the planning tools. `uv.lock` pins ruff.
+- One test module: `python3 -m unittest discover -s tests -p test_cli.py`.
 - Run these commands without asking. The policy tests use synthetic API
   snapshots and transport substitutes. They need no credential and no cloud
   account.

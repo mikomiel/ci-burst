@@ -319,7 +319,7 @@ def _transport_refusal(error):
 
 
 class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, request, file_pointer, code, message, headers, new_url):
+    def redirect_request(self, request, file_pointer, code, message, headers, new_url):  # noqa: ARG002
         raise ObservationRefusal("FORGEJO_REDIRECT_REFUSED", f"HTTP {code}")
 
 

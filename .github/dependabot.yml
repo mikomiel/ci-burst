@@ -30,3 +30,26 @@ updates:
           - s3transfer
       python-development-dependencies:
         dependency-type: development
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies
+    # The image ships the minimum Python that pyproject.toml declares and CI
+    # tests with. A new minor version is a decision, not a routine update.
+    ignore:
+      - dependency-name: python
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies

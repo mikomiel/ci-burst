@@ -203,10 +203,12 @@ python -m ci_burst prune-registrations --config deployment.toml          # dry r
 python -m ci_burst prune-registrations --config deployment.toml --apply  # deletes
 ```
 
-Exit codes: `0` for a completed decision, `2` for a refusal (nothing was
-mutated), `1` for a provider or cleanup failure. A cleanup pass that refused at
-least one owned resource is `cleanup_degraded`, a cleanup failure, and exits
-`1`. Every command prints one JSON document with stable reason codes. `plan`,
+Exit codes of these commands: `0` for a completed decision; `2` for a refusal
+(nothing was mutated), which includes a provider error that a command does not
+turn into a decision; `1` for a `launch_failed`, `uncertain`, `cleanup_failed`,
+`cleanup_degraded` or `prune_failed` decision and for an unexpected error. A
+cleanup pass that refused at least one owned resource is `cleanup_degraded`.
+Every command prints one JSON document with stable reason codes. `plan`,
 `status` and `export` perform no cloud mutation and no ledger write; `apply` is
 the only worker launch path; `reap` never needs Forgejo or the scaling ledger;
 `prune-registrations --apply` is the only path that deletes a runner registration.
@@ -2083,7 +2085,9 @@ can get a second worker, which ends at its own claim deadline. That costs one
 extra short-lived worker per lost race, bounded by the slot limit and the
 allowance.
 
-`plan` reads durable state only and does not resume or reconcile. It can show a
+`plan` reads the ledger and the current queue and, when a launch is still possible
+after the waits and the hold, the launch template and Spot prices. It reads no
+instance inventory and does not resume or reconcile. It can show a
 launch for a job that `apply` holds back while an operation has no instance, and
 it counts a stored `starting` or `running` operation that reconciliation would
 turn into `terminating`, until the next `apply` reconciles the row.

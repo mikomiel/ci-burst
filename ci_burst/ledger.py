@@ -8,6 +8,7 @@ ledger, and resource tags are ownership metadata rather than a distributed lock.
 """
 
 import fcntl
+import hashlib
 import json
 import os
 import shutil
@@ -93,6 +94,18 @@ class Operation:
 
     def request(self):
         return json.loads(self.request_json)
+
+    def request_intact(self):
+        """Whether the stored request text still has its stored hash.
+
+        Every release wrote the text in the serialization that the hash covers, so
+        a mismatch means that one of the two changed after the write. An edit of
+        both is not visible here.
+        """
+        return (
+            isinstance(self.request_json, str)
+            and hashlib.sha256(self.request_json.encode("utf-8")).hexdigest() == self.request_sha256
+        )
 
     def as_dict(self):
         return {

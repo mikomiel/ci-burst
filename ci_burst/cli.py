@@ -1,18 +1,19 @@
 """Command line interface.
 
-Observation is the default: ``plan``, ``explain``, ``status`` and ``export``
-perform no mutation. Only ``apply`` may launch, only ``reap --apply`` may terminate, only
+Observation is the default: ``plan``, ``explain``, ``status``, ``export`` and
+``report`` perform no mutation. Only ``apply`` may launch, only ``reap --apply`` may terminate, only
 ``prune-registrations --apply`` may delete a runner registration, and
 ``close-intent --apply`` changes the ledger only.
 Output is one JSON document with stable reason codes and no credentials, tokens,
-user data or raw provider payloads; ``explain`` prints text unless ``--json``.
+user data or raw provider payloads; ``explain`` prints text unless ``--json`` and
+``report --format html`` prints a page.
 """
 
 import argparse
 import json
 import sys
 
-from . import __version__, registration_prune
+from . import __version__, registration_prune, report
 from .config import load
 from .controller import Controller
 from .errors import Refusal
@@ -71,6 +72,12 @@ def build_parser():
         default=None,
         help="dedupe record (default: <ledger directory>/export/observed.json)",
     )
+    page = commands.add_parser(
+        "report", help="show settings, their history and estimated cost from local files; never mutates"
+    )
+    page.add_argument("--config", required=True, help="path to the deployment TOML file")
+    page.add_argument("--format", choices=("json", "html"), default="json", help="default: json")
+    page.add_argument("--output", default=None, help="file to replace atomically (default: standard output)")
     return parser
 
 
@@ -80,6 +87,8 @@ def main(argv=None):
         if arguments.command == "explain":
             return _explain(arguments)
         config = load(arguments.config)
+        if arguments.command == "report":
+            return _report(config, arguments)
         if arguments.command == "export":
             result = _export(config, arguments)
         elif arguments.command == "prune-registrations":
@@ -119,6 +128,23 @@ def _explain(arguments):
     report = explain(result)
     print(json.dumps(report, indent=2, sort_keys=True) if arguments.json else render(report))
     return 2 if result["decision"] == "refused" else 0
+
+
+def _report(config, arguments):
+    """Print the report, or replace ``--output`` with it once it is complete."""
+    if arguments.output is not None:
+        report.check_output(config, arguments.output)
+    document = report.build(config)
+    if arguments.format == "html":
+        text = report.render_html(document)
+    else:
+        text = json.dumps(document, indent=2, sort_keys=True) + "\n"
+    if arguments.output is None:
+        print(text, end="")
+    else:
+        report.write_output(config, arguments.output, text)
+        print(json.dumps({"decision": "reported", "output": arguments.output}))
+    return 0
 
 
 def _export(config, arguments):

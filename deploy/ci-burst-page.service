@@ -1,0 +1,29 @@
+# One bounded report per invocation: write the operator page as one HTML file
+# (docs/panel.md owns the contents, the install step and how the page is served).
+#
+# The command reads local files only, so the container has no network, no
+# env-file and no AWS mount. The deployment TOML and the state directory are
+# read-only. The page directory is the only writable host path.
+#
+# The container replaces the page by itself. Do not add a root step that copies
+# it: root would follow a link that a compromised container left there.
+#
+# A failed run leaves the previous page, which states its own time.
+[Unit]
+Description=ci-burst report (read-only operator page)
+Documentation=https://github.com/mikomiel/ci-burst/blob/main/docs/panel.md
+
+[Service]
+Type=oneshot
+TimeoutStartSec=120
+TimeoutStopSec=15
+KillMode=process
+ExecStart=/usr/bin/podman run --rm --replace --init --network none --name ci-burst-page \
+    --read-only \
+    --tmpfs /tmp:rw,nosuid,nodev,noexec,size=32m \
+    --volume /etc/ci-burst/deployment.toml:/etc/ci-burst/deployment.toml:ro \
+    --volume /var/lib/ci-burst:/var/lib/ci-burst:ro \
+    --volume /var/lib/ci-burst-page:/var/lib/ci-burst-page:rw \
+    localhost/ci-burst:latest report --config /etc/ci-burst/deployment.toml \
+        --format html --output /var/lib/ci-burst-page/index.html
+ExecStopPost=-/usr/bin/podman rm --force --ignore --time 5 ci-burst-page

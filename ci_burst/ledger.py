@@ -507,6 +507,13 @@ class Ledger:
         rows = connection.execute("SELECT * FROM operations ORDER BY created_at, id").fetchall()
         return [_operation(row) for row in rows]
 
+    def recent_operations(self, since, limit):
+        """At most ``limit`` operations that were admitted at ``since`` or later."""
+        rows = self._require().execute(
+            "SELECT * FROM operations WHERE created_at >= ? ORDER BY created_at, id LIMIT ?", (since, limit)
+        ).fetchall()
+        return [_operation(row) for row in rows]
+
     def nonterminal_operations(self):
         connection = self._require()
         rows = connection.execute(

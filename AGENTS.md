@@ -58,7 +58,10 @@ npm run check:spec
   merge manually and does not enable a standing auto-merge order.
   When the automation cannot merge, stop and report the pull request and the
   tested head to the maintainer.
-- `scripts/pr_policy.py` owns the merge policy. Only `README.md`,
+- `scripts/pr_policy.py` owns the merge policy. When the repository variable
+  `MERGE_GUARD_ACTIVE` is `true`, `.github/merge-guard.toml` owns it instead, and
+  an approval must end with the line `Reviewed-Head: <full head SHA>`; see
+  `CONTRIBUTING.md` "The merge automation switch". Only `README.md`,
   `CHANGELOG.md` and the named OpenSpec documents are ordinary paths. Every
   other path needs a maintainer merge, including these instructions,
   `.github/`, `scripts/`, `tests/`, `ci_burst/`, `docs/`, the licence and the

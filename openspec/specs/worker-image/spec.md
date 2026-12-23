@@ -271,6 +271,10 @@ The rollback MUST move the pin back only from the version that the last promotio
 - **WHEN** the current pin or the named version is not the recorded one
 - **THEN** the command refuses and changes no file
 
+#### Scenario: A promotion is interrupted
+- **WHEN** a promotion ends after it wrote its record and before the pin moved
+- **THEN** the previous promotion can still be undone and prune still keeps its image
+
 ### Requirement: Old images are pruned by an explicit rule
 The prune command MUST keep the images of the versions that the deployment configuration pins or the person names, of the version before the last promotion, and the newest N available images. It MUST delete the other images with the ownership tag of the deployment and their snapshots, only with an explicit apply option, and MUST report each snapshot that remains. It MUST refuse when it cannot resolve a pinned version to an image.
 

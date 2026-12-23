@@ -28,6 +28,10 @@ The rollback MUST move the pin back only from the version that the last promotio
 - **WHEN** the current pin or the named version is not the recorded one
 - **THEN** the command refuses and changes no file
 
+#### Scenario: A promotion is interrupted
+- **WHEN** a promotion ends after it wrote its record and before the pin moved
+- **THEN** the previous promotion can still be undone and prune still keeps its image
+
 ## MODIFIED Requirements
 
 ### Requirement: Rollout stays the operator's existing flow

@@ -217,20 +217,32 @@ def build(ec2, config, args, environ):
 
 
 def promotion_record(path):
-    """The file beside the TOML with "<previous> <promoted>" of the last promotion."""
+    """The file beside the TOML with one line "<previous> <promoted>" for each promotion that it keeps."""
     return path.with_name(path.name + ".promoted")
 
 
-def write_pin(path, config, version, record=None):
-    """Move the pin of the TOML, and write the record first when one is given."""
+def version_before(path, pin):
+    """The version that the promotion to ``pin`` replaced, or None without a record of it."""
+    try:
+        text = promotion_record(path).read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return None
+    line = re.search(rf"^([0-9]+) {pin}$", text, re.MULTILINE)
+    return int(line[1]) if line else None
+
+
+def write_pin(path, config, version, record):
+    """Move the pin of the TOML and replace the record, in the order that never loses the way back."""
     text, count = PIN_LINE.subn(rb"\g<1>%d" % version, path.read_bytes())
     zones = tuple(dataclasses.replace(zone, launch_template_version=version) for zone in config.aws.zones)
     expected = dataclasses.replace(config.aws, launch_template_version=version, zones=zones)
-    files = {promotion_record(path): record, path: text} if record else {path: text}
+    files = [(promotion_record(path), record), (path, text)]
+    if not record:
+        files.reverse()
     like = path.stat()
     # A rename inside one file system is atomic, so the controller never reads half a file.
     with tempfile.TemporaryDirectory(dir=path.parent, prefix=".worker-image-") as directory:
-        for target, data in files.items():
+        for target, data in files:
             with open(Path(directory, target.name), "wb") as staged:
                 staged.write(data)
                 os.fchown(staged.fileno(), like.st_uid, like.st_gid)
@@ -240,21 +252,23 @@ def write_pin(path, config, version, record=None):
         own = any(zone.launch_template_version != config.aws.launch_template_version for zone in config.aws.zones)
         if own or count != 1 or load(Path(directory, path.name)).aws != expected:
             raise ImageError("the pin is not one plain line, or a zone has its own launch_template_version: edit by hand")
-        for target in files:
+        for target, _ in files:
             os.replace(Path(directory, target.name), target)
+            # Without this, a power loss could keep the second rename and lose the first.
+            parent = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(parent)
+            finally:
+                os.close(parent)
     print(f"{path}: launch_template_version moved from {config.aws.launch_template_version} to {version}")
 
 
 def rollback(path, config, version):
     """Undo the last promotion. It makes no cloud request, so it works when AWS does not."""
-    try:
-        record = promotion_record(path).read_text(encoding="utf-8")
-    except FileNotFoundError:
-        record = ""
     pin = config.aws.launch_template_version
-    if record != f"{version} {pin}\n":
+    if version_before(path, pin) != version:
         raise ImageError(f"no promotion from version {version} to the current version {pin} is recorded")
-    write_pin(path, config, version)
+    write_pin(path, config, version, record=b"")
     return 0
 
 
@@ -273,7 +287,10 @@ def promote(ec2, path, config, version):
     owner = {"Key": OWNER_TAG, "Value": config.deployment}
     if not any(image["State"] == "available" and owner in image.get("Tags", []) for image in images):
         raise ImageError(f"{image_id} is not an available image of {config.deployment}")
-    write_pin(path, config, version, record=b"%d %d\n" % (pin, version))
+    # Keep the record of the current pin: it stays valid when this run ends before the pin moves.
+    before = version_before(path, pin)
+    kept = f"{before} {pin}\n" if before else ""
+    write_pin(path, config, version, record=f"{kept}{pin} {version}\n".encode())
     command = [sys.executable, str(Path(__file__).resolve()), "--config", str(path), "promote", str(pin), "--rollback"]
     print(f"new workers use {image_id}. To go back:\n{shlex.join(command)}")
     return 0
@@ -282,8 +299,9 @@ def promote(ec2, path, config, version):
 def prune(ec2, path, config, args):
     pins = {config.aws.launch_template_version, *args.pin}
     pins.update(zone.launch_template_version for zone in config.aws.zones)
-    if promotion_record(path).exists():
-        pins.add(int(promotion_record(path).read_text(encoding="utf-8").split()[0]))
+    before = version_before(path, config.aws.launch_template_version)
+    if before:
+        pins.add(before)
     pinned = {data["ImageId"] for data in template_versions(ec2, config, sorted(pins)).values()}
     owned = ec2.describe_images(
         Owners=["self"], Filters=[{"Name": f"tag:{OWNER_TAG}", "Values": [config.deployment]}]

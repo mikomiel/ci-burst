@@ -11,6 +11,7 @@ import importlib.util
 import io
 import random
 import shlex
+import sys
 import tempfile
 import unittest
 from datetime import datetime
@@ -371,7 +372,8 @@ class PromoteTests(ScriptCase):
 
         # The way back must not depend on AWS or on a working profile.
         self.ec2.calls.clear()
-        with contextlib.redirect_stdout(io.StringIO()), mock.patch("boto3.Session", side_effect=AssertionError):
+        no_sdk = {"boto3": None, "botocore.exceptions": None}
+        with contextlib.redirect_stdout(io.StringIO()), mock.patch.dict(sys.modules, no_sdk):
             self.assertEqual(worker_image.main(command[2:]), 0)
         self.assertEqual(self.path.read_bytes(), self.before)
         self.assertEqual(self.ec2.calls, [])
@@ -422,6 +424,10 @@ class PromoteTests(ScriptCase):
         # Someone moved the pin after the promotion: going back would undo that too.
         self.path.write_bytes(self.path.read_bytes().replace(b"version = 4", b"version = 5"))
         self.assertRefused("no promotion", "3", "--rollback")
+
+    def test_a_record_that_is_not_above_the_pin_is_no_way_back(self):
+        self.path.write_bytes(b"# worker_image.py promoted 2 to 3\n" + self.before)
+        self.assertRefused("no promotion", "2", "--rollback")
 
     def test_only_the_last_promotion_can_be_undone(self):
         self.path.write_bytes(self.pinned(3, previous=2))

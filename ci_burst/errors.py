@@ -49,7 +49,3 @@ class DeadlineRefusal(Refusal):
 
     def __init__(self, detail=""):
         super().__init__(PASS_DEADLINE_EXCEEDED, detail)
-
-
-class AdmissionRefusal(Refusal):
-    """A live launch was requested but at least one admission condition failed."""

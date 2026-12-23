@@ -67,9 +67,10 @@ python -m ci_burst prune-registrations --config deployment.toml [--apply]
 python -m ci_burst close-intent --config deployment.toml --operation ID [--apply]
 ```
 
-A minimal configuration is in [docs/operations.md](docs/operations.md), which
-also owns the queue contract, the worker image/template contract, labels,
-cost scope, identities, rollback and status semantics. To build the
+A minimal configuration is in [docs/configuration.md](docs/configuration.md).
+[docs/operations.md](docs/operations.md) is the entry page of the operator
+contract: it lists the commands and maps the pages for the queue and worker
+contracts, cost, identities, rollback and troubleshooting. To build the
 operator-owned worker prerequisites, including the IAM role, SSM parameter and
 bootstrap, follow [docs/runner-setup.md](docs/runner-setup.md); an optional warm-cache
 layer for that image, which a person builds with a script, is in [docs/warm-image.md](docs/warm-image.md).

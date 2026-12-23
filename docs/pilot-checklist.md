@@ -46,7 +46,7 @@ cleanup bounds.
 ## 2. Labels
 
 - [ ] Every advertised label is qualified against the image and machine.
-- [ ] The routing decision is recorded in `operations.md` § "The routing
+- [ ] The routing decision is recorded in `contracts.md` § "The routing
       decision", including which labels the worker shares with the persistent
       fleet and the accepted risk of that overlap.
 - [ ] A job with the burst label completes on the burst worker, a job with the

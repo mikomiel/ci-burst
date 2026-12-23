@@ -179,7 +179,7 @@ class StateConfig:
 
 @dataclass(frozen=True)
 class RegistrationCleanupConfig:
-    """The optional prune of ended workers' runner registrations; docs/operations.md owns the keys."""
+    """The optional prune of ended workers' runner registrations; docs/observation.md owns the keys."""
 
     token_env: str
     cap: int

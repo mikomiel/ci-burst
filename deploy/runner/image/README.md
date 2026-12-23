@@ -112,7 +112,7 @@ rely on them. [`docs/warm-image.md`](../../../docs/warm-image.md) owns the layer
 
 A passing run alone does not qualify a job: a job that does not find a tool can
 skip the checks that need it and still pass
-([operations.md](../../../docs/operations.md#worker-image-and-launch-template)). To qualify a heavy job:
+([contracts.md](../../../docs/contracts.md#worker-image-and-launch-template)). To qualify a heavy job:
 
 1. Make the job fail when a tool it needs is absent, instead of skipping.
 2. Run it on a burst worker, a worker that ci-burst launched from this image.

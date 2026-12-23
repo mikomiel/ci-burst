@@ -9,7 +9,7 @@ the order in which everything is installed. The details stay with their owners:
 | [runner-setup.md](runner-setup.md) | worker IAM role, registration credential, network placement, launch template, user data |
 | [warm-image.md](warm-image.md) | the optional warm-cache layer for the worker image: the build runbook, the cleanup of old images and per-ecosystem examples |
 | [container.md](container.md) | image build, host paths, container mounts, credential files, systemd units |
-| [operations.md](operations.md) | configuration contract, queue contract, cost scope, identities, rollback, status semantics |
+| [operations.md](operations.md) | the entry page of the operator contract: the commands and a map of its pages |
 | [pilot-checklist.md](pilot-checklist.md) | the preparation record you fill in, which is not authorization |
 | [../SECURITY.md](../SECURITY.md) | the threat model and what ci-burst deliberately does not do |
 
@@ -87,8 +87,9 @@ unit test.
 A template that pins its network (`NetworkInterfaces` or a subnet) keeps that
 placement and cannot be used with the ordered zone-candidate list in Step 5:
 the controller then passes a top-level `SubnetId` and EC2 refuses both. Pin the
-network in the template only for the single-zone form. `operations.md` §
-"Availability-zone candidates" owns the rule.
+network in the template only for the single-zone form.
+[Availability-zone candidates](configuration.md#availability-zone-candidates) owns
+the rule.
 
 A private worker subnet with no NAT device of its own needs the optional in-VPC
 router: one instance that is the subnets' default route target and rewrites
@@ -286,58 +287,41 @@ database` must be absolute and inside `/var/lib/ci-burst`. Keep
 `controller.max_instances` is optional: it bounds the owned fleet to `1..12` and
 defaults to `1`, so a deployment that omits it keeps the original one-slot
 behaviour. Raise it only after one burst is understood; the allowance still caps
-every batch, and § Fleet size and fan-out in
-[operations.md](operations.md#fleet-size-and-fan-out) owns the admission rule.
+every batch.
+[Fleet size and fan-out](admission.md#fleet-size-and-fan-out) owns the admission
+rule.
 
 `controller.pass_deadline_seconds` is optional: it bounds one `apply` pass to
-`30..290` seconds and defaults to `240`. The accepted range stays below the
-shipped unit's `TimeoutStartSec=300`, so a pass that reaches its budget can
-return `refused` with `pass_deadline_exceeded` and `phases_deferred` instead of
-being killed at the unit's outer bound. The connect (10 s) and read (30 s)
-transport timeouts bound a transport step, not a whole response or the whole
-pass, so a read already in flight is allowed to return and the next check
-reports the overrun. A deployment that needs a longer pass must raise the
-unit's `TimeoutStartSec`; `pass_deadline_seconds` is not offered above `290`.
-The pass budget is not the worker lifetime: `aws.max_lifetime_seconds` bounds
-the instance itself, and with the shipped defaults the order is
-`240 < 300 < 3600`. `apply` admits only when the value is `3600`, the lifetime
-`deploy/runner/bootstrap.sh` arms on the instance (`WORKER_LIFETIME_MISMATCH`
-otherwise; [operations.md](operations.md#scheduler-cleanup-and-rollback)). `reap`, `status` and `export` are not bounded by it.
-§ Scheduler, cleanup and rollback in
-[operations.md](operations.md#scheduler-cleanup-and-rollback) owns the full
-relation to the systemd unit and the transport timeouts.
+`30..290` seconds and defaults to `240`. A deployment that needs a longer pass
+must raise the unit's `TimeoutStartSec`; `pass_deadline_seconds` is not offered
+above `290`. The pass budget is not the worker lifetime: `apply` admits only when
+`aws.max_lifetime_seconds` is `3600`, the lifetime `deploy/runner/bootstrap.sh`
+arms on the instance (`WORKER_LIFETIME_MISMATCH` otherwise).
+[Scheduler, cleanup and rollback](scheduling.md#scheduler-cleanup-and-rollback)
+owns the full relation to the systemd unit and the transport timeouts.
 
 `controller.claim_grace_seconds` is optional: it is how long a launch covers one
 waiting job, an integer from `60` to `1800` that defaults to `300`, the claim
-window of the worker bootstrap. A recent launch is an owned operation in the
-state `starting` or `running` that was created less than the grace ago, and the
-age counts from the creation time in the ledger, so a restart does not reset it. A
-value outside the range is refused as `CONFIG_INVALID`; there is no off value.
-The grace changes neither the slot limit, the allowance nor the price checks,
-and it matters only when `controller.max_instances` is above `1`, because one
-slot already stops a second launch while a worker is outstanding. § Fleet size
-and fan-out in [operations.md](operations.md#fleet-size-and-fan-out) owns the
-rule.
+window of the worker bootstrap. A value outside the range is refused as
+`CONFIG_INVALID`; there is no off value.
+[Claim grace](admission.md#claim-grace) owns the rule.
 
 `controller.min_queue_wait_seconds` is optional: an integer from `0` to `3600`,
 default `0` (off). `300` is the production suggestion. The controller measures the
 wait from the first `apply` pass that saw the job (a resolution of 60 seconds) and
 keeps those times in `queue-seen.json` beside the ledger, so a restart keeps them;
-`plan` never writes it. [operations.md](operations.md#configuration) owns the rule.
+`plan` never writes it. [configuration.md](configuration.md) owns the rule.
 
 `budget.allowance` caps tracked spend in the anchored window.
 `budget.incidental_per_hour` is the estimated non-compute cost of one
 instance-hour, added to tracked cost, and defaults to zero (compute only).
 `budget.non_compute_allowance` is not spend: it is the buffer added to every live
-worker's forward commitment. Cost settings apply to new admissions: an operation
-already admitted keeps the incidental rate, buffer, frozen `MaxPrice` and
-lifetime it was admitted under, so editing `budget.incidental_per_hour`,
-`budget.non_compute_allowance` or `aws.max_lifetime_seconds` never reprices it.
-A raised `aws.max_spot_price` is the one conservative exception: the forward
-commitment of a live operation is priced at no less than the configured
-maximum, so raising it may increase that commitment. It can never lower one. § Cost tracking and the allowance
-in [operations.md](operations.md#cost-tracking-and-the-allowance) owns the
-formulas and the reconciliation with the provider bill.
+worker's forward commitment. A cost setting edit applies to new admissions and
+never reprices an operation already admitted; a raised `aws.max_spot_price` is
+the one exception, because it may raise the forward commitment of a live
+operation.
+[Cost tracking and the allowance](costs.md#cost-tracking-and-the-allowance)
+owns the formulas and the reconciliation with the provider bill.
 
 Start with the one candidate the scaling policy authorizes. An optional
 `aws.instance_types` list multiplies that candidate over same-shape types, and
@@ -374,7 +358,7 @@ name is still nonterminal. Rename in this order:
    running.
 2. Drain the old scope: run `status` until every operation is `terminal` or
    `failed`, and resolve every unresolved intent
-   ([`close-intent`](operations.md#close-an-unresolved-launch)) and every owned
+   ([`close-intent`](troubleshooting.md#close-an-unresolved-launch)) and every owned
    instance under the old name. Do not edit, retag or delete the ledger rows.
 3. Confirm the old scope is clean: `status` reports no nonterminal operation and
    `reap` has nothing left to terminate.
@@ -507,7 +491,7 @@ consoles and writes a textfile and its record; it launches nothing, and its time
 can be enabled immediately. Where it runs, `apply` reads its record as a brake
 that can withhold a launch after repeated futile launches; where it does not run,
 admission behaves as before
-([operations.md](operations.md#futile-launch-hold)). Install it only if a collector reads the directory you
+([Futile launch hold](troubleshooting.md#futile-launch-hold)). Install it only if a collector reads the directory you
 pass to `ExecStartPost` — the unit stages the textfile beside the collector's
 file and renames it into place, because the container runs as an unprivileged
 user and the collector's directory is root-owned:
@@ -522,11 +506,11 @@ systemctl enable --now ci-burst-export.timer
 The default textfile directory in this repository's unit is
 `/var/lib/prometheus/node-exporter`, which is where a node-exporter or Alloy
 textfile collector normally reads. Change both `ExecStartPost` lines if your
-collector reads elsewhere. [operations.md](operations.md) § "Worker evidence"
+collector reads elsewhere. [Worker evidence](observation.md#worker-evidence)
 owns the event schema, the metric names and the bounds.
 
 The registration prune is optional too: it deletes the offline registrations that
-ended workers leave behind ([operations.md](operations.md#prune-runner-registrations)
+ended workers leave behind ([Prune runner registrations](observation.md#prune-runner-registrations)
 owns the rule). Its token can delete a runner, so it is never the queue token: use a
 dedicated Forgejo bot account that administers this one repository, with a
 `write:repository` token in its own env-file, and set `[registration_cleanup].token_env`:
@@ -650,15 +634,15 @@ admission; one whose operation tag is missing, empty or `pending` still blocks.
 ## 7. Qualify live support
 
 `apply` is refused until the queue contract is verified against the running
-Forgejo. With the same read token ([operations.md](operations.md) § "Qualifying
-live support"):
+Forgejo. With the same read token
+([Qualifying live support](contracts.md#qualifying-live-support)):
 
 1. confirm the endpoint returns the documented shape for your repository,
    including the mandatory `labels` filter and `null` for no match;
 2. observe one known waiting job and one running job, and check that `plan`
    classifies them as demand and assigned. Dependency-blocked work cannot be
    part of this evidence: the endpoint does not list it
-   ([operations.md](operations.md) § Queue contract);
+   ([Queue contract](contracts.md#queue-contract));
 3. record that evidence beside the deployment — timestamps, job names and the
    `plan` output — not in this repository;
 4. only then set `qualification = "live-verified"` and reinstall the TOML on
@@ -735,14 +719,10 @@ conditions). Reverting the source is a reviewed change, not a history rewrite.
 | `AWS_REFUSED` | the identity lacks a permission, or a condition (tag, template, subnet) does not match |
 | `AWS_CREDENTIALS_UNAVAILABLE` | the SDK could not resolve the profile or its credentials (for example an unknown profile, missing credentials or a malformed shared config); the requested AWS operation was not sent, and the detail is the error class only |
 | `AWS_SETUP_FAILED` | the SDK could not be imported, configured or build the session or a client for another reason; the requested AWS operation was not sent, and the detail is the error class only |
-| `AWS_UNCERTAIN` | the provider outcome is unknown; the recorded client token resumes the same operation for 900 seconds, and [`close-intent`](operations.md#close-an-unresolved-launch) closes one that left no instance |
+| `AWS_UNCERTAIN` | the provider outcome is unknown; the recorded client token resumes the same operation for 900 seconds, and [`close-intent`](troubleshooting.md#close-an-unresolved-launch) closes one that left no instance |
 | `AWS_INVENTORY_INCOMPLETE` | the inventory response is not a complete, parseable result; no operation is settled and no replacement is admitted |
 | `UNRECORDED_OWNED_INSTANCE`, `OWNERSHIP_TAGS_MISSING`, `OPERATION_TAG_INVALID` | an owned instance needs reconciliation before another launch |
 | `spot_price_above_cap`, `spot_price_stale` | the price evidence is above `max_spot_price` or older than `price_max_age_seconds` |
-
-A malformed inventory is a refusal, not an empty fleet: the controller neither
-settles an operation nor launches a replacement from a response it could not
-parse.
 
 `status` prints the recorded operations, the budget and the cloud inventory
 without mutating anything. It does not print the last decision; the journal of the

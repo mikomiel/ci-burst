@@ -1,6 +1,6 @@
-"""Plain-language reading of a ``plan`` result, and the owner of every reason code's meaning.
+"""Plain-language reading of a ``plan`` result, and the owner of the meaning of each reason code in it.
 
-The reasons of ``close-intent`` alone are not repeated here: docs/operations.md
+The reasons of ``close-intent`` alone are not repeated here: docs/troubleshooting.md
 "Close an unresolved launch" owns those. ``tests/test_explain.py`` compares both
 tables with the codes in the source.
 """
@@ -20,7 +20,7 @@ DECISIONS = {
 UNRESOLVED_LAUNCH = (
     "apply handles an unresolved launch first: unless it finds that instance, it sends the launch again, which can "
     "start a worker, or refuses, and admits no new worker. It refuses before that if the configuration is not qualified.",
-    'Run status; for an operation in state intent or uncertain, see "Close an unresolved launch" in docs/operations.md.',
+    'Run status; for an operation in state intent or uncertain, see "Close an unresolved launch" in docs/troubleshooting.md.',
 )
 
 #: Reason code to (meaning, next step).
@@ -28,12 +28,12 @@ REASONS = {
     "slot_busy": (
         "Every configured worker slot is in use.",
         "Run status and wait for a worker to end; for an operation in state intent or uncertain, see "
-        '"Close an unresolved launch" in docs/operations.md.',
+        '"Close an unresolved launch" in docs/troubleshooting.md.',
     ),
     "no_runnable_demand": ("No waiting job matches the worker labels.", "None. If a job waits, compare its runs-on with worker.labels."),
     "queue_wait_not_reached": ("Waiting jobs are younger than controller.min_queue_wait_seconds.", "Wait for a later apply pass."),
     "awaiting_claim": ("Recently launched workers already cover the waiting jobs.", "Wait up to controller.claim_grace_seconds."),
-    "recent_launches_futile": ("Recent workers ended without registering, so launches are held.", "Read the export events and fix the worker bootstrap; see Futile launch hold in docs/operations.md."),
+    "recent_launches_futile": ("Recent workers ended without registering, so launches are held.", "Read the export events and fix the worker bootstrap; see Futile launch hold in docs/troubleshooting.md."),
     "template_unusable": ("A configured launch template version cannot be used.", "Fix the version that the template code below names."),
     "template_bootstrap_missing": ("The pool's launch template has no user data.", "Publish a new template version with the bootstrap, then pin it."),
     "template_placement_mismatch": ("The launch template pins another availability zone.", "Make the template zone and the configured zone agree."),
@@ -70,7 +70,7 @@ REASONS = {
     "ZONE_CANDIDATES_INVALID": ("The availability-zone list is malformed.", "Fix the field that the detail names."),
     "INSTANCE_TYPES_INVALID": ("The instance-type list is malformed.", "Fix the field that the detail names."),
     "WORKER_LIFETIME_MISMATCH": ("aws.max_lifetime_seconds differs from the bootstrap's lifetime.", "Set it to 3600."),
-    "FORGEJO_CONTRACT_UNQUALIFIED": ("The queue contract is not qualified on a live server.", "Qualify it, see Qualifying live support in docs/operations.md."),
+    "FORGEJO_CONTRACT_UNQUALIFIED": ("The queue contract is not qualified on a live server.", "Qualify it, see Qualifying live support in docs/contracts.md."),
     "FORGEJO_TOKEN_MISSING": ("The token environment variable is empty.", "Set the variable that the detail names."),
     "FORGEJO_TOKEN_INVALID": ("The token holds characters that a header cannot carry.", "Replace the value of the named variable."),
     "FORGEJO_UNAVAILABLE": ("Forgejo could not be reached.", "Check forgejo.base_url, the network and TLS."),
@@ -111,7 +111,7 @@ REASONS = {
     "AWS_INVENTORY_INCOMPLETE": ("An AWS inventory read was incomplete.", "Run again."),
 }
 
-UNKNOWN = ("No explanation is recorded for this code.", "Look it up in docs/operations.md and report the gap.")
+UNKNOWN = ("No explanation is recorded for this code.", "Search docs/ for it and report the gap.")
 
 
 def explain(result):

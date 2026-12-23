@@ -149,7 +149,7 @@ The registration prune (`prune-registrations`) assumes that a worker that has
 already started created every `burst-` registration, so do not enable
 `[registration_cleanup]` with pre-created credentials: a credential created
 ahead of launch can age past the prune threshold before its worker starts
-([operations.md § Prune runner registrations](operations.md#prune-runner-registrations)).
+([observation.md § Prune runner registrations](observation.md#prune-runner-registrations)).
 
 ## 3. Network placement
 
@@ -261,7 +261,7 @@ The image must provide what the bootstrap below assumes:
   onto any runner of its architecture. Without one of those tools a job either
   fails or silently skips the checks that needed it, so the image is verified
   with the pilot checklist rather than assumed.
-  [operations.md § Worker image and launch template](operations.md#worker-image-and-launch-template)
+  [contracts.md § Worker image and launch template](contracts.md#worker-image-and-launch-template)
   owns the rule; the deployment records the set it qualifies;
 - systemd, an unprivileged `runner` account with home
   `/var/lib/forgejo-runner`, and cloud-init running the user data as root;
@@ -317,7 +317,7 @@ Then set the new number in the deployment TOML. `check-prerequisites` compares
 the pinned version's user data with this file and reports drift when they
 differ, so a merged edit that was never published does not pass unnoticed. An
 approved version is never edited in place
-([operations.md § Worker image and launch template](operations.md#worker-image-and-launch-template)
+([contracts.md § Worker image and launch template](contracts.md#worker-image-and-launch-template)
 owns that rule).
 
 The bootstrap reports the one-job runner process with exactly one bounded marker
@@ -330,7 +330,7 @@ A poll that finds no task while the claim window is open is not a job attempt an
 prints no marker. The job timeout ends a job at uptime 3480 seconds
 (`JOB_END_UPTIME_SECONDS`), so its marker and the clean-up come before the
 3600-second lifetime shutdown. Each `STEP` line ends with the uptime, for example
-`STEP register up=21s`. [operations.md § Worker evidence](operations.md#worker-evidence)
+`STEP register up=21s`. [observation.md § Worker evidence](observation.md#worker-evidence)
 owns how the exporter reads them.
 
 The bootstrap also watches the Spot interruption notice, as root, because the job
@@ -347,7 +347,7 @@ the claim loop starts no poll once the flag exists; a worker that ends this way
 prints no step and no one-job marker, and exits with status 0. A claim timeout
 that is due first still prints `STEP claim-timeout`. A metadata read that fails is not fatal: the worker keeps the
 lifetime and job-timeout bounds it had before, and no marker is written. The marker becomes the `spot-interruption` worker-event
-([operations.md § The Spot interruption marker](operations.md#the-spot-interruption-marker));
+([observation.md § The Spot interruption marker](observation.md#the-spot-interruption-marker));
 it records that the notice was observed and that a signal delivery was
 attempted - not that the worker or the job ended - and it is never a substitute
 for a job result.
@@ -594,7 +594,7 @@ the burst is not eligible for jobs that require it.
 
 Every advertised label is a routing claim rather than evidence of capability,
 and it must be qualified against the actual image and machine before a job
-relies on it. [operations.md § Labels](operations.md#labels) owns that rule and
+relies on it. [contracts.md § Labels](contracts.md#labels) owns that rule and
 the matching semantics; this guide does not repeat them.
 
 ## 5. Verify

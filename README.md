@@ -52,7 +52,8 @@ with the systemd units, or how to build it.
 ## Try it
 
 Requires Python 3.12 or newer. Live use needs the `boto3` runtime dependency
-(`pip install -e .`); tests need neither the SDK nor any credential.
+(`pip install -e .`). Tests need no credential; without the SDK, the worker image
+script tests are skipped.
 
 ```sh
 python -m ci_burst plan   --config deployment.toml
@@ -69,7 +70,7 @@ also owns the queue contract, the worker image/template contract, labels,
 cost scope, identities, rollback and status semantics. To build the
 operator-owned worker prerequisites, including the IAM role, SSM parameter and
 bootstrap, follow [docs/runner-setup.md](docs/runner-setup.md); an optional warm-cache
-layer for that image, built by hand, is in [docs/warm-image.md](docs/warm-image.md).
+layer for that image, which a person builds with a script, is in [docs/warm-image.md](docs/warm-image.md).
 Once those exist, the
 [deployment walkthrough](docs/deployment.md) sequences the control-plane
 identities, hosts, configuration, scheduling and live qualification. The

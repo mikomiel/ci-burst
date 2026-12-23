@@ -218,8 +218,9 @@ def build(ec2, config, args, environ):
 
 
 def version_before(path, pin):
-    """The version that the promotion to ``pin`` replaced, or None without a record of it."""
-    line = re.search(rb"^# worker_image\.py promoted ([0-9]+) to %d$" % pin, path.read_bytes(), re.MULTILINE)
+    """The version that the promotion to ``pin`` replaced, or None without its record above the pin line."""
+    record = rb"^# worker_image\.py promoted ([0-9]+) to %d\n[ \t]*launch_template_version[ \t]*=[ \t]*%d(?![0-9])"
+    line = re.search(record % (pin, pin), path.read_bytes(), re.MULTILINE)
     return int(line[1]) if line else None
 
 
@@ -334,11 +335,15 @@ def main(argv=None, ec2=None, environ=os.environ):
     # Without this, SIGTERM and SIGHUP would skip the clean-up of the builder.
     for number in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(number, lambda *_: sys.exit(1))
-    try:
-        import boto3
-        from botocore.exceptions import BotoCoreError, ClientError
-    except ImportError:
-        sys.exit("boto3 is missing: run this script with `uv run python`")
+    aws_errors = ()
+    # A rollback makes no cloud request, so it must not need the SDK either.
+    if not (args.command == "promote" and args.rollback):
+        try:
+            import boto3
+            from botocore.exceptions import BotoCoreError, ClientError
+        except ImportError:
+            sys.exit("boto3 is missing: run this script with `uv run python`")
+        aws_errors = (BotoCoreError, ClientError)
     try:
         path = Path(args.config).resolve()
         with open(path, "rb") as lock:
@@ -356,7 +361,7 @@ def main(argv=None, ec2=None, environ=os.environ):
             if args.command == "promote":
                 return promote(ec2, path, config, args.version)
             return prune(ec2, path, config, args)
-    except (ImageError, Refusal, OSError, BotoCoreError, ClientError) as error:
+    except (ImageError, Refusal, OSError, *aws_errors) as error:
         print(f"error: {error} {getattr(error, 'detail', '')}".rstrip(), file=sys.stderr)
         return 1
 

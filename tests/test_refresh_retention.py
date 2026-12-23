@@ -376,6 +376,16 @@ class RetentionFunctionTests(EngineHarness):
         self.assertEqual(self.untagged(), [])
         self.assertEqual(self.prunes(), [])
 
+    def test_a_dangling_deployed_ref_symlink_removes_nothing(self):
+        path = self.state / "deployed-sha"
+        path.unlink()
+        path.symlink_to(self.state / "missing")
+        done = self.run_block(retained=0)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("cannot read the retained refs", done.stderr)
+        self.assertEqual(self.untag_calls(), [])
+        self.assertEqual(self.prunes(), [])
+
     def test_a_corrupted_deployed_ref_removes_nothing(self):
         (self.state / "deployed-sha").write_text("not-a-commit\n")
         done = self.run_block(retained=0)

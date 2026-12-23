@@ -166,7 +166,7 @@ esac
 
 retained_tag_suffixes() {
     printf '%s\n' latest previous || return 1
-    if [ -e "$STATE/deployed-sha" ]; then
+    if [ -e "$STATE/deployed-sha" ] || [ -L "$STATE/deployed-sha" ]; then
         # A FIFO or a device would block the read instead of failing.
         [ -f "$STATE/deployed-sha" ] || return 1
         deployed=$(cat "$STATE/deployed-sha" 2>/dev/null || true)

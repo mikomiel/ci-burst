@@ -37,11 +37,18 @@ The report MUST take costs only from the ledger and price them by the rule of th
 - **THEN** it adds no cost, no worker and no unsettled row
 
 ### Requirement: The history is untrusted input
-The report MUST show a history record only when each of its values validates, and MUST count the other lines. It MUST show at most 40 changes, newest first, and say when the history cannot be read or does not hold the current settings. For a setting that a record does not name, it MUST say only that it changed. It MUST NOT print a command that holds a value from the history.
+The report MUST show a history record only when each of its values validates, and MUST count the other lines. It MUST show at most 40 changes, newest first, and say when the history cannot be read or does not hold the current settings. For a setting that a record does not name, it MUST say only that it changed.
 
 #### Scenario: A value holds a shell command
 - **WHEN** a record is valid JSON and a value is `4; <command>`
 - **THEN** the line is counted as damaged and its value is not shown in the page or the JSON
+
+### Requirement: A restore command holds no text from the history
+A command that the report prints from the history MUST hold only values that the parser and formatter of `settings` wrote again, and MUST name the value that it expects to replace. The report MUST print one only for a change that is still in force.
+
+#### Scenario: A later change replaced the value
+- **WHEN** a later change of the same setting exists, or the new value of a change is not the current value
+- **THEN** the report prints no command for that change
 
 ### Requirement: A page that cannot act
 The page MUST be one HTML file with no script, no form and no external resource, and with a content security policy that allows only inline style. It MUST escape every value. It MUST show the whole stop procedure of the container guide and not the timer command alone.

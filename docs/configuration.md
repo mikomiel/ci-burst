@@ -4,7 +4,8 @@ Part of the [operator contract](operations.md).
 
 Configuration is one TOML file. It carries product input, never a credential;
 the Forgejo token is read from the environment variable named by
-`forgejo.token_env`, and AWS uses the SDK credential chain.
+`forgejo.token_env`, and AWS uses the SDK credential chain. Edit it by hand, or change
+one of four settings with [the settings command](panel.md#change-a-setting).
 
 ```toml
 deployment = "example-ci-burst"

@@ -6,6 +6,8 @@ decimal prices, so accepting one would silently change a configured cap.
 Formatting is display-only and never feeds an arithmetic decision.
 """
 
+import re
+
 MICROS_PER_UNIT = 1_000_000
 
 
@@ -39,6 +41,11 @@ def format_money(micros):
     sign = "-" if value < 0 else ""
     whole, fraction = divmod(abs(value), MICROS_PER_UNIT)
     return f"{sign}{whole}.{fraction:06d}"
+
+
+def short_money(text):
+    """Drop the padding zeros of an amount after its second decimal."""
+    return re.sub(r"^(\d+\.\d\d\d*?)0+$", r"\1", text)
 
 
 def hourly_cost_micros(price_per_hour_micros, seconds):

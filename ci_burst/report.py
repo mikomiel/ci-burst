@@ -6,9 +6,9 @@ no provider or queue call, needs no credential and writes nothing except
 
 The ledger, the history and the export record are untrusted: the container of
 every command that runs can write them. A history record is shown only when each
-of its values passes the configuration validators, every value is escaped, and
-the page prints no command that holds a value from these files. A missing file is
-a statement in the report; a ledger that cannot be read refuses the report.
+of its values passes the configuration validators, every value is escaped, and a
+command holds only values that ``settings.command`` parsed and wrote again. A missing
+file is a statement in the report; a ledger that cannot be read refuses the report.
 """
 
 import json
@@ -35,7 +35,8 @@ from .export import (
     default_record_path,
 )
 from .ledger import Ledger, current_window
-from .money import format_money
+from .money import format_money, short_money
+from .settings import AMOUNTS, COUNTS, command
 
 DAY_SECONDS = 86400
 DAYS = 30
@@ -200,11 +201,16 @@ def _history(path, snapshot):
             "setting": key if key in SETTINGS else "other settings",
             "old": old[key] if key in SETTINGS else None,
             "new": new[key] if key in SETTINGS else None,
+            "restore": None,
         }
         for old, new in zip(records[-2::-1], records[:0:-1])
         for key in snapshot
         if old[key] != new[key]
     ]
+    # Only the newest change of a setting can still be in force: a value can come back later.
+    for key, change in {change["setting"]: change for change in reversed(changes)}.items():
+        if key in COUNTS + AMOUNTS and change["new"] == snapshot[key]:
+            change["restore"] = command({key: change["old"]}, {key: change["new"]})
     return {
         "state": state,
         "since": records[0]["ts"] if records else None,
@@ -266,7 +272,7 @@ body{font:16px/1.5 system-ui,sans-serif;max-width:46rem;margin:0 auto;padding:1r
 h1{font-size:1.5rem;margin:0}h2{font-size:1.2rem;margin:2rem 0 .5rem}
 .warn{border-left:.3rem solid #c60;padding:.4rem .8rem;font-weight:600}
 .scroll{overflow-x:auto}table{border-collapse:collapse;width:100%}
-th,td{text-align:left;padding:.25rem .5rem .25rem 0;border-bottom:1px solid #8884;vertical-align:top}
+code{overflow-wrap:anywhere}th,td{text-align:left;padding:.25rem .5rem .25rem 0;border-bottom:1px solid #8884;vertical-align:top}
 .n{text-align:right;font-variant-numeric:tabular-nums}.bar{width:35%}.day{white-space:nowrap}
 .bar span{display:block;height:.8rem;margin-top:.35rem;background:#37c}
 dt{font-weight:600;margin-top:.7rem}dd{margin:0;overflow-wrap:anywhere}
@@ -283,7 +289,7 @@ def _value(value):
     """One setting as escaped text, without the padding zeros of an amount."""
     if isinstance(value, list):
         value = ", ".join(value) or "the type of the launch template"
-    return escape(re.sub(r"^(\d+\.\d\d\d*?)0+$", r"\1", str(value)))
+    return escape(short_money(str(value)))
 
 
 def _minute(text):
@@ -347,6 +353,7 @@ def _history_html(history):
     rows = [
         f"<tr><td>{_minute(change['seen'])}</td><td>{escape(change['setting'])}<br>"
         + ("changed" if change["old"] is None else f"{_value(change['old'])} &rarr; {_value(change['new'])}")
+        + (f"<br>Restore: <code>{escape(change['restore'])}</code>" if change["restore"] else "")
         + "</td></tr>\n"
         for change in history["changes"]
     ]
@@ -388,6 +395,8 @@ If that time is more than 15 minutes ago, load the page again. If the time stays
 {_history_html(report["history"])}
 <h2>Change a setting</h2>
 <p>This page cannot change anything. Settings change only in the deployment TOML on the controller host.
+There, as root, <code>ci-burst-settings SETTING=VALUE</code> shows the effect of a change of one of the first four
+settings. It changes the file only with <code>--apply</code>: read <a href="{DOCS}panel.md#change-a-setting">the steps</a>.
 <a href="{DOCS}configuration.md">The configuration guide</a> describes each setting.</p>
 <h2>Stop new workers</h2>
 <p>Run all of these commands on the controller host, as root. The timer command alone does not end a run in progress.

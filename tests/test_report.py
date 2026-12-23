@@ -275,6 +275,20 @@ class HistoryTests(ReportCase):
         self.assertTrue(history["current_settings_recorded"])
         self.assertNotIn("not in the history yet", self.render().text)
 
+    def test_only_a_change_that_is_still_in_force_has_a_command_that_restores_it(self):
+        for workers, price in ((6, "0.1200"), (4, "0.1200"), (2, "0.0850")):
+            self.record(controller={"max_instances": workers}, aws={"max_spot_price": price})
+        self.assertEqual([change["restore"] for change in self.build()["history"]["changes"]], [
+            "ci-burst-settings controller.max_instances=4 --expect controller.max_instances=2",
+            "ci-burst-settings aws.max_spot_price=0.12 --expect aws.max_spot_price=0.085",
+            None,
+        ])
+        self.assertIn("Restore: ci-burst-settings aws.max_spot_price=0.12 --expect", self.render().text)
+        # The value 2 comes back: the older change to 2 stays replaced.
+        for workers in (4, 2):
+            self.record(controller={"max_instances": workers}, aws={"max_spot_price": "0.0850"})
+        self.assertEqual([bool(change["restore"]) for change in self.build()["history"]["changes"]], [True, False, False, True, False])
+
     def test_the_page_says_when_the_current_settings_are_not_recorded_yet(self):
         self.record()
         self.configure(controller={"max_instances": 5})
@@ -367,7 +381,7 @@ class PageTests(ReportCase):
         page = self.render()
         self.assertLessEqual(set(page.tags), {
             "html", "head", "meta", "title", "style", "body", "h1", "h2", "p", "strong", "div", "table", "thead",
-            "tbody", "tr", "th", "td", "span", "dl", "dt", "dd", "pre", "a", "br",
+            "tbody", "tr", "th", "td", "span", "dl", "dt", "dd", "pre", "a", "br", "code",
         })
         metas = [dict(pair[1:] for pair in [item]) for item in page.attributes if item[0] == "meta"]
         content = " ".join(str(value) for meta in metas for value in meta.values())

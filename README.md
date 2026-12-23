@@ -62,6 +62,7 @@ python -m ci_burst apply  --config deployment.toml
 python -m ci_burst status --config deployment.toml
 python -m ci_burst export --config deployment.toml --state-file observed.json --events-file worker-events.ndjson --metrics-file ci-burst.prom
 python -m ci_burst report --config deployment.toml [--format json|html] [--output PATH]
+python -m ci_burst settings --config deployment.toml SETTING=VALUE [...] [--allow-raise]
 python -m ci_burst reap   --config deployment.toml [--apply]
 python -m ci_burst prune-registrations --config deployment.toml [--apply]
 python -m ci_burst close-intent --config deployment.toml --operation ID [--apply]
@@ -80,7 +81,7 @@ identities, hosts, configuration, scheduling and live qualification. The
 [pilot checklist](docs/pilot-checklist.md) is a preparation record, not
 authorization. Running the controller from a container beside Forgejo, driven
 by systemd timers, is described in [docs/container.md](docs/container.md); an optional
-read-only page with settings and estimated cost is in [docs/panel.md](docs/panel.md). A worker subnet with no internet
+read-only page with settings and estimated cost, and a command that changes four settings, are in [docs/panel.md](docs/panel.md). A worker subnet with no internet
 path of its own needs the optional in-VPC router in [docs/router.md](docs/router.md).
 
 ## Project stage

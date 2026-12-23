@@ -24,10 +24,8 @@
       "Action": "ec2:RunInstances",
       "Resource": [
         "arn:aws:ec2:eu-central-1:123456789012:launch-template/lt-0123456789abcdef0",
-        "arn:aws:ec2:eu-central-1::image/ami-*",
         "arn:aws:ec2:eu-central-1:123456789012:subnet/subnet-0123456789abcdef0",
         "arn:aws:ec2:eu-central-1:123456789012:security-group/sg-0123456789abcdef0",
-        "arn:aws:ec2:eu-central-1:123456789012:instance/*",
         "arn:aws:ec2:eu-central-1:123456789012:volume/*",
         "arn:aws:ec2:eu-central-1:123456789012:network-interface/*"
       ],
@@ -38,13 +36,53 @@
       }
     },
     {
+      "Sid": "LaunchOnlyTheTemplateImage",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": "arn:aws:ec2:eu-central-1::image/ami-*",
+      "Condition": {
+        "ArnEquals": {
+          "ec2:LaunchTemplate": "arn:aws:ec2:eu-central-1:123456789012:launch-template/lt-0123456789abcdef0"
+        },
+        "Bool": {
+          "ec2:IsLaunchTemplateResource": "true"
+        }
+      }
+    },
+    {
+      "Sid": "LaunchOnlyOwnedSpotInstances",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": "arn:aws:ec2:eu-central-1:123456789012:instance/*",
+      "Condition": {
+        "ArnEquals": {
+          "ec2:LaunchTemplate": "arn:aws:ec2:eu-central-1:123456789012:launch-template/lt-0123456789abcdef0"
+        },
+        "StringEquals": {
+          "ec2:InstanceMarketType": "spot",
+          "aws:RequestTag/ci-burst:managed": "true",
+          "aws:RequestTag/ci-burst:deployment": "example-ci-burst"
+        },
+        "StringLike": {
+          "aws:RequestTag/ci-burst:operation": "?*",
+          "aws:RequestTag/ci-burst:expires-at": "?*"
+        }
+      }
+    },
+    {
       "Sid": "TagOnlyWhatThisLaunchCreated",
       "Effect": "Allow",
       "Action": "ec2:CreateTags",
       "Resource": "arn:aws:ec2:eu-central-1:123456789012:instance/*",
       "Condition": {
         "StringEquals": {
-          "ec2:CreateAction": "RunInstances"
+          "ec2:CreateAction": "RunInstances",
+          "aws:RequestTag/ci-burst:managed": "true",
+          "aws:RequestTag/ci-burst:deployment": "example-ci-burst"
+        },
+        "StringLike": {
+          "aws:RequestTag/ci-burst:operation": "?*",
+          "aws:RequestTag/ci-burst:expires-at": "?*"
         }
       }
     },

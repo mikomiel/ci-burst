@@ -145,7 +145,8 @@ interface**, not its instance id.
 ## 6. Verify with one canary per candidate
 
 A clean `check_prerequisites` is not proof; a registration is. For each
-configured candidate, launch one instance from the pinned template into that
+configured candidate, use an operator identity (the scaler policy allows only
+tagged Spot launches), launch one instance from the pinned template into that
 candidate's subnet and watch for its runner:
 
 ```sh

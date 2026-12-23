@@ -60,6 +60,7 @@ def template_data(**overrides):
         "UserData": base64.b64encode(BOOTSTRAP.read_bytes()).decode("ascii"),
         "SecurityGroupIds": [SG_ID],
         "IamInstanceProfile": {"Name": PROFILE},
+        "MetadataOptions": {"HttpTokens": "required", "HttpPutResponseHopLimit": 1},
     }
     values.update(overrides)
     return {key: value for key, value in values.items() if value is not None}
@@ -132,6 +133,10 @@ class FakeEc2:
         }
         self.offerings = set()
         self.images = {"ami-0123456789abcdef0": "arm64"}
+        self.image_root = {
+            "RootDeviceName": "/dev/xvda",
+            "BlockDeviceMappings": [{"DeviceName": "/dev/xvda", "Ebs": {"DeleteOnTermination": True}}],
+        }
         self.error = None
         self.errors = {}
         self.attribute_errors = {}
@@ -289,7 +294,7 @@ class FakeEc2:
         self._maybe_raise("describe_images")
         return {
             "Images": [
-                {"ImageId": image_id, "Architecture": self.images[image_id]}
+                {"ImageId": image_id, "Architecture": self.images[image_id], **copy.deepcopy(self.image_root)}
                 for image_id in kwargs["ImageIds"]
                 if image_id in self.images
             ]
@@ -663,6 +668,51 @@ class PrerequisiteTests(unittest.TestCase):
         self.assertEqual(placement["facts"]["subnet_zone"], "eu-central-1a")
         self.assertEqual(placement["facts"]["egress_route"]["destination"], "0.0.0.0/0")
         self.assertEqual(self.records(result, "registration_parameter")[0]["status"], "pass")
+
+    # -- metadata service and root volume --------------------------------
+    def test_a_template_that_does_not_require_imdsv2_is_drift(self):
+        for options in (None, {"HttpPutResponseHopLimit": 1}, {"HttpTokens": "optional"}):
+            with self.subTest(options=options):
+                self.ec2.templates[3] = template_data(MetadataOptions=options)
+                self.assert_drift(self.check(), "template_imdsv2_not_required")
+
+    def test_only_an_explicit_metadata_hop_limit_above_one_is_drift(self):
+        for limit, reasons in ((2, ["template_metadata_hop_limit_above_one"]), (None, [])):
+            with self.subTest(limit=limit):
+                options = {"HttpTokens": "required", "HttpPutResponseHopLimit": limit}
+                self.ec2.templates[3] = template_data(MetadataOptions=options)
+                result = self.check()
+                self.assertEqual(result["reasons"], reasons)
+                self.assertEqual(self.records(result, "template")[0]["facts"]["metadata_hop_limit"], limit)
+
+    def test_a_template_root_mapping_must_delete_the_volume_itself(self):
+        # The image default is true here, so only the template's own value can fail.
+        drift = ["root_volume_not_deleted_on_termination"]
+        cases = (({"DeleteOnTermination": True}, []), ({"DeleteOnTermination": False}, drift), ({"VolumeSize": 40}, drift))
+        for ebs, reasons in cases:
+            with self.subTest(ebs=ebs):
+                self.ec2.templates[3] = template_data(BlockDeviceMappings=[{"DeviceName": "/dev/xvda", "Ebs": ebs}])
+                result = self.check()
+                self.assertEqual(result["reasons"], reasons)
+                self.assertEqual(self.records(result, "root_volume")[0]["facts"]["source"], "template")
+
+    def test_without_a_template_root_mapping_the_image_default_decides(self):
+        data_volume = [{"DeviceName": "/dev/sdf", "Ebs": {"DeleteOnTermination": True}}]
+        for mappings in (None, data_volume):
+            for delete, status in ((True, "pass"), (False, "drift")):
+                with self.subTest(mappings=mappings, delete=delete):
+                    self.ec2.templates[3] = template_data(BlockDeviceMappings=mappings)
+                    self.ec2.image_root["BlockDeviceMappings"][0]["Ebs"]["DeleteOnTermination"] = delete
+                    record = self.records(self.check(), "root_volume")[0]
+                    self.assertEqual((record["status"], record["facts"]["source"]), (status, "image"))
+
+    def test_an_unknown_image_default_is_unavailable(self):
+        self.ec2.image_root["BlockDeviceMappings"] = []
+        self.assert_unavailable(self.check(), "root_volume_read_unavailable")
+        self.ec2.errors["describe_images"] = ClientError("UnauthorizedOperation")
+        result = self.check()
+        self.assert_unavailable(result, "root_volume_read_unavailable")
+        self.assertEqual(self.records(result, "root_volume")[0]["detail"], "UnauthorizedOperation")
 
     # -- CPU credit evidence ---------------------------------------------
     def test_template_credit_specification_and_burstable_type_are_reported(self):

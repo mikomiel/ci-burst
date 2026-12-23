@@ -116,6 +116,15 @@ name. The policies are deliberately small:
   from the policy is a denied launch, not a fallback. A configured instance type
   is a top-level request field and needs no grant of its own, because the
   policy's condition is on the launch template;
+- the launch must be the one the controller sends: the image comes from the
+  launch template (`ec2:IsLaunchTemplateResource`), whoever owns it, the market
+  is Spot (`ec2:InstanceMarketType`), and the instance carries the four ownership
+  tags. `managed` and `deployment` are compared by value; `operation` and
+  `expires-at` must not be empty. An on-demand, untagged or other-image launch is
+  denied. `CreateTags` needs the same tags and works only during `RunInstances`;
+- the policy does not limit the instance type or count, the user data, the template
+  version or a metadata option that a request overrides, so a stolen scaler key can still start its own code on a tagged Spot
+  instance with the worker role. Keep that role small;
 - `TerminateInstances` carries an `ec2:ResourceTag/ci-burst:managed = true`
   condition, so an instance the controller did not tag cannot be terminated;
 - `ec2:GetConsoleOutput` is one read grant, on `instance/*`, for the `export`
@@ -126,10 +135,17 @@ name. The policies are deliberately small:
 - the reaper has no `RunInstances` at all, and the scaler cannot create users,
   read other parameters or change IAM.
 
-The deployment identifier is a placeholder in every policy as well: both
-termination grants require `ec2:ResourceTag/ci-burst:deployment` to equal the
-TOML's `deployment` value. Change them together — changing only the TOML keeps
-launch working but denies every later termination.
+The deployment identifier is a placeholder in every policy as well: the launch
+and tagging grants (`aws:RequestTag/ci-burst:deployment`) and both termination
+grants (`ec2:ResourceTag/ci-burst:deployment`) require it to equal the TOML's
+`deployment` value. Change them together - changing only the TOML denies every
+later launch and termination.
+
+These files are examples. An operator attaches them and applies each later change
+to them; no command, release or merge in this repository does. To update an
+attached policy, keep the previous document, attach the new one and confirm one
+launch. If the launch is refused with `UnauthorizedOperation`, attach the previous
+document again.
 
 Create one access key per user. The secret is shown once; write it straight
 into the credential file on the host that uses it (Step 4) and never into a
@@ -362,7 +378,8 @@ name is still nonterminal. Rename in this order:
    instance under the old name. Do not edit, retag or delete the ledger rows.
 3. Confirm the old scope is clean: `status` reports no nonterminal operation and
    `reap` has nothing left to terminate.
-4. Change `deployment` in the TOML and restart the apply unit.
+4. Change `deployment` in the TOML and in every attached policy, then restart the
+   apply unit.
 
 The ledger keeps the old rows as history and settled cost; new operations append
 their own rows under the new name. A rename with outstanding intent launches
@@ -402,13 +419,25 @@ It checks, from read-only describe calls:
   `image_architecture_unsupported`; an unreadable type or image read, or a
   type described without vCPU or memory facts, is `instance_types_unavailable`
   and exits 3). The check's operator identity
-  therefore also needs `ec2:DescribeInstanceTypes`,
-  `ec2:DescribeInstanceTypeOfferings` and `ec2:DescribeImages`;
+  therefore also needs `ec2:DescribeInstanceTypes` and
+  `ec2:DescribeInstanceTypeOfferings`;
 - every configured template version exists and still satisfies the controller's
   own template contract — a literal `ImageId`, an `InstanceType` and
   `InstanceInitiatedShutdownBehavior = terminate` — and reports the image,
   instance type, shutdown behaviour and bootstrap presence the controller will
   launch;
+- every configured template version requires IMDSv2
+  (`template_imdsv2_not_required`, also when the template leaves `HttpTokens` to
+  the account or image default) and does not set a hop limit above 1
+  (`template_metadata_hop_limit_above_one`). An absent hop limit is reported as
+  `null` and is not drift, but an account or image default can then exceed 1, so
+  set it;
+- the root volume is deleted with the worker
+  (`root_volume_not_deleted_on_termination`). A template mapping for the root
+  device must set `DeleteOnTermination` to `true`. Without such a mapping the
+  image's own value applies and is the one compared. The image also names the root
+  device, so this check always needs `ec2:DescribeImages`; an unreadable image or
+  an image without that value is `root_volume_read_unavailable` and exits 3;
 - the pinned version's user data still matches
   `deploy/runner/bootstrap.sh` byte for byte, trailing newlines aside;
 - every configured candidate's subnet exists in that zone and Region, and its
@@ -563,7 +592,7 @@ To see it work, arrange for the reaper to be the only actor that may act:
    qualification can launch capacity. On an existing installation follow the
    admission-stop procedure in Step 9 rather than disabling the timer alone,
    which does not stop an active service or a surviving manual container;
-2. launch one canary instance carrying **all** the ownership tags: `ci-burst:managed=true`,
+2. with an operator identity, not the scaler key, launch one canary instance carrying **all** the ownership tags: `ci-burst:managed=true`,
    `ci-burst:deployment` equal to the TOML's value, a `ci-burst:operation` value
    that is non-empty and not `pending`, and a positive Unix-epoch
    `ci-burst:expires-at` in the past. Discovery selects on the managed and

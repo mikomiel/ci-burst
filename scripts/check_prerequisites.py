@@ -237,6 +237,11 @@ def _network_pinned(data):
     return bool(data.get("NetworkInterfaces"))
 
 
+def _root_mapping(source, root):
+    """Return the block device mapping for ``root`` in a template or an image."""
+    return next((item for item in source.get("BlockDeviceMappings") or [] if item.get("DeviceName") == root), None)
+
+
 def _template_facts(template, data=None):
     facts = {
         "template_id": template.template_id,
@@ -256,8 +261,13 @@ def _template_facts(template, data=None):
         "security_group_names": [],
         "instance_profile": None,
         "instance_profile_arn": None,
+        "metadata_http_tokens": None,
+        "metadata_hop_limit": None,
     }
     if data is not None:
+        metadata = data.get("MetadataOptions") or {}
+        facts["metadata_http_tokens"] = metadata.get("HttpTokens")
+        facts["metadata_hop_limit"] = metadata.get("HttpPutResponseHopLimit")
         facts["security_group_ids"] = _security_group_ids(data)
         facts["security_group_names"] = _security_group_names(data)
         facts["instance_profile"], facts["instance_profile_arn"] = _instance_profile_reference(data)
@@ -459,6 +469,12 @@ class Prerequisites:
                 reasons.append("template_security_group_not_pinned")
             if not facts["instance_profile"]:
                 reasons.append("template_instance_profile_not_pinned")
+            # An absent HttpTokens follows the account or image default, so the
+            # template itself does not require IMDSv2.
+            if facts["metadata_http_tokens"] != "required":
+                reasons.append("template_imdsv2_not_required")
+            if (facts["metadata_hop_limit"] or 1) > 1:
+                reasons.append("template_metadata_hop_limit_above_one")
             # A template without user data is reported by the per-candidate
             # check as `template_bootstrap_missing`; only a present-but-different
             # body is drift against the repository file.
@@ -469,12 +485,43 @@ class Prerequisites:
             checks.append(
                 _record("template", target, status="drift" if reasons else "pass", facts=facts, reasons=reasons)
             )
+            checks.append(self._root_volume_check(target, template.image_id, data))
             checks.extend(self._security_group_checks(data))
             instance_profile = self._instance_profile_check(data)
             if instance_profile is not None:
                 checks.append(instance_profile)
             templates[version] = (template, data)
         return templates
+
+    def _root_volume_check(self, target, image_id, data):
+        """Verify that the root volume is deleted with its worker.
+
+        Only the image names the root device. A template mapping for that device
+        must set ``DeleteOnTermination`` itself. Without one the image's own
+        mapping applies, so that value decides.
+        """
+        image, detail = {}, "describe_images returned no root volume default"
+        try:
+            response = _call(self._clients.ec2, "describe_images", ImageIds=[image_id])
+            image = next(iter(response.get("Images") or []), {})
+        except ProviderCallError as error:
+            detail = error.code
+        root = image.get("RootDeviceName")
+        source, mapping = "template", _root_mapping(data, root)
+        if mapping is None:
+            source, mapping = "image", _root_mapping(image, root) or {}
+        delete = (mapping.get("Ebs") or {}).get("DeleteOnTermination")
+        if not root or (source == "image" and delete is None):
+            return _record(
+                "root_volume", target, status="unavailable", reasons=["root_volume_read_unavailable"], detail=detail
+            )
+        return _record(
+            "root_volume",
+            target,
+            status="pass" if delete is True else "drift",
+            facts={"device": root, "source": source, "delete_on_termination": delete},
+            reasons=() if delete is True else ["root_volume_not_deleted_on_termination"],
+        )
 
     def _security_group_checks(self, data):
         calls = [

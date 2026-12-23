@@ -246,7 +246,7 @@ At most one build, promote or prune MUST run at a time for one deployment config
 - **THEN** it refuses before any cloud request
 
 ### Requirement: Promotion changes only the image
-The promote command MUST refuse unless the image is the only difference between the template data of the pinned and the named version, and is available with the ownership tag of the deployment. It MUST name other fields without their values. It MUST change only the top-level pin in the local configuration, in one atomic step that keeps mode, owner and all other bytes. It MUST refuse when a zone has its own pin.
+The promote command MUST refuse unless the image is the only difference between the template data of the pinned and the named version, and is available with the ownership tag of the deployment. It MUST name other fields without their values. It MUST change only the top-level pin and its own record line in the local configuration, in one atomic step that keeps mode and owner. It MUST refuse when a zone has its own pin.
 
 #### Scenario: Only the image differs
 - **WHEN** the named version has another available image of the deployment and no other difference
@@ -272,8 +272,8 @@ The rollback MUST move the pin back only from the version that the last promotio
 - **THEN** the command refuses and changes no file
 
 #### Scenario: A promotion is interrupted
-- **WHEN** a promotion ends after it wrote its record and before the pin moved
-- **THEN** the previous promotion can still be undone and prune still keeps its image
+- **WHEN** a promotion or a rollback ends early at any point
+- **THEN** the pin and the record are both unchanged or both replaced
 
 ### Requirement: Old images are pruned by an explicit rule
 The prune command MUST keep the images of the versions that the deployment configuration pins or the person names, of the version before the last promotion, and the newest N available images. It MUST delete the other images with the ownership tag of the deployment and their snapshots, only with an explicit apply option, and MUST report each snapshot that remains. It MUST refuse when it cannot resolve a pinned version to an image.

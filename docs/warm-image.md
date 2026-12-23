@@ -282,16 +282,17 @@ can show that an instance existed, not that it ran a job. Write the evidence of 
 - a zone candidate has its own `launch_template_version`. Such a deployment needs one
   new version for each pin: check and move the pins by hand.
 
-It changes only the number in the `launch_template_version` line and replaces the file
-in one step, with its owner and mode kept. It writes the old and the new number to
-`<deployment.toml>.promoted` and prints the command to go back:
+It changes only the number in the `launch_template_version` line, and records the old
+and the new number in one comment line above it, `# worker_image.py promoted <old> to
+<new>`. It replaces the file in one step, with its owner and mode kept, so the pin and
+the way back always agree. It prints the command to go back:
 
 ```sh
 uv run python deploy/runner/image/worker_image.py \
   --config <deployment.toml> promote <previous-version> --rollback
 ```
 
-The rollback makes no AWS request. It undoes only the last promotion, and it refuses
+The rollback makes no AWS request and removes the comment. It undoes only the last promotion, and it refuses
 when someone moved the pin after that promotion. Workers that already run keep their
 image until they end.
 

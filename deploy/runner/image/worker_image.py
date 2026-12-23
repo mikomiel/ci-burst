@@ -43,8 +43,9 @@ OWNER_TAG = "ci-burst:image-deployment"
 SOURCE_TAG = "warm-source-sha256"
 USER_DATA_LIMIT = 16384
 POLL_SECONDS = 30
-#: The line of the deployment TOML that ``promote`` may change.
-PIN_LINE = re.compile(rb"^([ \t]*launch_template_version[ \t]*=[ \t]*)[0-9]+(?=[ \t\r]*(?:#.*)?$)", re.MULTILINE)
+#: What ``promote`` may change in the deployment TOML: the pin, and its own comment above it.
+#: Pin and way back are in one file, so one rename moves both or neither.
+PIN_LINE = re.compile(rb"^(?:# worker_image\.py promoted [0-9]+ to [0-9]+\n)?([ \t]*launch_template_version[ \t]*=[ \t]*)[0-9]+(?=[ \t\r]*(?:#.*)?$)", re.MULTILINE)
 LIVE_STATES = ["pending", "running", "stopping", "stopped"]
 
 #: What the kernel log and cloud-init may put in front of a line of the recipe.
@@ -216,51 +217,33 @@ def build(ec2, config, args, environ):
     return 0
 
 
-def promotion_record(path):
-    """The file beside the TOML with one line "<previous> <promoted>" for each promotion that it keeps."""
-    return path.with_name(path.name + ".promoted")
-
-
 def version_before(path, pin):
     """The version that the promotion to ``pin`` replaced, or None without a record of it."""
-    try:
-        text = promotion_record(path).read_text(encoding="utf-8", errors="replace")
-    except FileNotFoundError:
-        return None
-    line = re.search(rf"^([0-9]+) {pin}$", text, re.MULTILINE)
+    line = re.search(rb"^# worker_image\.py promoted ([0-9]+) to %d$" % pin, path.read_bytes(), re.MULTILINE)
     return int(line[1]) if line else None
 
 
-def write_pin(path, config, version, record):
-    """Move the pin of the TOML and replace the record, in the order that never loses the way back."""
-    text, count = PIN_LINE.subn(rb"\g<1>%d" % version, path.read_bytes())
+def write_pin(path, config, version, record=b""):
+    """Move the pin of the TOML and put the record above it, in place of the last one."""
+    pin = config.aws.launch_template_version
+    text, count = PIN_LINE.subn(rb"%s\g<1>%d" % (record, version), path.read_bytes())
     zones = tuple(dataclasses.replace(zone, launch_template_version=version) for zone in config.aws.zones)
     expected = dataclasses.replace(config.aws, launch_template_version=version, zones=zones)
-    files = [(promotion_record(path), record), (path, text)]
-    if not record:
-        files.reverse()
     like = path.stat()
     # A rename inside one file system is atomic, so the controller never reads half a file.
     with tempfile.TemporaryDirectory(dir=path.parent, prefix=".worker-image-") as directory:
-        for target, data in files:
-            with open(Path(directory, target.name), "wb") as staged:
-                staged.write(data)
-                os.fchown(staged.fileno(), like.st_uid, like.st_gid)
-                os.fchmod(staged.fileno(), stat.S_IMODE(like.st_mode))
-                staged.flush()
-                os.fsync(staged.fileno())
-        own = any(zone.launch_template_version != config.aws.launch_template_version for zone in config.aws.zones)
-        if own or count != 1 or load(Path(directory, path.name)).aws != expected:
+        staged = Path(directory, path.name)
+        with open(staged, "wb") as output:
+            output.write(text)
+            os.fchown(output.fileno(), like.st_uid, like.st_gid)
+            os.fchmod(output.fileno(), stat.S_IMODE(like.st_mode))
+            output.flush()
+            os.fsync(output.fileno())
+        own = any(zone.launch_template_version != pin for zone in config.aws.zones)
+        if own or count != 1 or load(staged).aws != expected:
             raise ImageError("the pin is not one plain line, or a zone has its own launch_template_version: edit by hand")
-        for target, _ in files:
-            os.replace(Path(directory, target.name), target)
-            # Without this, a power loss could keep the second rename and lose the first.
-            parent = os.open(path.parent, os.O_RDONLY)
-            try:
-                os.fsync(parent)
-            finally:
-                os.close(parent)
-    print(f"{path}: launch_template_version moved from {config.aws.launch_template_version} to {version}")
+        os.replace(staged, path)
+    print(f"{path}: launch_template_version moved from {pin} to {version}")
 
 
 def rollback(path, config, version):
@@ -268,7 +251,7 @@ def rollback(path, config, version):
     pin = config.aws.launch_template_version
     if version_before(path, pin) != version:
         raise ImageError(f"no promotion from version {version} to the current version {pin} is recorded")
-    write_pin(path, config, version, record=b"")
+    write_pin(path, config, version)
     return 0
 
 
@@ -287,10 +270,7 @@ def promote(ec2, path, config, version):
     owner = {"Key": OWNER_TAG, "Value": config.deployment}
     if not any(image["State"] == "available" and owner in image.get("Tags", []) for image in images):
         raise ImageError(f"{image_id} is not an available image of {config.deployment}")
-    # Keep the record of the current pin: it stays valid when this run ends before the pin moves.
-    before = version_before(path, pin)
-    kept = f"{before} {pin}\n" if before else ""
-    write_pin(path, config, version, record=f"{kept}{pin} {version}\n".encode())
+    write_pin(path, config, version, record=b"# worker_image.py promoted %d to %d\n" % (pin, version))
     command = [sys.executable, str(Path(__file__).resolve()), "--config", str(path), "promote", str(pin), "--rollback"]
     print(f"new workers use {image_id}. To go back:\n{shlex.join(command)}")
     return 0

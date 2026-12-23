@@ -9,10 +9,8 @@ import fcntl
 import gzip
 import importlib.util
 import io
-import os
 import random
 import shlex
-import stat
 import tempfile
 import unittest
 from datetime import datetime
@@ -329,7 +327,8 @@ class PruneTests(ScriptCase):
         self.assertIn("SNAPSHOTS NOT DELETED: snap-1", self.out.getvalue())
 
     def test_the_version_before_the_last_promotion_is_kept(self):
-        self.path.with_name("deployment.toml.promoted").write_text("2 3\n")
+        text = self.path.read_text()
+        self.path.write_text(text.replace("launch_template_v", "# worker_image.py promoted 2 to 3\nlaunch_template_v", 1))
         self.assertEqual(self.run_script("prune", "--keep", "2", "--apply"), 0, self.out.getvalue())
         self.assertIn("ami-rollback", self.left())
 
@@ -343,18 +342,19 @@ class PromoteTests(ScriptCase):
         self.path.write_text(f"# kept\r\n{text}", newline="")
         self.path.chmod(0o640)
         self.before = self.path.read_bytes()
-        self.record = self.path.with_name("deployment.toml.promoted")
         self.ec2.template_data = {number: {"UserData": "c2VjcmV0", "EbsOptimized": True} for number in (3, 4)}
         self.ec2.images = [{"ImageId": "ami-next", "State": "available", "Tags": [OWNER]}]
 
-    def pinned(self, version):
-        return self.before.replace(self.PIN.encode(), f"launch_template_version = {version}".encode())
+    def pinned(self, version, previous=None):
+        record = f"# worker_image.py promoted {previous} to {version}\n" if previous else ""
+        return self.before.replace(f"  {self.PIN}".encode(), f"{record}  launch_template_version = {version}".encode())
 
     def assertRefused(self, reason, *argv):
-        before = self.path.read_bytes(), self.record.exists() and self.record.read_bytes()
+        before = self.path.read_bytes()
         self.assertEqual(self.run_script("promote", *argv), 1, self.out.getvalue())
         self.assertIn(reason, self.out.getvalue())
-        self.assertEqual((self.path.read_bytes(), self.record.exists() and self.record.read_bytes()), before)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual([path.name for path in self.path.parent.iterdir()], [self.path.name])
 
     def test_only_the_pin_changes_and_the_printed_command_goes_back(self):
         link = self.path.with_name("link.toml")
@@ -362,9 +362,9 @@ class PromoteTests(ScriptCase):
         with mock.patch.object(self, "path", link):
             self.assertEqual(self.run_script("promote", "4"), 0, self.out.getvalue())
         self.assertTrue(link.is_symlink())
-        self.assertEqual(self.path.read_bytes(), self.pinned(4))
+        self.assertEqual(self.path.read_bytes(), self.pinned(4, previous=3))
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o640)
-        self.assertEqual({p.name for p in self.path.parent.iterdir()}, {self.path.name, self.record.name, link.name})
+        self.assertEqual({p.name for p in self.path.parent.iterdir()}, {self.path.name, link.name})
         self.assertIn("from 3 to 4", self.out.getvalue())
         command = shlex.split(self.out.getvalue().splitlines()[-1])
         self.assertEqual(command[1:], [str(SCRIPT), "--config", str(self.path.resolve()), "promote", "3", "--rollback"])
@@ -420,59 +420,25 @@ class PromoteTests(ScriptCase):
         self.assertEqual(self.run_script("promote", "4"), 0, self.out.getvalue())
         self.assertRefused("no promotion", "2", "--rollback")
         # Someone moved the pin after the promotion: going back would undo that too.
-        self.path.write_bytes(self.pinned(5))
+        self.path.write_bytes(self.path.read_bytes().replace(b"version = 4", b"version = 5"))
         self.assertRefused("no promotion", "3", "--rollback")
 
-    def test_an_interrupt_between_the_two_files_keeps_the_earlier_way_back(self):
-        self.ec2.versions[2] = "ami-before"
-        self.record.write_text("2 3\n")
-        replace = os.replace
-
-        def only_the_record(source, target):
-            if Path(target) == self.path.resolve():
-                raise OSError("synthetic")
-            replace(source, target)
-
-        with mock.patch("os.replace", side_effect=only_the_record):
-            self.assertEqual(self.run_script("promote", "4"), 1)
-        self.assertEqual(self.path.read_bytes(), self.before)
-        self.ec2.images = [
-            {"ImageId": name, "Name": name, "CreationDate": day, "State": "available", "Tags": [OWNER]}
-            for day, name in (("1", "ami-before"), ("2", "ami-old"), ("3", "ami-next"))
-        ]
-        self.assertEqual(self.run_script("prune", "--keep", "1", "--apply"), 0, self.out.getvalue())
-        self.assertEqual([image["ImageId"] for image in self.ec2.images], ["ami-before", "ami-next"])
-        self.assertEqual(self.run_script("promote", "2", "--rollback"), 0, self.out.getvalue())
-        self.assertEqual(self.path.read_bytes(), self.pinned(2))
-
-    def test_the_record_is_on_disk_before_the_pin_moves(self):
-        events = []
-        replace, fsync = os.replace, os.fsync
-
-        def on_replace(source, target):
-            events.append(Path(target).name)
-            replace(source, target)
-
-        def on_fsync(number):
-            events.append("directory" if stat.S_ISDIR(os.fstat(number).st_mode) else "file")
-            fsync(number)
-
-        with mock.patch("os.replace", side_effect=on_replace), mock.patch("os.fsync", side_effect=on_fsync):
-            self.assertEqual(self.run_script("promote", "4"), 0, self.out.getvalue())
-        self.assertEqual(events, ["file", "file", self.record.name, "directory", self.path.name, "directory"])
-
     def test_only_the_last_promotion_can_be_undone(self):
-        self.record.write_text("2 3\n")
+        self.path.write_bytes(self.pinned(3, previous=2))
         self.assertEqual(self.run_script("promote", "4"), 0, self.out.getvalue())
+        self.assertEqual(self.path.read_bytes(), self.pinned(4, previous=3))
         self.assertRefused("no promotion", "2", "--rollback")
         self.assertEqual(self.run_script("promote", "3", "--rollback"), 0, self.out.getvalue())
         # prune may have deleted the image of version 2 while version 4 was pinned.
         self.assertRefused("no promotion", "2", "--rollback")
 
-    def test_a_failed_write_keeps_the_pin_and_the_record(self):
-        self.record.write_text("2 3\n")
-        with mock.patch("os.fchown", side_effect=PermissionError("synthetic")):
-            self.assertRefused("synthetic", "4")
+    def test_a_failed_write_keeps_the_pin_and_the_way_back(self):
+        self.path.write_bytes(self.pinned(3, previous=2))
+        for step in ("os.fchown", "os.replace"):
+            with self.subTest(step), mock.patch(step, side_effect=PermissionError("synthetic")):
+                self.assertRefused("synthetic", "4")
+        self.assertEqual(self.run_script("promote", "2", "--rollback"), 0, self.out.getvalue())
+        self.assertEqual(self.path.read_bytes(), self.pinned(2))
 
 
 if __name__ == "__main__":

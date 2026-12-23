@@ -39,6 +39,11 @@ BUILDS = [
     (NEW, "c" * 64, "2026-11-12 10:00:00.000000000 +0000 UTC"),
 ]
 
+SOURCE_LABEL = "org.opencontainers.image.source=https://github.com/mikomiel/ci-burst"
+RELEASE = "0.17.0@sha256:" + "9" * 64
+PULLED = "ghcr.io/mikomiel/ci-burst@sha256:" + "9" * 64
+RELEASE_ID = "7" * 64
+
 
 def warn_block():
     """The shipped warning helper, so the journal route is the real one."""
@@ -87,7 +92,10 @@ class EngineHarness(unittest.TestCase):
         )
         # An unrelated product's dangling image. It carries the standard OCI
         # revision label, which is exactly why that label cannot scope a prune.
-        self.dangling.write_text("unrelated|org.opencontainers.image.revision=deadbeef\n")
+        self.dangling.write_text(
+            "unrelated|org.opencontainers.image.revision=deadbeef\n"
+            f"replaced-release|{SOURCE_LABEL}\n"
+        )
         self.engine = self.bin / "podman"
         self.engine.write_text(self.engine_source())
         self.engine.chmod(0o755)
@@ -117,6 +125,10 @@ class EngineHarness(unittest.TestCase):
             f'    printf "candidate|%s\\n" {CANDIDATE_ID} >> {self.tags}\n'
             f'    printf "%s|2026-11-14 00:00:00.000000000 +0000 UTC\\n" {CANDIDATE_ID} >> {self.images}\n'
             "    exit 0 ;;\n"
+            "  pull)\n"
+            f'    printf "%s|%s\\n" "${{3##*:}}" {RELEASE_ID} >> {self.tags}\n'
+            f'    printf "%s|2026-11-15 00:00:00.000000000 +0000 UTC\\n" {RELEASE_ID} >> {self.images}\n'
+            "    exit 0 ;;\n"
             "  run)\n"
             '    case "$*" in\n'
             '      *"pip list"*) printf "requests==2.0\\n" ;;\n'
@@ -145,6 +157,10 @@ class EngineHarness(unittest.TestCase):
             f'        printf "%s\\n" "$*" >> {self.prune_log}\n'
             f'        if [ "$(cat {self.prune_status})" != "0" ]; then exit 1; fi\n'
             '        case "$*" in\n'
+            f'          *"label={SOURCE_LABEL}"*)\n'
+            f'            grep -Fv "{SOURCE_LABEL}" {self.dangling} > {self.dangling}.owned || true\n'
+            f'            mv {self.dangling}.owned {self.dangling}\n'
+            "            ;;\n"
             f'          *"label=org.ci-burst.build=refresh"*)\n'
             f'            grep -Fv "org.ci-burst.build=refresh" {self.dangling} > {self.dangling}.owned || true\n'
             f'            mv {self.dangling}.owned {self.dangling}\n'
@@ -231,6 +247,7 @@ class EngineHarness(unittest.TestCase):
             f"STATE={self.state}\n"
             "REVISION_LABEL=org.opencontainers.image.revision\n"
             "OWNERSHIP_LABEL=org.ci-burst.build\n"
+            f"SOURCE_LABEL={SOURCE_LABEL}\n"
             f"RETAIN_BUILDS={retained}\n"
             'log() { printf "ci-burst-refresh: %s\\n" "$*"; }\n'
             f"source {self.root / 'retention.sh'}\n"
@@ -467,10 +484,13 @@ class RetentionFunctionTests(EngineHarness):
 
     def test_the_prune_is_scoped_to_this_products_label(self):
         self.run_block(retained=0)
-        prunes = self.prunes()
-        self.assertEqual(len(prunes), 1, prunes)
-        self.assertIn("label=org.ci-burst.build=refresh", prunes[0])
-        self.assertNotIn("org.opencontainers.image.revision", prunes[0])
+        self.assertEqual(
+            self.prunes(),
+            [
+                "image prune -f --filter label=org.ci-burst.build=refresh",
+                f"image prune -f --filter label={SOURCE_LABEL}",
+            ],
+        )
         # The unrelated product's dangling image is still there.
         self.assertIn("unrelated", self.dangling_ids())
 
@@ -559,6 +579,7 @@ class RefreshPromoteTests(EngineHarness):
         (self.bin / "git").write_text(
             "#!/bin/bash\n"
             '[ "$1" = "-C" ] && shift 2\n'
+            f'printf "git %s\\n" "$*" >> {self.calls}\n'
             'case "$1" in\n'
             "  fetch) exit 0 ;;\n"
             "  rev-parse)\n"
@@ -626,6 +647,70 @@ class RefreshPromoteTests(EngineHarness):
         self.assertEqual(self.untagged(), [])
         self.assertEqual(self.prunes(), [])
 
+    def pin(self, content=RELEASE + "\n"):
+        (self.state / "release").write_text(content)
+
+    def test_a_pinned_release_is_pulled_by_digest_and_never_built(self):
+        self.pin()
+        done = self.run_script()
+        self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
+        calls = self.calls.read_text().splitlines()
+        self.assertIn("git fetch --quiet --depth=1 origin refs/tags/v0.17.0", calls)
+        self.assertIn(f"pull --quiet {PULLED}", calls)
+        self.assertEqual([call for call in calls if call.startswith("build ")], [])
+        # The promotion is the ordinary one, and the digest name is gone.
+        tags = dict(line.split("|") for line in self.tags.read_text().splitlines())
+        self.assertEqual(tags["latest"], RELEASE_ID)
+        self.assertEqual(tags["previous"], "d" * 64)
+        self.assertEqual(
+            self.host_tags(), {"latest", "previous", f"sha-{SHORT}", f"sha-{NEW[:12]}"}
+        )
+        self.assertEqual(self.dangling_ids(), {"unrelated"})
+
+    def test_a_pinned_release_is_current_only_while_its_image_serves(self):
+        # The host already serves its own build of the same commit.
+        self.pin()
+        first = self.run_script(now_current=True)
+        self.assertIn(f"promoted: {WANT}", first.stdout)
+        second = self.run_script()
+        self.assertIn(f"current: {WANT}", second.stdout)
+        # The same commit under another digest is another image.
+        self.pin(f"0.17.0@sha256:{'8' * 64}\n")
+        self.assertIn(f"promoted: {WANT}", self.run_script().stdout)
+        # Without the file, the host builds main again.
+        (self.state / "release").unlink()
+        (self.state / "deployed-sha").write_text(f"{OLD}\n")
+        self.calls.write_text("")
+        done = self.run_script()
+        self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
+        calls = self.calls.read_text()
+        self.assertIn("git fetch --quiet --depth=1 origin main", calls)
+        self.assertNotIn("pull ", calls)
+        self.assertFalse((self.state / "deployed-release").exists())
+
+    def test_an_image_of_another_commit_is_refused(self):
+        self.pin()
+        self.engine.write_text(self.engine_source().replace(f'"%s\\n" {WANT} ;;', f'"%s\\n" {OLD} ;;'))
+        before = self.host_tags()
+        done = self.run_script()
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertIn(f"release_mismatch: {RELEASE} is built from {OLD}", done.stdout)
+        self.assertEqual(self.host_tags(), before)
+
+    def test_an_unusable_release_file_is_refused_before_any_fetch(self):
+        cases = ("", "0.17.0", "main", f"v{RELEASE}", f"{RELEASE}\n{RELEASE}", f"0.17.0@sha256:{'9' * 63}")
+        for content in cases:
+            with self.subTest(content=content):
+                self.pin(content)
+                self.calls.write_text("")
+                done = self.run_script()
+                self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+                self.assertIn("release_invalid", done.stdout)
+                self.assertEqual(self.calls.read_text(), "")
+        (self.state / "release").unlink()
+        os.mkfifo(self.state / "release")
+        self.assertEqual(self.run_script().returncode, 2)
+
     def test_a_refused_prune_is_retried_on_an_already_current_run(self):
         self.prune_status.write_text("1")
         first = self.run_script()
@@ -638,9 +723,9 @@ class RefreshPromoteTests(EngineHarness):
         second = self.run_script(now_current=True)
         self.assertEqual(second.returncode, 0, second.stderr + second.stdout)
         self.assertIn(f"current: {WANT}", second.stdout)
-        # Two attempts: the refused one, and the retry on a run that removed no
-        # tag at all. The retry is what actually frees the bytes.
-        self.assertEqual(len(self.prunes()), 2)
+        # The refused attempt, then both filters on a run that removed no tag at
+        # all. The retry is what actually frees the bytes.
+        self.assertEqual(len(self.prunes()), 3)
         self.assertIn("removed 0 build tags", second.stdout)
         self.assertNotIn("b" * 64, self.dangling_ids())
         self.assertIn("unrelated", self.dangling_ids())
@@ -660,6 +745,7 @@ class RefreshPromoteTests(EngineHarness):
             f"STATE={self.state}\n"
             "REVISION_LABEL=org.opencontainers.image.revision\n"
             "OWNERSHIP_LABEL=org.ci-burst.build\n"
+            f"SOURCE_LABEL={SOURCE_LABEL}\n"
             "RETAIN_BUILDS=0\n"
             f'work={work}\n'
             'log() { printf "ci-burst-refresh: %s\\n" "$*"; }\n'

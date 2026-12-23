@@ -1,5 +1,10 @@
 #!/bin/sh
-# Deploy the current ci-burst main to this host as the ci-burst image.
+# Deploy the current ci-burst main, or one pinned release, to this host as the
+# ci-burst image.
+#
+# A host with $STATE/release runs the published image that the file names, as
+# `X.Y.Z@sha256:<digest>`. The tag vX.Y.Z then replaces main in the text below,
+# and a pull by that digest replaces the build. Every other step is the same.
 #
 # One run compares the deployed commit with origin/main and promotes nothing
 # when they match. Otherwise it builds the image from a tar archive of exactly
@@ -32,8 +37,9 @@
 #                                 fresh install starts with.
 #
 # No credential is stored by or passed to this script: the clone is a public
-# HTTPS clone. Host python3 is required to validate the smoke document, as it
-# already is for the documented lifecycle test in docs/container.md.
+# HTTPS clone and the published image is public. Host python3 is required to
+# validate the smoke document, as it already is for the documented lifecycle
+# test in docs/container.md.
 #
 # Installed from the checkout:
 #   install -m 0755 deploy/ci-burst-refresh.sh /usr/local/sbin/ci-burst-refresh
@@ -48,6 +54,7 @@ AWS_CREDENTIALS=${CI_BURST_AWS_DIR:-/etc/ci-burst/aws-scaling}
 # have inherited from an earlier role.
 TOKEN_ENV=${CI_BURST_TOKEN_ENV-/etc/ci-burst/forgejo.env}
 IMAGE=localhost/ci-burst
+RELEASE_IMAGE=ghcr.io/mikomiel/ci-burst
 SMOKE_RETRY_SECONDS=${CI_BURST_SMOKE_RETRY_SECONDS:-20}
 SMOKE_COMMAND=${CI_BURST_SMOKE_COMMAND:-plan}
 SMOKE_NETWORK=${CI_BURST_SMOKE_NETWORK:-ci-burst}
@@ -77,6 +84,9 @@ warn() {
 # many products follow, so it cannot establish that an image is ours.
 REVISION_LABEL=org.opencontainers.image.revision
 OWNERSHIP_LABEL=org.ci-burst.build
+# A published image has no build label of this host. Its source label names this
+# product, so retention prunes a replaced release by that label.
+SOURCE_LABEL=org.opencontainers.image.source=https://github.com/mikomiel/ci-burst
 # How many of the most recent sha-<12> builds to keep, in addition to every tag a
 # rollback or the deployment-state document can still name. The number is a host
 # property, so it is an explicit variable rather than a tuned constant: 0 keeps
@@ -377,10 +387,12 @@ reconcile_image_tags() (
 
     # Prune on every run, not only when this run removed a name: a prune that was
     # refused must be retried on the next run, or the dangling images stay. The
-    # filter is this deployment's own build label, so an image another product
-    # built - even one carrying the standard OCI revision label - is never a
-    # candidate, and images built before the label existed are left alone.
-    if podman image prune -f --filter "label=$OWNERSHIP_LABEL=refresh" >/dev/null 2>&1; then
+    # filters are this deployment's own build label and this product's source
+    # label, so an image another product built - even one carrying the standard
+    # OCI revision label - is never a candidate, and images built before the
+    # label existed are left alone.
+    if podman image prune -f --filter "label=$OWNERSHIP_LABEL=refresh" >/dev/null 2>&1 \
+        && podman image prune -f --filter "label=$SOURCE_LABEL" >/dev/null 2>&1; then
         log "retention: removed $untagged build tags, pruned owned dangling images"
     else
         retention_failed "prune refused after $untagged build tags were removed"
@@ -396,6 +408,12 @@ reconcile_image_tags() (
 # --- end image tag retention -------------------------------------------------
 
 
+# The pinned release and the ID of the image that serves it, on one line.
+serving_release() {
+    printf '%s %s\n' "$release" \
+        "$(podman image inspect --format '{{.Id}}' "$IMAGE:latest" 2>/dev/null || true)"
+}
+
 install -d -m 0700 "$STATE"
 exec 9>"$STATE/refresh.lock"
 if ! flock -n 9; then
@@ -408,7 +426,23 @@ if [ -f "$STATE/deployed-sha" ]; then
     recorded=$(cat "$STATE/deployed-sha" 2>/dev/null || true)
 fi
 
-if ! git -C "$SOURCE" fetch --quiet --depth=1 origin main; then
+# An unreadable release file is a refusal, never a reason to build main.
+release=
+channel=main
+if [ -e "$STATE/release" ] || [ -L "$STATE/release" ]; then
+    [ ! -f "$STATE/release" ] || release=$(cat "$STATE/release" 2>/dev/null || true)
+    case "$release" in
+        *[!0-9a-fhs.:@]*) release= ;;
+    esac
+    if ! printf '%s\n' "$release" \
+        | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}'; then
+        log "release_invalid: $STATE/release must hold X.Y.Z@sha256:<digest>"
+        exit 2
+    fi
+    channel=refs/tags/v${release%%@*}
+fi
+
+if ! git -C "$SOURCE" fetch --quiet --depth=1 origin "$channel"; then
     log 'fetch_failed'
     exit 2
 fi
@@ -430,6 +464,12 @@ fi
 
 if [ "$want" = "$recorded" ]; then
     serving=$(podman image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$IMAGE:latest" 2>/dev/null || true)
+    # One commit can be built here and published, so a release is current only
+    # while the image that its promotion recorded serves.
+    if [ -n "$release" ] && [ "$(serving_release)" != \
+        "$(cat "$STATE/deployed-release" 2>/dev/null || true)" ]; then
+        serving='another image'
+    fi
     if [ "$serving" = "$want" ]; then
         log "current: $want"
         if ! reconcile_image_tags; then
@@ -446,6 +486,7 @@ fi
 work=$(mktemp -d)
 record_tmp=
 reference_tmp=
+pulled=
 # Removing the candidate name deletes an image only when no other name holds it,
 # so a failed run leaves nothing dangling and never touches latest or previous.
 cleanup() {
@@ -453,6 +494,8 @@ cleanup() {
     [ -z "$record_tmp" ] || rm -f "$record_tmp"
     [ -z "$reference_tmp" ] || rm -f "$reference_tmp"
     podman rmi "$IMAGE:candidate" >/dev/null 2>&1 || true
+    # The digest name would keep a replaced release on disk.
+    [ -z "$pulled" ] || podman rmi "$pulled" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 # A trap that only cleans up would let the script continue after the signal.
@@ -468,21 +511,38 @@ if ! tar -xf "$work/tree.tar" -C "$work/src"; then
     exit 2
 fi
 
-# Host networking is for the build only: the base image and the package
-# install download far more than one segment, and a container bridge whose
-# MTU is larger than the host path MTU stalls those transfers with no error.
-# The smoke run below uses the same named network as the scheduled units, so it
-# exercises exactly the networking they use.
-version=$(sed -n 's/^__version__[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$work/src/ci_burst/__init__.py" 2>/dev/null | head -n 1)
-set -- build --quiet --network=host --tag "$IMAGE:candidate" \
-    --label "org.opencontainers.image.revision=$want" \
-    --label "$OWNERSHIP_LABEL=refresh"
-if [ -n "$version" ]; then
-    set -- "$@" --label "org.opencontainers.image.version=$version"
-fi
-if ! podman "$@" "$work/src" >/dev/null; then
-    log "build_failed: $want"
-    exit 2
+if [ -n "$release" ]; then
+    pulled=$RELEASE_IMAGE@${release#*@}
+    if ! podman pull --quiet "$pulled" >/dev/null; then
+        log "pull_failed: $release"
+        exit 2
+    fi
+    revision=$(podman image inspect --format "{{ index .Config.Labels \"$REVISION_LABEL\" }}" "$pulled" 2>/dev/null || true)
+    if [ "$revision" != "$want" ]; then
+        log "release_mismatch: $release is built from ${revision:-unknown}, the tag is $want"
+        exit 2
+    fi
+    if ! podman tag "$pulled" "$IMAGE:candidate"; then
+        log "tag_failed: $want"
+        exit 2
+    fi
+else
+    # Host networking is for the build only: the base image and the package
+    # install download far more than one segment, and a container bridge whose
+    # MTU is larger than the host path MTU stalls those transfers with no error.
+    # The smoke run below uses the same named network as the scheduled units, so it
+    # exercises exactly the networking they use.
+    version=$(sed -n 's/^__version__[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$work/src/ci_burst/__init__.py" 2>/dev/null | head -n 1)
+    set -- build --quiet --network=host --tag "$IMAGE:candidate" \
+        --label "org.opencontainers.image.revision=$want" \
+        --label "$OWNERSHIP_LABEL=refresh"
+    if [ -n "$version" ]; then
+        set -- "$@" --label "org.opencontainers.image.version=$version"
+    fi
+    if ! podman "$@" "$work/src" >/dev/null; then
+        log "build_failed: $want"
+        exit 2
+    fi
 fi
 
 attempt=1
@@ -781,6 +841,12 @@ podman rmi "$IMAGE:candidate" >/dev/null 2>&1 || true
 
 printf '%s\n' "$want" >"$STATE/deployed-sha.tmp"
 mv "$STATE/deployed-sha.tmp" "$STATE/deployed-sha"
+if [ -n "$release" ]; then
+    serving_release >"$STATE/deployed-release.tmp"
+    mv "$STATE/deployed-release.tmp" "$STATE/deployed-release"
+else
+    rm -f "$STATE/deployed-release"
+fi
 log "promoted: $want"
 if ! reconcile_image_tags; then
     warn 'retention_failed: unexpected failure, removing nothing further'

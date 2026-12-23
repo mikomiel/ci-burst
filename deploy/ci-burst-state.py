@@ -135,7 +135,7 @@ def choose_last_success(*, success, pinned, deployed_ref, source_ref, now, previ
 
 def build_document(*, dependency, target, deployed_ref, source_ref, source_checked_at,
                    deployed_version, artifact_id, pinned, service_result,
-                   last_success, now, drift):
+                   last_success, now, drift, release=False):
     behind = bool(deployed_ref and source_ref and deployed_ref != source_ref)
     failed = service_result not in ("success", "")
     if failed:
@@ -148,8 +148,8 @@ def build_document(*, dependency, target, deployed_ref, source_ref, source_check
         "schema": SCHEMA,
         "dependency": dependency,
         "target": target,
-        "mode": "refresh",
-        "channel": "main",
+        "mode": "pinned" if release else "refresh",
+        "channel": "release" if release else "main",
         "deployed_ref": deployed_ref,
         "deployed_version": deployed_version,
         "artifact_id": artifact_id,
@@ -210,6 +210,7 @@ def main(argv=None):
     if deployed_ref and not deployed_version:
         deployed_version = _version(arguments.source, deployed_ref)
     pinned = os.path.exists(os.path.join(arguments.state_dir, "hold"))
+    release = os.path.lexists(os.path.join(arguments.state_dir, "release"))
     units = [unit for unit in arguments.units.split() if unit]
     drift = _drift(arguments.source, deployed_ref, units, arguments.unit_dir) if deployed_ref else []
     previous = _previous_success(arguments.output)
@@ -229,6 +230,7 @@ def main(argv=None):
             source_ref=source_ref, now=now, previous=previous),
         now=now,
         drift=drift,
+        release=release,
     )
     write_atomic(arguments.output, document)
     return 0

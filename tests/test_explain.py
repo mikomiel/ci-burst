@@ -70,8 +70,8 @@ def emitted_codes():
 
 class ReasonTableTests(unittest.TestCase):
     def test_every_emitted_code_has_an_owner_and_no_entry_is_dead(self):
-        document = (ROOT / "docs" / "operations.md").read_text(encoding="utf-8")
-        section = document.split("### Close an unresolved launch", 1)[1].split("\n## ", 1)[0]
+        document = (ROOT / "docs" / "troubleshooting.md").read_text(encoding="utf-8")
+        section = document.split("\n## Close an unresolved launch\n", 1)[1].split("\n## ", 1)[0]
         close_intent = set(re.findall(r"^\| `(\w+)` \|", section, re.MULTILINE))
         emitted = emitted_codes()
         self.assertEqual(emitted - close_intent - set(REASONS), set(), "add these to ci_burst/explain.py")

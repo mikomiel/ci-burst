@@ -1,0 +1,149 @@
+# Configuration
+
+Part of the [operator contract](operations.md).
+
+Configuration is one TOML file. It carries product input, never a credential;
+the Forgejo token is read from the environment variable named by
+`forgejo.token_env`, and AWS uses the SDK credential chain.
+
+```toml
+deployment = "example-ci-burst"
+
+[forgejo]
+base_url = "https://forgejo.example"
+repository = "example-owner/example-repository"
+token_env = "CI_BURST_FORGEJO_TOKEN"
+contract = "forgejo-17.0.1-runners-jobs"
+qualification = "fixtures-only"
+
+[worker]
+labels = ["ci-burst:host"]
+
+[aws]
+region = "eu-central-1"
+availability_zone = "eu-central-1a"
+launch_template_name = "example-ci-burst-runner"
+launch_template_version = 3
+max_spot_price = "0.0400"
+max_lifetime_seconds = 3600
+
+[budget]
+window_seconds = 86400
+allowance = "10.00"
+non_compute_allowance = "0.50"
+
+[state]
+database = "state.sqlite3"
+```
+
+Optional keys: `forgejo.timeout_seconds` (10), `forgejo.max_response_bytes`
+(2,000,000), `aws.price_max_age_seconds` (900), `aws.profile`,
+`aws.availability_zones`, `aws.instance_types` (an ordered list of at most four
+type names), `controller.max_instances` (an integer in `1..12`, default `1`),
+`controller.pass_deadline_seconds` (an integer in `30..290`, default `240`),
+`controller.claim_grace_seconds` (an integer in `60..1800`, default `300`),
+`controller.min_queue_wait_seconds` (an integer in `0..3600`, default `0`).
+Relative state paths resolve against the configuration file directory. Unknown
+keys, floating-point money, a template-version alias, a non-`https` Forgejo URL,
+a `controller` value that is not an integer in its range above, a
+malformed zone-candidate list (`ZONE_CANDIDATES_INVALID`) and a malformed
+instance-type list (`INSTANCE_TYPES_INVALID`) are refused.
+
+`controller.min_queue_wait_seconds` holds a job back from a launch until it has
+waited that many seconds in the Forgejo queue, so persistent runners can absorb a
+short wait. Forgejo gives a job no queued-at time, so the controller measures the
+wait from the first pass that saw it (a resolution of one `apply` interval, about
+60 seconds). `apply` keeps those times in `queue-seen.json` beside the ledger,
+replaced atomically under the writer lock; `plan` never writes it. A missing,
+unreadable or invalid file counts as empty, which only delays launches, and the
+pass reports `queue_seen_reset`; a file that cannot be written refuses the pass
+(`QUEUE_SEEN_UNWRITABLE`). `demand` counts the jobs that have waited long enough
+and `queue_wait_held` the rest; with none old enough the decision waits with
+`queue_wait_not_reached`. With the default `0` the file is not read or written
+and no field is added. Above `0`, the loader refuses a `state.database` named
+`queue-seen.json`, and `plan` and `apply` refuse a ledger path that resolves to it
+before they open or write anything (`CONFIG_INVALID`). The hold is meant to lower, on
+average, the launches that short waits cause. It does not guarantee fewer launches in
+every sequence: a persistent runner that takes a long job can leave short jobs to age
+into demand.
+
+## Availability-zone candidates
+
+`aws.availability_zone` above is the original one-candidate form: the launch
+template keeps the network choice. To let a capacity rejection in one zone fall
+through to another, replace it with an ordered array of tables:
+
+```toml
+[aws]
+region = "eu-central-1"
+launch_template_name = "example-ci-burst-runner"
+launch_template_version = 3
+max_spot_price = "0.0400"
+max_lifetime_seconds = 3600
+
+[[aws.availability_zones]]
+zone = "eu-central-1a"
+subnet_id = "subnet-0123456789abcdef0"
+
+[[aws.availability_zones]]
+zone = "eu-central-1b"
+subnet_id = "subnet-0123456789abcdef1"
+launch_template_version = 4
+```
+
+The order is the priority. Every candidate requires `zone` and `subnet_id`; an
+optional `launch_template_version` overrides the top-level version for that
+candidate. A `subnet_id` is `subnet-` followed by exactly 8 or 17 hexadecimal
+characters. A candidate list that is empty, repeats a zone, lacks a valid
+subnet, carries an unknown key, uses a non-integer template version, names a
+zone outside the configured Region, or is supplied together with
+`availability_zone` is refused at load time with the stable code
+`ZONE_CANDIDATES_INVALID`. Placement is static configuration: ci-burst never
+discovers zones and never substitutes a zone that is not configured.
+
+The candidate subnet is sent as the `RunInstances` request's `SubnetId`
+parameter, so a template used with a candidate list must not pin network
+interfaces or a subnet itself. The single-zone form sends no subnet override and
+keeps the network choice in the launch template.
+
+## Instance-type pools
+
+Every configured candidate can be multiplied by an ordered instance-type list,
+so the Region can offer more Spot capacity than one type has across its zones:
+
+```toml
+[aws]
+region = "eu-central-1"
+launch_template_name = "example-ci-burst-runner"
+launch_template_version = 6
+instance_types = ["m8g.xlarge", "m7g.xlarge"]
+max_spot_price = "0.0400"
+max_lifetime_seconds = 3600
+
+[[aws.availability_zones]]
+zone = "eu-central-1a"
+subnet_id = "subnet-0123456789abcdef0"
+```
+
+The order is type-major and it is the priority: every zone of `m8g.xlarge`
+first, then every zone of `m7g.xlarge`. The example lists the newer generation
+first and the older one as the capacity fallback;
+[deployment.md](deployment.md#5-write-the-deployment-toml) gives the rule and the
+measurement that checks it. [Admission](admission.md) owns how a batch and a
+capacity rejection walk that order.
+
+The list is optional. When it is absent, the launch template's own
+`InstanceType` is the only pool per candidate, which is the original behaviour.
+When it is present it is authoritative, and `RunInstances` carries the selected
+pool's `InstanceType` explicitly; the template's type stays required as the
+default and as the shape reference.
+
+Every configured type must have the template type's exact vCPU count and memory
+size, and the template image must support its architecture. The controller does
+not read instance-type metadata: `scripts/check_prerequisites.py` verifies that
+each type is offered in each configured zone and that shape and architecture
+match, so drift is visible before the list is enabled. A list that is empty,
+repeats a type, names a malformed type, or holds more than four types is
+refused at load time with `INSTANCE_TYPES_INVALID`. The bound exists because
+every admission prices every pool: four types in three zones is twelve Spot
+price reads per tick.

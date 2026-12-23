@@ -388,7 +388,7 @@ If that time is more than 15 minutes ago, load the page again. If the time stays
 {_history_html(report["history"])}
 <h2>Change a setting</h2>
 <p>This page cannot change anything. Settings change only in the deployment TOML on the controller host.
-<a href="{DOCS}operations.md#configuration">The operations guide</a> describes each setting.</p>
+<a href="{DOCS}configuration.md">The configuration guide</a> describes each setting.</p>
 <h2>Stop new workers</h2>
 <p>Run all of these commands on the controller host, as root. The timer command alone does not end a run in progress.
 The last command must list nothing. Keep the cleanup timer on. A run that you stop can already have requested a worker:

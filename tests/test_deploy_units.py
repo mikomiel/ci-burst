@@ -180,23 +180,93 @@ class ExportUnitTests(unittest.TestCase):
         self.assertNotIn("--env-file", self.exec_start)
         self.assertNotIn("forgejo.env", self.exec_start)
 
+    def _publish_commands(self):
+        """The two `ExecStartPost` commands as argument lists, with continuation lines joined."""
+        joined = self.raw.replace("\\\n", " ")
+        return [shlex.split(line) for line in re.findall(r"^ExecStartPost=(.*)$", joined, re.M)]
+
     def test_publishes_the_textfile_with_an_ordered_rename(self):
         # Two steps: stage next to the collector, then rename inside its own
-        # directory, so a scrape never reads a partial file. The exact commands
-        # and paths are pinned: a loose substring check would accept a wrong
-        # destination.
-        self.assertEqual(
-            re.findall(r"^ExecStartPost=(.*)$", self.raw, re.M),
-            [
-                "/usr/bin/install -m 0644 /var/lib/ci-burst/export/ci-burst.prom"
-                " /var/lib/prometheus/node-exporter/.ci-burst.prom.new",
-                "/usr/bin/mv -f /var/lib/prometheus/node-exporter/.ci-burst.prom.new"
-                " /var/lib/prometheus/node-exporter/ci-burst.prom",
-            ],
-        )
+        # directory, so a scrape never reads a partial file. The exact paths are
+        # pinned: a loose substring check would accept a wrong destination.
+        staged = "/var/lib/prometheus/node-exporter/.ci-burst.prom.new"
+        stage, rename = self._publish_commands()
+        self.assertEqual(stage[:3], ["/usr/bin/python3", "-I", "-c"])
+        self.assertEqual(stage[4:], ["/var/lib/ci-burst/export", "ci-burst.prom", staged])
+        self.assertEqual(rename, ["/usr/bin/mv", "-f", staged, "/var/lib/prometheus/node-exporter/ci-burst.prom"])
+        # systemd expands these two characters inside quotes, and shlex does not.
+        self.assertNotRegex(stage[3], r"[%$\\]")
         # The container never mounts the collector directory: it runs as uid
         # 10001 and the directory is root-owned.
         self.assertNotIn("/var/lib/prometheus", self.exec_start)
+
+    def _publish(self, prepare):
+        """Run the publish commands of the unit in a scratch tree, and stop at the first failure as systemd does.
+
+        ``prepare`` receives the export directory. Return the exit status and the collector directory, which
+        already holds the file of an earlier run.
+        """
+        root = Path(tempfile.mkdtemp(prefix="ci-burst-publish-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        export, collector = root / "state" / "export", root / "collector"
+        export.mkdir(parents=True)
+        collector.mkdir()
+        (collector / "ci-burst.prom").write_bytes(b"previous 1\n")
+        prepare(export)
+        for argv in self._publish_commands():
+            argv = [
+                word.replace("/var/lib/ci-burst", str(root / "state")).replace(
+                    "/var/lib/prometheus/node-exporter", str(collector)
+                )
+                for word in argv
+            ]
+            # The time limit fails the test when a command waits for a writer.
+            done = subprocess.run(argv, capture_output=True, timeout=20, check=False)
+            if done.returncode:
+                return done.returncode, collector
+        return 0, collector
+
+    def test_publishes_a_regular_file_up_to_the_size_limit(self):
+        for size in (len(b"current 1\n"), 1024 * 1024):
+            with self.subTest(size=size):
+                content = b"current 1\n".ljust(size, b"#")
+
+                def prepare(export, content=content):
+                    (export / "ci-burst.prom").write_bytes(content)
+                    (export / "ci-burst.prom").chmod(0o600)
+                    # A stopped run can leave a staged file behind.
+                    (export.parents[1] / "collector" / ".ci-burst.prom.new").write_bytes(b"left over")
+
+                status, collector = self._publish(prepare)
+                self.assertEqual(status, 0)
+                self.assertEqual((collector / "ci-burst.prom").read_bytes(), content)
+                self.assertEqual((collector / "ci-burst.prom").stat().st_mode & 0o7777, 0o644)
+                self.assertEqual([path.name for path in collector.iterdir()], ["ci-burst.prom"])
+
+    def test_refuses_anything_but_a_bounded_regular_file_and_keeps_the_previous_one(self):
+        def file_link(export):
+            (export / "other").write_bytes(b"other 1\n")
+            (export / "ci-burst.prom").symlink_to(export / "other")
+
+        def directory_link(export):
+            export.rename(export.with_name("other"))
+            export.with_name("other").joinpath("ci-burst.prom").write_bytes(b"other 1\n")
+            export.symlink_to("other")
+
+        cases = {
+            "missing": lambda export: None,
+            "link": file_link,
+            "link in place of the directory": directory_link,
+            "fifo": lambda export: os.mkfifo(export / "ci-burst.prom"),
+            "directory": lambda export: (export / "ci-burst.prom").mkdir(),
+            "too large": lambda export: (export / "ci-burst.prom").write_bytes(b"#" * (1024 * 1024 + 1)),
+        }
+        for name, prepare in cases.items():
+            with self.subTest(case=name):
+                status, collector = self._publish(prepare)
+                self.assertNotEqual(status, 0)
+                self.assertEqual((collector / "ci-burst.prom").read_bytes(), b"previous 1\n")
+                self.assertEqual([path.name for path in collector.iterdir()], ["ci-burst.prom"])
 
     def test_cleanup_force_removes_the_named_container(self):
         cleanup = _cleanup_argv(self.service)

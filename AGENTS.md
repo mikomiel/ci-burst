@@ -66,7 +66,25 @@ npm run check:spec
 - A source change does not authorize a release tag. A maintainer merges the
   release pull request to authorize the tag, the controller image and the GitHub
   Release. Neither authorizes a package, a warm worker image, a deployment, a
-  cloud resource, a credential or an IAM change.
+  cloud resource, a credential or an IAM change. [Worker image
+  refresh](#worker-image-refresh) is the one standing exception.
+
+## Worker image refresh
+
+This rule applies only to a deployment whose operator has adopted it in the
+instructions of that deployment. Without that, ask before each step.
+
+- An agent may do these without asking each time, with the operator's image role:
+  - build and prune images with `deploy/runner/image/worker_image.py`, from a
+    commit on `main`;
+  - promote a version whose only change is the image, with the `promote` command and
+    after a passed canary ([Canary and cutover](docs/warm-image.md#canary-and-cutover));
+  - change the order of the instance types in the configured list.
+- After a promotion, send the operator a note with the canary evidence, the previous
+  and the new version, and the rollback command.
+- The operator decides every change of price limits, budget, worker count, bootstrap,
+  network, roles and IAM. Stop and ask when `promote` refuses. Do not edit the pin by
+  hand to pass a refusal.
 
 ## Content boundary
 

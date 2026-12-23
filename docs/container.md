@@ -22,10 +22,12 @@ CI build; neither needs a credential.
   `--config` pointing at the mounted TOML.
 - Non-root: the process runs as UID/GID 10001.
 - No daemon, no published ports, no healthcheck. A run finishes with the
-  controller's exit code: `0` completed decision, `2` refusal with nothing
-  mutated, `1` provider or cleanup failure. A cleanup pass that refused an owned
-  resource (`cleanup_degraded`) is a cleanup failure and exits `1`. The exit
-  code is the only completion signal.
+  controller's exit code: `0` completed decision, `2` refusal, including a
+  provider error that the command does not turn into a decision, `1` failed
+  launch, cleanup or prune decision, or unexpected error. A refusal is not proof
+  that nothing changed. A cleanup pass that refused an owned resource
+  (`cleanup_degraded`) is a cleanup failure and exits `1`. The exit code is the
+  only completion signal.
 - The units run it with a read-only root filesystem and a tmpfs for `/tmp`.
   Every durable write belongs in the mounted state directory; the tmpfs covers
   transient files.
@@ -840,10 +842,11 @@ installed it becomes:
 5. Revert the source change through a reviewed pull request. Do not rewrite
    published history.
 
-The image pin is not part of this order. A routine rollback of a warm image moves
-the pin back ([warm-image.md](warm-image.md#canary-and-cutover)). When the old
-image must not run again, treat it as an incident: a recorded launch intent can
-still retry on it, so stop admission as above as well.
+The image pin is not part of this order. A routine rollback of a worker image moves
+the pin back with `promote <previous-version> --rollback`
+([warm-image.md](warm-image.md#canary-and-cutover)). When the old image must not run
+again, treat it as an incident: a recorded launch intent can still retry on it, so
+stop admission as above as well.
 
 ### Retiring the cleanup host
 

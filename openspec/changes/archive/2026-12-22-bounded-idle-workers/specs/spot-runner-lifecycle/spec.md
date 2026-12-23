@@ -28,7 +28,7 @@ The bootstrap MUST capture the exit status of the one-job runner process that en
 - **THEN** a completed process (status 0), a failure (any other status) and a timeout (124 or 137) MUST be distinguishable
 
 #### Scenario: Cleanup runs on every path
-- **WHEN** the bootstrap exits on any path, before or after registration: a setup step failed, the one-job process completed, failed or timed out, or the claim window passed
+- **WHEN** the bootstrap exits on any path, before or after registration: a setup step failed, the one-job process completed, failed or timed out, the claim window passed, or a Spot interruption notice stopped the claim loop
 - **THEN** token cleanup, registration-file removal, sync and shutdown MUST run
 
 #### Scenario: The one-job process completes
@@ -42,7 +42,7 @@ The bootstrap MUST capture the exit status of the one-job runner process that en
 - **AND** token cleanup, registration-file removal, sync and shutdown still run
 
 #### Scenario: The one-job process times out
-- **WHEN** the lifetime `timeout` ends the runner process with 124 or 137
+- **WHEN** the job `timeout` ends the runner process with 124 or 137
 - **THEN** the bootstrap emits one timeout marker with that status and exits with it
 - **AND** token cleanup, registration-file removal, sync and shutdown still run
 
@@ -74,7 +74,7 @@ After the runner registers, the bootstrap MUST NOT block while it waits for a ta
 - **AND** the end of the job ends the worker as before
 
 ### Requirement: No poll starts once the claim deadline has passed
-The claim deadline is the moment 300 seconds after registration returns. The claim deadline has passed when the current time is at or after that moment. The bootstrap MUST check the claim deadline after each empty poll and again after each pause. The bootstrap MUST NOT start a poll when the claim deadline has passed. When the claim deadline has passed at either check, the claim window has passed without a task and the bootstrap MUST end the worker.
+The claim deadline is the moment 300 seconds after registration returns, or 60 seconds before the job timeout if that is earlier. It has passed when the current time is at or after that moment, or when the clock or the uptime cannot be read. The bootstrap MUST check it after each empty poll and again after each pause. The bootstrap MUST NOT start a poll when it has passed. When it has passed at either check, the claim window has passed without a task and the bootstrap MUST end the worker.
 
 #### Scenario: Every poll is empty until the deadline
 - **WHEN** every poll is empty
@@ -190,7 +190,7 @@ Every poll outcome that is not an empty poll MUST end the claim loop as a finish
 - **AND** the bootstrap starts no further poll
 
 ### Requirement: A claim timeout is reported by one fixed marker
-When the claim window passes without a task, the bootstrap MUST print exactly one `STEP claim-timeout` marker. It MUST NOT print the `job` step marker or a `bootstrap one-job` marker for that ending, because no job attempt happened, and it MUST NOT add other text to the marker line. It MUST leave through the existing exit path with status 0, so the console exit marker reports `bootstrap exiting rc=0`. It MUST NOT print the marker on any other path.
+When the claim window passes without a task, the bootstrap MUST print exactly one `STEP claim-timeout` marker. It MUST NOT print the `job` step marker or a `bootstrap one-job` marker for that ending, because no job attempt happened. The marker line MUST carry no text except the uptime. It MUST leave through the existing exit path with status 0, so the console exit marker reports `bootstrap exiting rc=0`. It MUST NOT print the marker on any other path.
 
 #### Scenario: The claim window passes
 - **WHEN** the claim window passes without a task

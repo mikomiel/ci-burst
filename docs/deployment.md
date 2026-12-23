@@ -354,9 +354,10 @@ The deployment name is the ownership scope of every frozen launch request, so
 `apply` refuses with `SCOPE_CHANGED` while any operation started under the old
 name is still nonterminal. Rename in this order:
 
-1. [Drain the old scope](#drain-the-old-scope), then stop the `apply` unit.
+1. [Drain the old scope](#drain-the-old-scope), then stop the `apply` timer and wait
+   until its service is inactive.
 2. Change `deployment` in the TOML and in every attached policy, put the allowance
-   back, then restart the `apply` unit.
+   back, then start the `apply` timer.
 
 The ledger keeps the old rows as history and settled cost; new operations append
 their own rows under the new name. A rename with outstanding intent launches
@@ -368,8 +369,8 @@ Do this before a new deployment name, Region or account. Keep the `apply` timer 
 only `apply` closes the operation of a worker that ended. Without it, `status` lists
 that operation for ever.
 
-1. Set `budget.allowance = "0.000001"` in the TOML. `apply` then launches nothing and
-   still records the workers that end.
+1. Set `budget.allowance = "0.000001"` in the TOML. `apply` then starts no new launch and
+   still records the workers that end. It can still complete a launch that it had begun.
 2. Run `status` until every operation is `terminal` or `failed`. Resolve every
    unresolved intent ([`close-intent`](troubleshooting.md#close-an-unresolved-launch)).
    Do not edit, retag or delete the ledger rows.

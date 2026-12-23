@@ -65,7 +65,13 @@ rm -f /var/lib/forgejo-runner/.runner
 PARAM=/ci-burst/runner/registration-token
 TOKEN_FILE=$(mktemp /run/runner-token.XXXXXX)
 chmod 600 "$TOKEN_FILE"
-aws ssm get-parameter --region eu-central-1 --name "$PARAM" \
+# The token and its permission exist in the Region of the worker.
+IMDS_TOKEN=$(curl -fsS --max-time 5 --retry 3 -X PUT \
+  -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' \
+  http://169.254.169.254/latest/api/token)
+REGION=$(curl -fsS --max-time 5 --retry 3 -H "X-aws-ec2-metadata-token: $IMDS_TOKEN" \
+  http://169.254.169.254/latest/meta-data/placement/region)
+aws ssm get-parameter --region "$REGION" --name "$PARAM" \
   --with-decryption --query Parameter.Value --output text > "$TOKEN_FILE"
 
 /usr/local/bin/forgejo-runner register --no-interactive \

@@ -446,7 +446,8 @@ stops the service under the refresh lock before retagging, so an in-flight run
 cannot promote over the rollback. Write the hold before restarting the timer.
 Removing the hold later rebuilds the channel image because the serving revision
 label no longer matches the channel, rather than silently reporting the old
-`deployed-sha` as current.
+`deployed-sha` as current. A host with a
+[pinned release](#run-a-release-instead-of-main) gets that release again.
 
 ### Run a release instead of main
 
@@ -467,8 +468,9 @@ in the registry also works, and is the same for every architecture.
 
 The refresh then fetches the tag `vX.Y.Z` and pulls the image by that digest. It
 refuses an image whose revision label is not the commit of the tag. The smoke
-run, the build record, the rollback handle, the unit drift report and the
-retention are the same as for a build. The state document reports
+run, the rollback handle, the unit drift report and the retention are the same
+as for a build. The build record has the inputs of the image too, but its podman
+version and time are those of the pull on this host. The state document reports
 `mode: pinned` and `channel: release`.
 
 The version changes only when you change the file. To go back to an earlier

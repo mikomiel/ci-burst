@@ -3,10 +3,10 @@
 # ci-burst image.
 #
 # A host with $STATE/release runs the published image that the file names, as
-# `X.Y.Z@sha256:<digest>`. The tag vX.Y.Z then replaces main in the text below,
-# and a pull by that digest replaces the build. Every other step is the same.
+# `X.Y.Z@sha256:<digest>`. The tag vX.Y.Z is then the source, and a pull by that
+# digest replaces the build. Every other step is the same.
 #
-# One run compares the deployed commit with origin/main and promotes nothing
+# One run compares the deployed commit with that source and promotes nothing
 # when they match. Otherwise it builds the image from a tar archive of exactly
 # that commit (never from the working tree, so an edited checkout cannot be
 # deployed under a clean commit's name), smoke-tests the candidate, and only

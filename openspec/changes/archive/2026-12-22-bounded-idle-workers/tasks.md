@@ -42,12 +42,9 @@ them.
   poll at the deadline.
 - [x] 1.7 At the deadline, print exactly one `STEP claim-timeout` marker. Print
   neither `STEP job` nor a `bootstrap one-job` marker, and do not fall through
-  into the code after the poll, which prints both. The EXIT trap (`on_exit`)
-  prints the exit marker, runs `cleanup_token`, syncs and shuts down, but it does
-  not remove the registration file. On this path, remove the registration file
-  with the same guarded `rm -f ... || echo "WARNING: ..."` form that the job path
-  uses, so that a failed removal cannot change the exit status. Then leave through
-  the EXIT trap with status 0.
+  into the code after the poll, which prints both. Leave through the EXIT trap
+  (`on_exit`) with status 0. The trap removes the registration file (task 1.12), so
+  a failed removal cannot change the exit status.
 - [x] 1.8 Exit 0 after a claim timeout and state it in `docs/runner-setup.md`.
 - [x] 1.9 Keep the job timeout and the lifetime shutdown literals unchanged.
 - [x] 1.10 Keep sending the output of each poll to the console while it runs. Omit
@@ -57,7 +54,7 @@ them.
   be confirmed, print a warning and poll once: an empty first poll is a claim
   timeout.
 
-- [ ] 1.12 Remove the registration file on the exit-trap path as well, so a setup
+- [x] 1.12 Remove the registration file on the exit-trap path as well, so a setup
   step that fails after registration also removes it, and test that path
   (issue #256).
 
@@ -197,19 +194,20 @@ them.
   covers boot, queue wait and a failed bootstrap" so that it names the claim window
   and the job, not queue wait. Add an unticked item for the qualification in
   section 7. The checklist records preparation. It is not an authorization.
-- [ ] 5.5 Do not edit `CHANGELOG.md`. release-please owns it.
+- [x] 5.5 Do not edit `CHANGELOG.md`. release-please owns it.
 
 ## 6. Verification
 
 - [x] 6.1 `npm run check:policy` and `npm run check:spec` pass on the change.
-- [ ] 6.2 Run the Gitleaks scan described in `CONTRIBUTING.md` on the change
+- [x] 6.2 Run the Gitleaks scan described in `CONTRIBUTING.md` on the change
   before any push. The change adds no host name, address, account value or
   deployment name.
 
 ## 7. Operator live qualification (not source tasks)
 
 These steps need operator approval, a bounded scope and a cleanup plan. Listing
-them authorizes nothing. Record the evidence in the operator's own deployment
+them authorizes nothing. Archived 2026-12-22. The open live and operator tasks are
+tracked in https://github.com/mikomiel/ci-burst/issues/273. Record the evidence in the operator's own deployment
 records, not in this repository.
 
 - [x] 7.1 Publish the next launch-template version that carries the new user

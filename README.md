@@ -52,7 +52,8 @@ with the systemd units, or how to build it.
 ## Try it
 
 Requires Python 3.12 or newer. Live use needs the `boto3` runtime dependency
-(`pip install -e .`); tests need neither the SDK nor any credential.
+(`pip install -e .`). Tests need no credential; without the SDK, the worker image
+script tests are skipped.
 
 ```sh
 python -m ci_burst plan   --config deployment.toml

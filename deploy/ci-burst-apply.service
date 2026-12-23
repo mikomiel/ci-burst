@@ -1,7 +1,7 @@
 # One bounded apply per invocation. The image is a one-shot CLI, not a daemon:
 # the process exits with the controller's exit code (0 completed decision,
-# 2 refusal, 1 provider or cleanup failure), and the timer decides when the next
-# run starts.
+# 2 refusal, 1 failed decision or unexpected error), and the timer decides when
+# the next run starts.
 #
 # The service stays activating while the container runs, so `systemctl stop`
 # cancels the start job and does not run ExecStop. Cleanup uses a stable

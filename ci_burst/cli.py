@@ -7,7 +7,8 @@ Observation is the default: ``plan``, ``explain``, ``status``, ``export`` and
 Output is one JSON document with stable reason codes and no credentials, tokens,
 user data or raw provider payloads; ``explain`` prints text unless ``--json`` and
 ``report --format html`` prints a page. ``settings --render`` prints the new
-configuration file, and its preview on standard error.
+configuration file, and its preview on standard error; a refusal prints no file and
+goes to standard output.
 """
 
 import argparse

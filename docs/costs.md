@@ -147,11 +147,19 @@ decisions, and the product only reports the exposure.
 
 The provider's cost report is the billing reference, not this estimate. Compare
 a completed day's final `ci_burst_spend_micros` (the last sample before the
-window rolls) with the account's EC2 usage for that day. A difference is
-expected from data transfer, storage and price movement; a large or persistent
-difference means `incidental_per_hour` or `max_spot_price` does not describe the
-deployment. The product carries no billing permission, so the comparison is an
-operator read, not a controller call.
+window rolls) with the provider report for that day, grouped by usage type.
+A difference is expected from price movement and from:
+
+- data transfer between Availability Zones;
+- EBS volumes and snapshots;
+- the [optional router](router.md#cost-and-limits);
+- public IPv4 addresses.
+
+When workers have a public address, set `incidental_per_hour` to at least the
+hourly price of one public IPv4 address. A large or persistent difference that
+these causes do not explain means `incidental_per_hour` or `max_spot_price` does
+not describe the deployment. The product carries no billing permission, so the
+comparison is an operator read, not a controller call.
 
 ## Sizing the window
 

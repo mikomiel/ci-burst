@@ -1098,7 +1098,7 @@ class Exporter:
                 ledger.connect(create=False, read_only=True)
             window = current_window(now, self.config.budget.window_seconds)
             cost = CostModel.from_config(self.config)
-            totals = ledger.window_totals(window, cost, now)
+            totals = ledger.window_totals(window, cost, now, self.config.budget.window_seconds)
             summary.spend_micros = totals["spend"]
             summary.committed_micros = totals["committed"]
             summary.allowance_micros = self.config.budget.allowance

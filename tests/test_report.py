@@ -184,7 +184,7 @@ class CostTests(ReportCase):
         ledger = Ledger(self.database).connect(read_only=True)
         self.addCleanup(ledger.close)
         config = load(self.config_path)
-        window = ledger.window_totals(current_window(NOW, DAY), CostModel.from_config(config), NOW)
+        window = ledger.window_totals(current_window(NOW, DAY), CostModel.from_config(config), NOW, DAY)
         self.assertEqual(costs["window"]["spend"], report.format_money(window["spend"]))
         self.assertEqual(costs["window"]["committed"], report.format_money(window["committed"]))
         self.assertEqual(costs["today"], costs["window"]["spend"])  # the window is one UTC day here
@@ -194,6 +194,12 @@ class CostTests(ReportCase):
         self.assertEqual(len(costs["days"]), 30)
         self.assertEqual(costs["days"][0], {"day": "2027-01-15", "workers": 2, "cost": "0.260000"})
         self.assertEqual(costs["days"][-1], {"day": "2026-12-17", "workers": 1, "cost": "1.000000"})
+
+    def test_an_edited_window_length_keeps_the_spend_of_the_new_window(self):
+        self.launch(NOW - 3600, settled=250_000)  # 07:00, admitted in the window of one day
+        self.configure(budget={"window_seconds": 21_600})
+        window = self.build()["costs"]["window"]
+        self.assertEqual((window["start"], window["spend"]), ("2027-01-15T06:00:00Z", "0.250000"))
 
     def test_the_page_rounds_an_amount_and_never_hides_a_small_one(self):
         for exact, shown in (("0.000000", "0.00"), ("0.004000", "under 0.01"), ("2.086258", "2.09")):

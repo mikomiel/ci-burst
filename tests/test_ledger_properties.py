@@ -1,7 +1,7 @@
 """Random command sequences against the real controller, ledger and cost model.
 
 A simulated provider knows which request made which instance and what it billed. Every step compares that and the
-rows with ``openspec/specs`` and ``docs/operations.md``. A failure prints the seed and the steps; ``SEEDS`` replays it.
+rows with ``openspec/specs`` and ``docs/costs.md``. A failure prints the seed and the steps; ``SEEDS`` replays it.
 """
 
 import random
@@ -31,7 +31,7 @@ STEPS = {"apply": 9, "time": 8, "close": 3, "observe": 3, "settings": 2, "write_
 CAPACITY, DENIED = "InsufficientInstanceCapacity", "UnauthorizedOperation"
 FAULTS = (None,) * 6 + (CAPACITY, CAPACITY, DENIED, "timeout", "lost", "lost", "crash_before", "crash_after")
 REACHED = {"launched", "launch_failed", "uncertain", "resumed", "closed", "crash", "fallback", "termination_requested",
-           "expiry_cleanup_requested", "cleanup_failed", "budget_allowance_exhausted"}
+           "expiry_cleanup_requested", "cleanup_failed", "budget_allowance_exhausted", "spend_kept_by_an_edit"}
 
 
 def connect_unsynced(*arguments, connect=sqlite3.connect, **options):
@@ -119,7 +119,8 @@ class LedgerPropertyTests(unittest.TestCase):
                 self.check()
 
     def controller(self):
-        self.window = self.clock.now // self.config.budget.window_seconds * self.config.budget.window_seconds
+        self.started = self.clock.now
+        self.window = self.started // self.config.budget.window_seconds * self.config.budget.window_seconds
         return Controller(self.config, observer=self.observer, aws=self.cloud, clock=self.clock)
 
     def read(self):
@@ -194,27 +195,29 @@ class LedgerPropertyTests(unittest.TestCase):
         self.assertLessEqual(self.clock.now - row.created_at, 900, "a stale intent was sent")
         price = self.cloud.spot_quote_value[request["Placement"]["AvailabilityZone"]].price_micros
         if row.id not in self.facts:
-            self.facts[row.id] = SimpleNamespace(request=request, price=price, config=config)
+            self.facts[row.id] = SimpleNamespace(request=request, price=price, config=config, admitted=self.started)
             live = [other for other in rows.values() if other.state not in TERMINAL]
             self.assertLessEqual(len(live), config.controller.max_instances)
             self.assertEqual([other for other in live if not other.instance_id], [row], "an open launch was passed")
-            self.assertEqual(row.reservation_window, self.window, "not the window of docs/operations.md")
+            self.assertEqual(row.reservation_window, self.window, "not the window of docs/costs.md")
             self.assertLessEqual(self.exposure(rows), self.allowance, "admission overspends")
         elif request != self.facts[row.id].request:
             self.assertNotIn(token, self.cloud.last_fault, "a token was used for a second request")
             self.assertEqual(self.cloud.last_fault[self.facts[row.id].request["ClientToken"]], CAPACITY, "abandoned")
             self.reached.add("fallback")
-            self.facts[row.id] = SimpleNamespace(request=request, price=price, config=config)
+            vars(self.facts[row.id]).update(request=request, price=price, config=config)
 
     def exposure(self, rows):
-        """Spend charged to ``self.window`` in the rows plus the worst case of each live one (docs/operations.md)."""
+        """Spend charged to ``self.window`` in the rows plus the worst case of each live one (docs/costs.md)."""
         total = 0
         for row in rows.values():
-            # Not a rule: today an edit of window_seconds drops earlier spend. See #301.
-            mine, fact, lived = row.reservation_window == self.window, self.facts[row.id], 0
+            fact, lived = self.facts[row.id], 0
+            mine = fact.admitted >= self.window  # whatever window_seconds was then
             budget, cap = fact.config.budget, max(fact.config.aws.max_spot_price, self.config.aws.max_spot_price)
             if row.state in TERMINAL:
                 total += (row.settled_micros or 0) * mine
+                if mine and row.settled_micros and row.reservation_window != self.window:
+                    self.reached.add("spend_kept_by_an_edit")
                 continue
             if row.instance_id:
                 lived = max(60, min(self.clock.now, row.expires_at) - (row.launch_time or row.created_at))

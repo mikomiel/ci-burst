@@ -1,3 +1,4 @@
+import random
 import shutil
 import sqlite3
 import tempfile
@@ -6,7 +7,7 @@ from unittest import mock
 from pathlib import Path
 
 from ci_burst.errors import StateRefusal
-from ci_burst.ledger import FLEET_RETENTION_SECONDS, SCHEMA_VERSION, TERMINAL, Ledger, current_window
+from ci_burst.ledger import FLEET_RETENTION_SECONDS, NONTERMINAL, SCHEMA_VERSION, TERMINAL, Ledger, current_window
 
 
 class LedgerTestCase(unittest.TestCase):
@@ -226,7 +227,15 @@ class CommitmentTests(LedgerTestCase):
             return self.remaining_micros(operation, now) + self.buffer_for(operation)
 
     def totals(self, window):
-        return self.ledger.window_totals(window, self.StubCost(), self.clock_now)
+        return self.ledger.window_totals(window, self.StubCost(), self.clock_now, 86400)
+
+    def add_yesterday(self, **overrides):
+        """Add an operation that was admitted one day, and so one window, ago."""
+        now, self.clock_now = self.clock_now, self.clock_now - 86400
+        try:
+            return self.add(**overrides)
+        finally:
+            self.clock_now = now
 
     def test_current_window_commitment_is_counted(self):
         window = current_window(self.clock_now, 86400)
@@ -237,16 +246,14 @@ class CommitmentTests(LedgerTestCase):
         self.assertEqual(totals["spend"], 0)
 
     def test_completed_spend_from_an_earlier_window_is_not_consumed_again(self):
-        earlier = current_window(self.clock_now, 86400) - 86400
-        operation = self.add(operation_id="old", reservation_micros=5_000_000, window_start=earlier)
+        operation = self.add_yesterday(operation_id="old", reservation_micros=5_000_000)
         # While the operation is outstanding its worst case is still carryover.
         self.assertEqual(self.totals(current_window(self.clock_now, 86400))["committed"], 5_000_000)
         self.ledger.set_state(operation.id, "terminal")
         self.assertEqual(self.totals(current_window(self.clock_now, 86400))["committed"], 0)
 
     def test_outstanding_operation_carries_into_the_next_window(self):
-        earlier = current_window(self.clock_now, 86400) - 86400
-        self.add(operation_id="carry", reservation_micros=5_000_000, window_start=earlier)
+        self.add_yesterday(operation_id="carry", reservation_micros=5_000_000)
         self.assertEqual(self.totals(current_window(self.clock_now, 86400))["committed"], 5_000_000)
 
     def test_restart_does_not_reset_the_commitment(self):
@@ -257,14 +264,16 @@ class CommitmentTests(LedgerTestCase):
         reopened = Ledger(path, clock=clock).connect()
         self.addCleanup(reopened.close)
         self.assertEqual(
-            reopened.window_totals(window, self.StubCost(), self.clock_now)["committed"], 4_000_000
+            reopened.window_totals(window, self.StubCost(), self.clock_now, 86400)["committed"], 4_000_000
         )
 
     def test_a_real_model_keeps_accrued_cost_in_its_own_window(self):
         from ci_burst.cost import CostModel
 
-        now = self.clock_now
-        earlier = current_window(now, 86400) - 86400
+        # Five minutes into a window, with a worker that started ten minutes ago.
+        window = current_window(self.clock_now, 86400)
+        now, earlier = window + 300, window - 86400
+        self.clock_now = now - 600
         model = CostModel(
             price_cap_micros=200_000,
             incidental_per_hour_micros=0,
@@ -275,10 +284,10 @@ class CommitmentTests(LedgerTestCase):
         self.ledger.set_instance(operation.id, "i-live")
         self.ledger.set_launch_time(operation.id, now - 600)
         self.ledger.set_state(operation.id, "running", instance_id="i-live")
-        earlier_totals = self.ledger.window_totals(earlier, model, now)
+        earlier_totals = self.ledger.window_totals(earlier, model, now, 86400)
         self.assertEqual(earlier_totals["spend"], 33_334)
         self.assertEqual(earlier_totals["committed"], 250_001)
-        current_totals = self.ledger.window_totals(current_window(now, 86400), model, now)
+        current_totals = self.ledger.window_totals(window, model, now, 86400)
         self.assertEqual(current_totals["spend"], 0)
         self.assertEqual(current_totals["committed"], 216_667)
 
@@ -955,6 +964,176 @@ class MigrationTests(unittest.TestCase):
                 self.assertEqual(connection.execute("SELECT COUNT(*) FROM operations").fetchone()[0], 2)
                 for leftover in self.path.parent.glob("state.sqlite3.pre-v*"):
                     leftover.unlink()
+
+
+class WindowEditTests(unittest.TestCase):
+    """An edit of the window length keeps spend; an unchanged length changes no total."""
+
+    #: Longest time from an admission decision to its ledger row.
+    LAG = 300
+    LENGTHS = (60, 3_600, 43_200, 86_400, 100_000)
+
+    def setUp(self):
+        from ci_burst.cost import CostModel
+
+        self._directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self._directory.cleanup)
+        self.path = Path(self._directory.name) / "state.sqlite3"
+        #: One empty file per schema version, so a random case does no slow sync.
+        self.empty = {}
+        self.model = CostModel(
+            price_cap_micros=40_000,
+            incidental_per_hour_micros=5_000,
+            max_lifetime_seconds=3600,
+            buffer_micros=7_000,
+        )
+
+    def write(self, version, rows):
+        """Write a ledger of one schema version and open it as a reader does."""
+        if version not in self.empty:
+            self.path.unlink(missing_ok=True)
+            if version == SCHEMA_VERSION:
+                Ledger(self.path).connect().close()
+            else:
+                connection = sqlite3.connect(self.path)
+                connection.executescript({1: V1_SCHEMA, 2: V2_SCHEMA, 3: V3_SCHEMA, 4: V4_SCHEMA}[version])
+                connection.close()
+            self.empty[version] = self.path.read_bytes()
+        self.path.write_bytes(self.empty[version])
+        connection = sqlite3.connect(self.path)
+        connection.execute("PRAGMA synchronous=OFF")
+        known = {column[1] for column in connection.execute("PRAGMA table_info(operations)")}
+        for row in rows:
+            values = {name: value for name, value in row.items() if name in known}
+            connection.execute(
+                "INSERT INTO operations (%s) VALUES (%s)" % (",".join(values), ",".join("?" * len(values))),
+                tuple(values.values()),
+            )
+        connection.commit()
+        connection.close()
+        ledger = Ledger(self.path).connect(create=False, read_only=True)
+        self.addCleanup(ledger.close)
+        return ledger
+
+    @staticmethod
+    def row(name, admitted, lag, length, *, state="terminal", lifetime=3600, settled=40_000):
+        """One operation that a pass admitted at ``admitted`` and wrote ``lag`` later."""
+        created = admitted + lag
+        return {
+            "id": name,
+            "client_token": name,
+            "state": state,
+            "created_at": created,
+            "updated_at": created + 120,
+            "expires_at": admitted + lifetime,
+            "reservation_micros": 52_000,
+            "reservation_window": current_window(admitted, length),
+            "region": "eu-central-1",
+            "account": "111122223333",
+            "request_json": "{}",
+            "request_sha256": "0" * 64,
+            "instance_id": None if state in ("intent", "failed") else "i-" + name,
+            "price_micros": 20_000,
+            "settled_micros": settled if state in TERMINAL else None,
+            "admitted_lifetime_seconds": lifetime,
+        }
+
+    def history(self, generator, length):
+        """Random operations, half of them admitted close to a window border."""
+        base = current_window(1_800_000_000, length)
+        rows = []
+        for index in range(12):
+            if generator.random() < 0.5:
+                admitted = base + generator.randint(-2, 2) * length + generator.choice((-290, -1, -0.25, 0, 0.25, 1))
+            else:
+                admitted = base + generator.uniform(-2, 3) * length
+            rows.append(
+                self.row(
+                    "op-%d" % index,
+                    admitted,
+                    generator.choice((0, 0.5, 2, generator.uniform(0, self.LAG - 1))),
+                    length,
+                    state=generator.choice(("intent", "running", "uncertain", "terminal", "terminal", "failed", "unknown")),
+                    lifetime=generator.choice((600, 3600, 7200)),
+                    settled=generator.choice((None, 0, generator.randint(1, 90_000))),
+                )
+            )
+        return base, rows
+
+    def test_an_unchanged_length_keeps_every_total(self):
+        generator = random.Random(301)
+        for case in range(200):
+            version = case % SCHEMA_VERSION + 1
+            length = generator.choice(self.LENGTHS)
+            base, rows = self.history(generator, length)
+            ledger = self.write(version, rows)
+            operations = ledger.operations()
+            for step in range(-3, 4):
+                window = base + step * length
+                now = window + generator.uniform(0, length)
+                with self.subTest(case=case, version=version, length=length, step=step):
+                    # An exact match of the recorded start gives the expected totals.
+                    spend = forward = 0
+                    for operation in operations:
+                        own = operation.reservation_window == window
+                        if operation.state in TERMINAL:
+                            spend += self.model.committed_micros(operation, now) * own
+                        elif own or operation.state in NONTERMINAL:
+                            spend += self.model.accrued_micros(operation, now) * own
+                            forward += self.model.remaining_micros(operation, now) + self.model.buffer_for(operation)
+                    self.assertEqual(
+                        ledger.window_totals(window, self.model, now, length),
+                        {"spend": spend, "committed": spend + forward},
+                    )
+                    self.assertEqual(
+                        ledger.window_launches(window, length),
+                        sum(row["reservation_window"] == window for row in rows),
+                    )
+            ledger.close()
+
+    def test_an_edited_length_counts_by_the_admission_time(self):
+        generator = random.Random(302)
+        for case in range(100):
+            length, edited = generator.sample(self.LENGTHS, 2)
+            _, rows = self.history(generator, length)
+            ledger = self.write(SCHEMA_VERSION, rows)
+            for row in rows:
+                window = current_window(row["expires_at"] - row["admitted_lifetime_seconds"], edited)
+                inside = [
+                    other for other in rows
+                    if window <= other["expires_at"] - other["admitted_lifetime_seconds"] < window + edited
+                ]
+                now = window + edited
+                spend = sum(
+                    self.model.committed_micros(operation, now)
+                    if operation.state in TERMINAL
+                    else self.model.accrued_micros(operation, now)
+                    for operation in (ledger.operation(other["id"]) for other in inside)
+                )
+                with self.subTest(case=case, length=length, edited=edited, operation=row["id"]):
+                    self.assertEqual(ledger.window_totals(window, self.model, now, edited)["spend"], spend)
+                    self.assertEqual(ledger.window_launches(window, edited), len(inside))
+            ledger.close()
+
+    def test_an_edited_length_counts_the_spend_of_every_schema(self):
+        noon = current_window(1_800_000_000, 86_400) + 43_200
+        for version in range(1, SCHEMA_VERSION + 1):
+            for length, edited, window in ((86_400, 43_200, noon), (43_200, 86_400, noon - 43_200)):
+                with self.subTest(version=version, length=length, edited=edited):
+                    row = self.row("spent", noon + 3600, 1, length)
+                    # A version-1 row has no settled cost: 120 seconds at the cap.
+                    expected = 40_000 if version > 1 else 1_501
+                    ledger = self.write(version, [row])
+                    totals = ledger.window_totals(window, self.model, noon + 7200, edited)
+                    self.assertEqual(totals["spend"], expected)
+                    ledger.close()
+
+    def test_an_edit_keeps_the_accrued_spend_of_a_live_worker(self):
+        noon = current_window(1_800_000_000, 86_400) + 43_200
+        ledger = self.write(SCHEMA_VERSION, [self.row("live", noon + 3600, 1, 86_400, state="running")])
+        before = ledger.window_totals(noon - 43_200, self.model, noon + 4200, 86_400)
+        self.assertGreater(before["spend"], 0)
+        self.assertEqual(ledger.window_totals(noon, self.model, noon + 4200, 43_200), before)
 
 
 class FleetObservationTests(unittest.TestCase):

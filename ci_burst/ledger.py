@@ -31,6 +31,10 @@ TERMINAL = ("terminal", "failed")
 #: survives a weekend without turning the ledger into a log store.
 FLEET_RETENTION_SECONDS = 7 * 24 * 60 * 60
 
+#: Longest time from an admission decision to its ledger row: the unit timeout
+#: that bounds one ``apply`` pass. Only a row that predates schema 5 needs it.
+ADMISSION_LAG_SECONDS = 300
+
 #: One definition used by both the initial schema and the schema-4 upgrade.
 _FLEET_TABLE_SQL = """
     CREATE TABLE fleet_observations (
@@ -107,6 +111,25 @@ class Operation:
 def current_window(now, window_seconds):
     """Anchor a reservation window at a multiple of its own length."""
     return float(int(now) // int(window_seconds) * int(window_seconds))
+
+
+def _started_in(operation, window_start, window_seconds):
+    """Whether an operation was admitted in one anchored window.
+
+    The recorded window start is a multiple of the length configured at
+    admission, so it cannot be compared after an edit of that length. The
+    admission time can. It is the expiry less the admitted lifetime, not
+    ``created_at``: a pass decides first and writes the row later, so a row can
+    be created after the end of the window that admitted it. A row without a
+    recorded lifetime uses the earliest time its creation allows. Admission is
+    never before the recorded start, so with an unedited length the result is
+    the same as an exact match of that start.
+    """
+    if operation.admitted_lifetime_seconds is None:
+        admitted = operation.created_at - ADMISSION_LAG_SECONDS
+    else:
+        admitted = min(operation.created_at, operation.expires_at - operation.admitted_lifetime_seconds)
+    return current_window(max(admitted, operation.reservation_window), window_seconds) == window_start
 
 
 class Ledger:
@@ -607,7 +630,7 @@ class Ledger:
             ),
         )
 
-    def window_totals(self, window_start, cost, now):
+    def window_totals(self, window_start, cost, now, window_seconds):
         """Spend and forward commitment for one anchored window.
 
         ``spend`` is the tracked cost of operations admitted in this window,
@@ -617,34 +640,40 @@ class Ledger:
         launch is affordable only while ``committed`` plus one worst-case worker
         stays inside the allowance, so the promise that spend cannot exceed the
         allowance survives the move from reservations to tracked cost.
+
+        Pass the configured ``window_seconds`` for every budget decision or
+        report: an edit of it then never drops the spend of the current window.
         """
         connection = self._require()
         placeholders = ",".join("?" * len(NONTERMINAL))
         rows = connection.execute(
-            "SELECT * FROM operations WHERE reservation_window = ? OR state IN (%s)" % placeholders,
-            (window_start, *NONTERMINAL),
+            "SELECT * FROM operations WHERE reservation_window >= ? OR created_at >= ?"
+            " OR state IN (%s)" % placeholders,
+            (window_start, window_start, *NONTERMINAL),
         ).fetchall()
         spend = 0
         forward = 0
         for row in rows:
             operation = _operation(row)
-            if operation.state in TERMINAL:
-                if operation.reservation_window == window_start:
-                    spend += cost.committed_micros(operation, now)
+            inside = _started_in(operation, window_start, window_seconds)
+            if not inside and operation.state not in NONTERMINAL:
                 continue
-            if operation.reservation_window == window_start:
+            if operation.state in TERMINAL:
+                spend += cost.committed_micros(operation, now)
+                continue
+            if inside:
                 spend += cost.accrued_micros(operation, now)
             forward += cost.remaining_micros(operation, now) + cost.buffer_for(operation)
         return {"spend": spend, "committed": spend + forward}
 
-    def window_launches(self, window_start):
-        """Count the operations admitted in one anchored window."""
+    def window_launches(self, window_start, window_seconds):
+        """Count the operations admitted in one window, as ``window_totals`` selects them."""
         connection = self._require()
-        row = connection.execute(
-            "SELECT COUNT(*) FROM operations WHERE reservation_window = ?",
-            (window_start,),
-        ).fetchone()
-        return int(row[0])
+        rows = connection.execute(
+            "SELECT * FROM operations WHERE reservation_window >= ? OR created_at >= ?",
+            (window_start, window_start),
+        ).fetchall()
+        return sum(_started_in(_operation(row), window_start, window_seconds) for row in rows)
 
     def record_fleet_observation(
         self, *, observed_at, contract, running_attempts, active_registrations, offline_registrations

@@ -162,6 +162,10 @@ forward commitment of every non-terminal operation: a worker that started before
 the boundary and is still running keeps blocking admission in the new window
 until it settles, while its spend stays charged to the window it started in.
 
+After an edit of `window_seconds`, the controller counts every operation that
+started inside the current window of the new length. A shorter length can start a
+new window later on the same day; spend from before that start no longer counts.
+
 The allowance admits roughly `allowance // per_launch` workers **at any
 instant**, not per window: as workers settle, their unspent commitment returns
 and later launches become affordable. A window can therefore settle far more

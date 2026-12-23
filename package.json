@@ -13,7 +13,7 @@
     "check:policy": "python3 scripts/run_tests.py && node --test tests/workflow-policy.test.mjs"
   },
   "devDependencies": {
-    "@fission-ai/openspec": "2.3.0",
+    "@fission-ai/openspec": "2.4.1",
     "yaml": "2.9.1"
   }
 }

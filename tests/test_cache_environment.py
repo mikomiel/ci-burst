@@ -1,8 +1,8 @@
 """The job-account cache environment has one definition.
 
 ``deploy/runner/cache-env.sh`` owns the values. Three scripts carry a copy,
-because each runs as lone user data or as pinned published bytes and cannot read
-a repository file: ``bootstrap.sh`` (its bytes are a pinned launch-template
+because each runs as lone user data or as a pinned template version and cannot read
+a repository file: ``bootstrap.sh`` (the source of a pinned launch-template
 version), ``provision.sh`` (it embeds the file it installs into the image) and
 ``warm-cache.sh`` (it runs on a builder whose image may predate the file). A warm
 step that uses other paths produces a cache no job reads, and nothing fails at

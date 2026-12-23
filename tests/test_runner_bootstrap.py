@@ -1,8 +1,8 @@
 """Contract test for the operator-owned runner bootstrap.
 
-``deploy/runner/bootstrap.sh`` is the launch template's user data: the exact
-bytes published as a template version, not a portable example. ``docs
-/runner-setup.md`` references it instead of carrying a second copy. These
+``deploy/runner/bootstrap.sh`` is the launch template's user data. The publish
+command replaces one placeholder, the forge URL, and no other byte. ``docs
+/runner-setup.md`` references the file instead of carrying a second copy. These
 checks read the committed files, so they need no AWS account, no Forgejo
 instance and no runner binary.
 
@@ -10,8 +10,8 @@ They pin the properties a later edit could silently remove: the advertised
 label set in the runner's ``name:executor`` form, the one-job lifecycle that
 makes the ephemeral worker disposable, the bounded claim window that ends an
 idle worker, the two umasks (077 for the registration token, 0022 for the job),
-the process status preserved through cleanup, and the exact bytes of the
-declared publication - the pending version while one is owed, otherwise the
+the process status preserved through cleanup, and the exact repository bytes of
+the declared publication - the pending version while one is owed, otherwise the
 published one. A change to this file is a new launch-template version and a
 configuration change, never an in-place edit.
 """
@@ -34,18 +34,23 @@ BOOTSTRAP = ROOT / "deploy" / "runner" / "bootstrap.sh"
 SETUP_GUIDE = ROOT / "docs" / "runner-setup.md"
 DEPLOYMENT_DOC = ROOT / "docs" / "deployment.md"
 
-#: sha256 of the user data that ``ci-burst-runner`` version 7 carries. The
+#: What the file holds in place of ``forgejo.base_url``.
+FORGE_URL_PLACEHOLDER = "${FORGEJO_BASE_URL:?}"
+
+#: sha256 of the repository file for ``ci-burst-runner`` version 7. The
 #: deployment TOML's ``launch_template_version`` sets that version. Update only
-#: together with a published template version and that setting.
+#: together with a published template version and that setting. The user data of
+#: that version, with the forge URL of the deployment filled in, has the sha256
+#: c38efc6eca0d6368bedb50f70ffd9cde6644c07d5ad10f8ebb833a96057d798c.
 PUBLISHED_TEMPLATE_VERSION = 7
-PUBLISHED_TEMPLATE_SHA256 = (
-    "c38efc6eca0d6368bedb50f70ffd9cde6644c07d5ad10f8ebb833a96057d798c"
+PUBLISHED_FILE_SHA256 = (
+    "7e3714866f497cbc4b385b4a7f7f9783f21cc0f63e31bd51ff0425e7cc8dfd72"
 )
 
 #: The publication a change prepares but does not perform. While a pending
-#: publication exists the repository bytes must equal it, so the pin is not
-#: weakened. Publication is the operator step: publish the bytes as a new
-#: launch-template version, update the deployment TOML's
+#: publication exists the repository file must match it, so the pin is not
+#: weakened. Publication is the operator step: publish the file, with the forge
+#: URL filled in, as a new launch-template version, update the deployment TOML's
 #: ``launch_template_version``, then flip these constants in a follow-up change
 #: (published becomes the pending pair and both PENDING values become ``None``).
 #: The pending version only has to be greater than the published one: a version
@@ -53,7 +58,7 @@ PUBLISHED_TEMPLATE_SHA256 = (
 #: consume a number. Only one publication may be outstanding at a time, so each
 #: later bootstrap change joins the pending one.
 PENDING_TEMPLATE_VERSION = None
-PENDING_TEMPLATE_SHA256 = None
+PENDING_FILE_SHA256 = None
 
 
 def _end_one_job_snippet():
@@ -153,44 +158,44 @@ class RunnerBootstrapTests(unittest.TestCase):
         each consume a number too.
         """
         pending_version = PENDING_TEMPLATE_VERSION
-        pending_sha256 = PENDING_TEMPLATE_SHA256
+        pending_sha256 = PENDING_FILE_SHA256
         if (pending_version is None) != (pending_sha256 is None):
             self.fail(
                 "incomplete pending publication state: set PENDING_TEMPLATE_VERSION "
-                "and PENDING_TEMPLATE_SHA256 together, or neither"
+                "and PENDING_FILE_SHA256 together, or neither"
             )
         if pending_version is not None:
-            if not isinstance(PUBLISHED_TEMPLATE_VERSION, int) or PUBLISHED_TEMPLATE_SHA256 is None:
+            if not isinstance(PUBLISHED_TEMPLATE_VERSION, int) or PUBLISHED_FILE_SHA256 is None:
                 self.fail("a pending publication requires the published version it follows")
             if not isinstance(pending_version, int) or pending_version <= PUBLISHED_TEMPLATE_VERSION:
                 self.fail(
                     "the pending publication must be a later version than "
                     f"{PUBLISHED_TEMPLATE_VERSION}, not {pending_version!r}"
                 )
-            if pending_sha256 == PUBLISHED_TEMPLATE_SHA256:
+            if pending_sha256 == PUBLISHED_FILE_SHA256:
                 self.fail(
                     "contradictory publication state: the pending digest equals the "
                     "published digest, so no publication is owed"
                 )
             return pending_version, pending_sha256
-        if not isinstance(PUBLISHED_TEMPLATE_VERSION, int) or PUBLISHED_TEMPLATE_SHA256 is None:
+        if not isinstance(PUBLISHED_TEMPLATE_VERSION, int) or PUBLISHED_FILE_SHA256 is None:
             self.fail(
                 "no publication state: set PUBLISHED_TEMPLATE_VERSION and "
-                "PUBLISHED_TEMPLATE_SHA256, or a pending pair"
+                "PUBLISHED_FILE_SHA256, or a pending pair"
             )
-        return PUBLISHED_TEMPLATE_VERSION, PUBLISHED_TEMPLATE_SHA256
+        return PUBLISHED_TEMPLATE_VERSION, PUBLISHED_FILE_SHA256
 
     def test_bootstrap_bytes_match_the_declared_publication_state(self):
-        # The defect this replaces: the repository file was a placeholder
+        # The defect this replaces: the repository file was an unpublished
         # example while workers booted hand-patched user data, so a merged
         # bootstrap change reached no worker and nothing reported the gap.
         version, digest = self._expected_publication()
         self.assertEqual(
             hashlib.sha256(BOOTSTRAP.read_bytes()).hexdigest(),
             digest,
-            f"the committed bootstrap must be the bytes of launch-template version {version}. "
+            f"the committed bootstrap must be the source of launch-template version {version}. "
             "Publish the next launch-template version, update the deployment TOML's "
-            "launch_template_version, then flip PUBLISHED_TEMPLATE_VERSION/SHA256 and "
+            "launch_template_version, then flip PUBLISHED_TEMPLATE_VERSION and PUBLISHED_FILE_SHA256 and "
             "clear the PENDING constants in a follow-up change",
         )
 
@@ -201,24 +206,24 @@ class RunnerBootstrapTests(unittest.TestCase):
         states = {
             "half a pending pair": {
                 "PENDING_TEMPLATE_VERSION": None,
-                "PENDING_TEMPLATE_SHA256": stand_in,
+                "PENDING_FILE_SHA256": stand_in,
             },
             "pending version equals the published one": {
                 "PENDING_TEMPLATE_VERSION": PUBLISHED_TEMPLATE_VERSION,
-                "PENDING_TEMPLATE_SHA256": stand_in,
+                "PENDING_FILE_SHA256": stand_in,
             },
             "pending version is earlier than the published one": {
                 "PENDING_TEMPLATE_VERSION": PUBLISHED_TEMPLATE_VERSION - 1,
-                "PENDING_TEMPLATE_SHA256": stand_in,
+                "PENDING_FILE_SHA256": stand_in,
             },
             "pending digest equals published": {
                 "PENDING_TEMPLATE_VERSION": PUBLISHED_TEMPLATE_VERSION + 1,
-                "PENDING_TEMPLATE_SHA256": PUBLISHED_TEMPLATE_SHA256,
+                "PENDING_FILE_SHA256": PUBLISHED_FILE_SHA256,
             },
             "no publication state": {
                 "PENDING_TEMPLATE_VERSION": None,
-                "PENDING_TEMPLATE_SHA256": None,
-                "PUBLISHED_TEMPLATE_SHA256": None,
+                "PENDING_FILE_SHA256": None,
+                "PUBLISHED_FILE_SHA256": None,
             },
         }
         for name, values in states.items():
@@ -237,7 +242,7 @@ class RunnerBootstrapTests(unittest.TestCase):
             with self.subTest(gap=gap):
                 pending = {
                     "PENDING_TEMPLATE_VERSION": PUBLISHED_TEMPLATE_VERSION + gap,
-                    "PENDING_TEMPLATE_SHA256": stand_in,
+                    "PENDING_FILE_SHA256": stand_in,
                 }
                 with mock.patch.multiple(__name__, **pending):
                     self.assertEqual(
@@ -626,8 +631,7 @@ class RunnerBootstrapTests(unittest.TestCase):
 
     def test_installs_and_downloads_nothing(self):
         # The worker boots a baked image. An apt call or a download would make
-        # the launch depend on network availability and re-open the placeholder
-        # problem this file now closes.
+        # the launch depend on network availability.
         for forbidden in (
             "apt-get",
             "curl -fsSL",
@@ -644,6 +648,16 @@ class RunnerBootstrapTests(unittest.TestCase):
         guide = SETUP_GUIDE.read_text(encoding="utf-8")
         self.assertIn("[`deploy/runner/bootstrap.sh`](../deploy/runner/bootstrap.sh)", guide)
         self.assertNotIn("#!/bin/bash", guide)
+
+    def test_the_documented_publish_command_replaces_only_the_forge_url(self):
+        self.assertEqual(self.script.count(FORGE_URL_PLACEHOLDER), 1)
+        self.assertIn(f"  --instance {FORGE_URL_PLACEHOLDER} \\\n", self.script)
+        guide = SETUP_GUIDE.read_text(encoding="utf-8")
+        programs = re.findall(r"\bsed '([^']+)' deploy/runner/bootstrap\.sh", guide)
+        self.assertEqual(len(programs), 1, programs)
+        program = programs[0].replace("<base_url>", "https://forgejo.example")
+        done = subprocess.run(["sed", program, str(BOOTSTRAP)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.stdout, self.script.replace(FORGE_URL_PLACEHOLDER, "https://forgejo.example"))
 
 
 @unittest.skipUnless(
@@ -1680,7 +1694,7 @@ class BootstrapHeadTests(unittest.TestCase):
     STUBS = ("chown", "ip6tables", "iptables", "mount", "shutdown", "sync", "systemd-run")
     RULE = "-m owner ! --uid-owner 0 -j REJECT"
 
-    def run_head(self, *, fail="", ipv6=True):
+    def run_head(self, *, fail="", ipv6=True, url="https://forgejo.example"):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for name in ("bin", "run", "runner", "proc/net"):
@@ -1711,6 +1725,7 @@ class BootstrapHeadTests(unittest.TestCase):
                 "/run/": f"{root}/run/",
             }
             head = BOOTSTRAP.read_text(encoding="utf-8").partition("\nPTRACE_LIMITED=no\n")[0]
+            head = head.replace(FORGE_URL_PLACEHOLDER, url)
             script = root / "head.sh"
             script.write_text(
                 re.sub("|".join(map(re.escape, paths)), lambda match: paths[match[0]], head)
@@ -1726,8 +1741,21 @@ class BootstrapHeadTests(unittest.TestCase):
             )
             calls = (root / "calls").read_text(encoding="utf-8").splitlines()
             self.assertIn("shutdown -h now", calls, completed.stdout + completed.stderr)
-            self.assertEqual(any("forgejo-runner register" in call for call in calls), fail != "curl", calls)
+            registers = fail != "curl" and url.startswith("https://")
+            self.assertEqual(any("forgejo-runner register" in call for call in calls), registers, calls)
+            self.assertEqual(list((root / "run").iterdir()), [], "the token file must be removed")
             return completed, calls, (root / "runner" / ".runner").exists()
+
+    def test_registers_at_the_forge_url_of_the_template(self):
+        _, calls, _ = self.run_head()
+        self.assertTrue(any(" --instance https://forgejo.example --token " in call for call in calls), calls)
+
+    def test_a_forge_url_that_was_not_filled_in_ends_the_worker_before_registration(self):
+        # The placeholder of the file, and the one of the documented publish command.
+        for url in (FORGE_URL_PLACEHOLDER, "<base_url>"):
+            with self.subTest(url=url):
+                completed, _, _ = self.run_head(url=url)
+                self.assertRegex(completed.stdout, r"bootstrap exiting rc=[1-9]")
 
     def test_a_setup_failure_after_registration_removes_the_registration(self):
         for command in ("chown", "iptables", "ip6tables"):

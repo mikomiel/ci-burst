@@ -126,10 +126,11 @@ usable:
 - bootstrap `UserData` present (the controller checks presence only and never
   reads, stores or reports its contents).
 
-The repository's [`deploy/runner/bootstrap.sh`](../deploy/runner/bootstrap.sh) is
+The repository's [`deploy/runner/bootstrap.sh`](../deploy/runner/bootstrap.sh),
+with `[forgejo].base_url` in place of its placeholder, is
 the user data of the version a candidate pins: edit it, publish a new template
 version and bump the pin together. `scripts/check_prerequisites.py` compares the
-pinned version's user data with that file and reports drift, so an edit that was
+pinned version's user data with that result and reports drift, so an edit that was
 merged but never published does not pass unnoticed; the controller itself still
 checks presence only.
 

@@ -76,7 +76,7 @@ aws ssm get-parameter --region "$REGION" --name "$PARAM" \
 
 /usr/local/bin/forgejo-runner register --no-interactive \
   -c /etc/forgejo-runner/config.yml \
-  --instance https://forgejo.kiciateam.eu \
+  --instance ${FORGEJO_BASE_URL:?} \
   --token "$(cat "$TOKEN_FILE")" \
   --name "burst-$(hostname)" \
   --labels cloud-ci:host,strong-ci:host,linux-arm64:host \

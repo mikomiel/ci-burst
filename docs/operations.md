@@ -828,7 +828,9 @@ names must satisfy this contract; a template whose `Placement` pins one zone
 makes the other candidates ineligible instead of overriding that pin.
 
 Changing the image or bootstrap means a new template version and a
-configuration change; an approved version is not edited in place.
+configuration change; an approved version is not edited in place. For a version that
+differs only in the image, `worker_image.py promote` makes that change and can undo it
+([warm-image.md § Canary and cutover](warm-image.md#canary-and-cutover)).
 
 The controller never deletes a worker image. The snapshot storage of an image is
 billed and untracked, so tracked cost does not bound it (see

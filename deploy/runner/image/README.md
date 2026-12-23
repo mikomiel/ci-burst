@@ -7,7 +7,7 @@ old launch-template version.
 | File | Purpose |
 |---|---|
 | [`provision.sh`](provision.sh) | The build recipe: OS packages, the pinned toolchain, the unprivileged runner account and a post-install inventory check. Run it as root on a fresh Debian 13 arm64 builder. |
-| [`worker_image.py`](worker_image.py) | The command a person runs from a checkout: `build base` and `build warm` make an image and a launch-template version from the two recipes, `prune` deletes old images. It never changes which version workers use. |
+| [`worker_image.py`](worker_image.py) | The command a person runs from a checkout: `build base` and `build warm` make an image and a launch-template version from the two recipes, `promote` moves the pin of the deployment TOML to a version that differs only in the image, and back, and `prune` deletes old images. |
 | [`warm-cache.sh`](warm-cache.sh) | Optional warm-cache layer, run as the user data of a builder launched from the current worker image. It warms the job account's cache from a consumer's source archive and commands and prints `IMAGE_READY`. [`docs/warm-image.md`](../../../docs/warm-image.md) owns the runbook and the examples. |
 | [`../cache-env.sh`](../cache-env.sh) | The one definition of the job-account cache environment. `provision.sh` installs a byte-identical copy at `/etc/ci-burst/cache-env.sh`, and a test fails when `bootstrap.sh`, `provision.sh` or `warm-cache.sh` differs from it. |
 | [`../bootstrap.sh`](../bootstrap.sh) | The recorded deployment's captured runtime user data, published as its launch-template version. It installs nothing; it reads the registration token, registers one ephemeral runner, runs one job and terminates. |
@@ -191,9 +191,8 @@ and this file records what was installed, not that the check passed.
 3. In an [isolated canary](../../../docs/warm-image.md#canary-and-cutover) of
    the new image, run the toolchain checks in the
    [pilot checklist](../../../docs/pilot-checklist.md#1-image-and-template) as
-   `runner`. After the canary passes, record the current launch-template
-   version for rollback. Set the deployment TOML's `launch_template_version` to
-   the new version. Run the same checks on a worker launched after cutover and
+   `runner`. After the canary passes, move the pin with `worker_image.py promote`,
+   which records the previous version for the rollback. Run the same checks on a worker launched after cutover and
    record both results. Repository CI does not qualify an image.
 
 The image build is operator-owned. `provision.sh` does not register a runner,

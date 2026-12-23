@@ -100,6 +100,8 @@ ci-burst-settings controller.max_instances=4 --apply
    command. Keep that command.
 2. A change that raises the allowance or the hourly ceiling is refused
    (`RAISE_REFUSED`). Add `--allow-raise` only when the operator intends it.
+   The `undo` command and the restore command of the page do not contain it. Add
+   it when the higher old value raises the allowance or the hourly ceiling.
 3. Run it again with `--apply`.
 4. Copy the changed file to the cleanup host. It has its own copy, and both must stay
    [identical](deployment.md#5-write-the-deployment-toml).

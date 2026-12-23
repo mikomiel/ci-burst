@@ -85,6 +85,8 @@ instructions of that deployment. Without that, ask before each step.
     commit on `main`;
   - promote a version whose only change is the image, with the `promote` command and
     after a passed canary ([Canary and cutover](docs/warm-image.md#canary-and-cutover));
+  - run `refresh`, which promotes only after its own canary command passed
+    ([Refresh in one command](docs/warm-image.md#refresh-in-one-command));
   - change the order of the instance types in the configured list.
 - After a promotion, send the operator a note with the canary evidence, the previous
   and the new version, and the rollback command.

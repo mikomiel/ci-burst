@@ -100,7 +100,7 @@ paths. With `true`, two rules differ from the text above:
 
 - Every approval, also one from a maintainer, must end with the line
   `Reviewed-Head: <full head SHA>` and must not be edited later. A new head needs
-  a new approval.
+  a new approval, and so does a change of the base branch.
 - The release pull request has no exemption. It needs an approval too.
 
 When the policy changes, change both files until the previous automation is

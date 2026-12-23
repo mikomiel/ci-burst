@@ -19,7 +19,8 @@ In the commands, `eu-central-1` is the old Region and `eu-north-1` the new one.
 | Customer-managed KMS keys | create one, if you use them |
 
 **The usual trap:** the user data of a launch template can name the Region of the
-token. A copied template then still reads the token in the old Region. All looks well
+token. The bootstrap of this repository does not: it reads the token in the Region of
+the worker. An older or your own bootstrap can. A copied template then still reads the token in the old Region. All looks well
 until someone cleans up there. From then on each worker starts, fails to register and
 shuts down: you pay for the starts and no job runs.
 
@@ -56,7 +57,7 @@ you remove the old copy, a [rotation](runner-setup.md#rotation) must change both
 
 ## 3. Make the workers read the new copy
 
-Print the Region that the template version uses:
+Print how the template version chooses the Region:
 
 ```sh
 aws ec2 describe-launch-template-versions --region eu-north-1 \
@@ -65,7 +66,8 @@ aws ec2 describe-launch-template-versions --region eu-north-1 \
   | base64 -d | grep 'ssm get-parameter'
 ```
 
-If it is the old Region, change the bootstrap and publish a new template version.
+`--region "$REGION"` is the Region of the worker, so nothing is left to do. If the line
+names the old Region, change the bootstrap and publish a new template version.
 Compressed user data needs `| gunzip` after `base64 -d`.
 
 ## 4. Test one worker

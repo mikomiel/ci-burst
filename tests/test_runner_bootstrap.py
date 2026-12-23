@@ -34,11 +34,10 @@ BOOTSTRAP = ROOT / "deploy" / "runner" / "bootstrap.sh"
 SETUP_GUIDE = ROOT / "docs" / "runner-setup.md"
 DEPLOYMENT_DOC = ROOT / "docs" / "deployment.md"
 
-#: sha256 of the user data that ``ci-burst-runner-multiaz`` version 11 carries.
-#: Version 11 carries the bounded claim window and the ptrace limit, and the
-#: deployment TOML's ``launch_template_version`` sets it. Update only together
-#: with a published template version and that setting.
-PUBLISHED_TEMPLATE_VERSION = 11
+#: sha256 of the user data that ``ci-burst-runner`` version 6 carries. The
+#: deployment TOML's ``launch_template_version`` sets that version. Update only
+#: together with a published template version and that setting.
+PUBLISHED_TEMPLATE_VERSION = 6
 PUBLISHED_TEMPLATE_SHA256 = (
     "e6fcd87280c1c5680d8f80bf90e2c0e375314345309c5d06f1265af0b3245155"
 )
@@ -53,8 +52,10 @@ PUBLISHED_TEMPLATE_SHA256 = (
 #: that changes only the image and a version that a later one supersedes each
 #: consume a number. Only one publication may be outstanding at a time, so each
 #: later bootstrap change joins the pending one.
-PENDING_TEMPLATE_VERSION = None
-PENDING_TEMPLATE_SHA256 = None
+PENDING_TEMPLATE_VERSION = 7
+PENDING_TEMPLATE_SHA256 = (
+    "c38efc6eca0d6368bedb50f70ffd9cde6644c07d5ad10f8ebb833a96057d798c"
+)
 
 
 def _end_one_job_snippet():
@@ -1693,6 +1694,7 @@ class BootstrapHeadTests(unittest.TestCase):
                 (root / "bin" / tool).symlink_to(shutil.which(tool))
             bodies = dict.fromkeys(self.STUBS, "")
             bodies["aws"] = "echo synthetic-token"
+            bodies["curl"] = 'case "$*" in *placement/region) echo eu-north-1 ;; *) echo synthetic-session ;; esac'
             bodies["hostname"] = "echo worker"
             bodies["forgejo-runner"] = f"echo '{{}}' > {root}/runner/.runner"
             for name, body in bodies.items():
@@ -1726,7 +1728,7 @@ class BootstrapHeadTests(unittest.TestCase):
             )
             calls = (root / "calls").read_text(encoding="utf-8").splitlines()
             self.assertIn("shutdown -h now", calls, completed.stdout + completed.stderr)
-            self.assertTrue(any("register" in call for call in calls), calls)
+            self.assertEqual(any("forgejo-runner register" in call for call in calls), fail != "curl", calls)
             return completed, calls, (root / "runner" / ".runner").exists()
 
     def test_a_setup_failure_after_registration_removes_the_registration(self):
@@ -1736,6 +1738,18 @@ class BootstrapHeadTests(unittest.TestCase):
                 self.assertEqual(completed.returncode, 1)
                 self.assertIn("bootstrap exiting rc=1", completed.stdout)
                 self.assertFalse(registered)
+
+    def test_reads_the_token_in_the_region_of_the_worker(self):
+        _, calls, _ = self.run_head()
+        reads = [call for call in calls if call.startswith("aws ")]
+        self.assertEqual(len(reads), 1, calls)
+        self.assertIn("ssm get-parameter --region eu-north-1 --name /ci-burst/runner/registration-token", reads[0])
+        self.assertTrue(any("X-aws-ec2-metadata-token: synthetic-session" in call for call in calls), calls)
+
+    def test_a_worker_that_cannot_read_its_region_shuts_down(self):
+        completed, calls, _ = self.run_head(fail="curl")
+        self.assertEqual(completed.returncode, 1)
+        self.assertFalse([call for call in calls if call.startswith("aws ")])
 
     def test_only_root_reaches_the_metadata_addresses(self):
         ipv4 = [

@@ -54,8 +54,9 @@ POLL_SECONDS = 30
 PIN_LINE = re.compile(rb"^(?:# worker_image\.py promoted [0-9]+ to [0-9]+\n)?([ \t]*launch_template_version[ \t]*=[ \t]*)[0-9]+(?=[ \t\r]*(?:#.*)?$)", re.MULTILINE)
 LIVE_STATES = ["pending", "running", "stopping", "stopped"]
 
-#: What the kernel log and cloud-init may put in front of a line of the recipe.
-CONSOLE_PREFIX = re.compile(r"^(?:\[ *[0-9.]+\] )?(?:cloud-init\[[0-9]+\]: )?")
+#: What can stand in front of a line of the recipe: the kernel log and cloud-init, and before
+#: these the login prompt or a terminal query. A "|" there is the frame of consumer output.
+CONSOLE_PREFIX = re.compile(r"^(?:[^|]*\[ *[0-9.]+\] )?(?:cloud-init\[[0-9]+\]: )?")
 FAILURE = re.compile(r"(?:warm|provision) exiting rc=")
 
 #: Per recipe: the script, the inputs it needs, the inputs it may get, and the
@@ -108,6 +109,23 @@ def template_versions(ec2, config, versions):
         if not found.get(version, {}).get("ImageId", "").startswith("ami-"):
             raise ImageError(f"launch-template version {version} is missing or names no literal image")
     return found
+
+
+def proxy_refusal_as_throttling(response_dict, **_):
+    """Let the SDK retry a 429. EC2 sends none, so it comes from a proxy, and its body stops the XML parser."""
+    if response_dict["status_code"] == 429:
+        response_dict["body"] = b"<Response><Errors><Error><Code>Throttling</Code></Error></Errors></Response>"
+
+
+def ec2_client(profile, region):
+    import boto3
+    from botocore.config import Config
+
+    # A run polls for many minutes and must reach its clean-up: 30 attempts bridge about 5 minutes.
+    retries = Config(retries={"mode": "standard", "max_attempts": 30})
+    ec2 = boto3.Session(profile_name=profile, region_name=region).client("ec2", config=retries)
+    ec2.meta.events.register("before-parse.ec2", proxy_refusal_as_throttling)
+    return ec2
 
 
 def terminate_builders(ec2, config, launched=()):
@@ -416,7 +434,7 @@ def main(argv=None, ec2=None, environ=os.environ):
     # A rollback makes no cloud request, so it must not need the SDK either.
     if not (args.command == "promote" and args.rollback):
         try:
-            import boto3
+            import boto3  # noqa: F401
             from botocore.exceptions import BotoCoreError, ClientError
         except ImportError:
             sys.exit("boto3 is missing: run this script with `uv run python`")
@@ -432,7 +450,7 @@ def main(argv=None, ec2=None, environ=os.environ):
             config = load(path)
             if args.command == "promote" and args.rollback:
                 return rollback(path, config, args.version)
-            ec2 = ec2 or boto3.Session(profile_name=args.profile, region_name=config.aws.region).client("ec2")
+            ec2 = ec2 or ec2_client(args.profile, config.aws.region)
             if args.command == "build":
                 build(ec2, config, args, environ, args.recipe)
                 return 0

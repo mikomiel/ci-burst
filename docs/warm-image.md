@@ -265,8 +265,8 @@ The command:
    deleted with it;
 3. reads the serial console, which can lag by some minutes, until it shows
    `WARM ok gate`, `WARM_SOURCE_SHA256` with your digest, and `IMAGE_READY`. Each must
-   be a whole line. A kernel or `cloud-init[...]:` prefix is accepted, because the
-   direct copy to the serial port can stop when the login prompt starts;
+   be a whole line. A kernel or `cloud-init[...]:` prefix is accepted, also after the
+   login prompt, because the direct copy to the serial port can stop when that starts;
 4. creates the image, waits until it is available, and terminates the builder;
 5. adds a launch-template version: a copy of the pinned version with only the image
    changed. It prints the number. **No worker uses that version yet.**

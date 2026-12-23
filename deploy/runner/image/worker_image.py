@@ -237,7 +237,8 @@ def write_pin(path, config, version, record=None):
                 os.fchmod(staged.fileno(), stat.S_IMODE(like.st_mode))
                 staged.flush()
                 os.fsync(staged.fileno())
-        if count != 1 or load(Path(directory, path.name)).aws != expected:
+        own = any(zone.launch_template_version != config.aws.launch_template_version for zone in config.aws.zones)
+        if own or count != 1 or load(Path(directory, path.name)).aws != expected:
             raise ImageError("the pin is not one plain line, or a zone has its own launch_template_version: edit by hand")
         for target in files:
             os.replace(Path(directory, target.name), target)

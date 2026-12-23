@@ -402,14 +402,16 @@ class PromoteTests(ScriptCase):
                     config={"aws": {"availability_zones": [{**zone, "launch_template_version": version}]}},
                 )
                 self.assertRefused("a zone has its own", "4")
-        with self.subTest("an inline table"):
-            text = self.before.decode().replace(
-                'availability_zone = "eu-central-1a"',
-                'availability_zones = [{zone = "eu-central-1a", subnet_id = "subnet-0123456789abcdef1", '
-                "launch_template_version = 2}]",
-            )
-            self.path.write_text(text)
-            self.assertRefused("a zone has its own", "4")
+        # A zone that already has version 4 would let the promotion pass and then block the way back.
+        for version in (2, 3, 4):
+            with self.subTest("an inline table", version=version):
+                text = self.before.decode().replace(
+                    'availability_zone = "eu-central-1a"',
+                    'availability_zones = [{zone = "eu-central-1a", subnet_id = "subnet-0123456789abcdef1", '
+                    f"launch_template_version = {version}}}]",
+                )
+                self.path.write_text(text)
+                self.assertRefused("a zone has its own", "4")
 
     def test_a_rollback_accepts_only_what_the_last_promotion_recorded(self):
         self.assertRefused("no promotion", "3", "--rollback")

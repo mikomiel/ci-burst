@@ -310,7 +310,8 @@ class RefreshTests(unittest.TestCase):
         self.assertEqual(self.timer["Install"]["wantedby"], "timers.target")
 
     def test_compares_origin_main_before_building_anything(self):
-        self.assertIn("fetch --quiet --depth=1 origin main", self.script)
+        self.assertIn("\nchannel=main\n", self.script)
+        self.assertIn('fetch --quiet --depth=1 origin "$channel"', self.script)
         self.assertLess(
             self.script.index("deployed-sha"), self.script.index("set -- build")
         )

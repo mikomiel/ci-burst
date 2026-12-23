@@ -225,14 +225,16 @@ python -m ci_burst export --config deployment.toml --state-file PATH \
 
 `--state-file` and `--events-file` default to `observed.json` and
 `worker-events.ndjson` in `<ledger directory>/export/`: the unit's files.
+A run also keeps the [configuration history](panel.md) beside the state file.
 
-**One writer.** A set of export files (the record, the event file, the metrics
-textfile and the collector file that the unit publishes it to) has one writer:
+**One writer.** A set of export files (the record, the configuration history, the
+event file, the metrics textfile and the collector file that the unit publishes it to) has one writer:
 the shipped unit `ci-burst-export.service`. For a manual export of that set, run
 `systemctl start ci-burst-export.service`; systemd runs one instance of the unit
 at a time, its publication step included. When you run `ci-burst export`
 outside the unit, pass your own `--state-file`, `--events-file` and
-`--metrics-file`, and do not write the unit's collector file. The command does
+`--metrics-file`, put the state file in a directory of its own (the history is
+per directory), and do not write the unit's collector file. The command does
 not check this: only `--metrics-file` is required, so a run without the other two
 writes the unit's record and event file. Any other sharing is unsupported, and
 the guarantees of this section do not hold for it.

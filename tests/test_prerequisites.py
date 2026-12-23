@@ -27,6 +27,9 @@ from ci_burst.errors import ProviderRefusal  # noqa: E402
 
 PARAMETER = prerequisites.DEFAULT_REGISTRATION_PARAMETER
 BOOTSTRAP = ROOT / "deploy" / "runner" / "bootstrap.sh"
+BASE_URL = "https://forgejo.example"
+#: What the publish command makes of the file for the configuration below.
+PUBLISHED = BOOTSTRAP.read_bytes().replace(b"${FORGEJO_BASE_URL:?}", BASE_URL.encode())
 ROUTER_ARTEFACT = ROOT / "deploy" / "router" / "userdata.sh"
 PROFILE = "example-runner-profile"
 ROLE = "example-runner-role"
@@ -57,7 +60,7 @@ def template_data(**overrides):
         "InstanceInitiatedShutdownBehavior": "terminate",
         # A template that carries the published bytes passes by default; the
         # drift tests below replace this with something else.
-        "UserData": base64.b64encode(BOOTSTRAP.read_bytes()).decode("ascii"),
+        "UserData": base64.b64encode(PUBLISHED).decode("ascii"),
         "SecurityGroupIds": [SG_ID],
         "IamInstanceProfile": {"Name": PROFILE},
         "MetadataOptions": {"HttpTokens": "required", "HttpPutResponseHopLimit": 1},
@@ -371,7 +374,7 @@ def deployment_toml(root, *, version=3, zone="eu-central-1a", subnet_id=SUBNET_I
         'deployment = "test-deployment"',
         "",
         "[forgejo]",
-        'base_url = "https://forgejo.example"',
+        f'base_url = "{BASE_URL}"',
         'repository = "owner/repo"',
         'token_env = "CI_BURST_TEST_TOKEN"',
         'contract = "forgejo-17.0.1-runners-jobs"',
@@ -899,26 +902,36 @@ class PrerequisiteTests(unittest.TestCase):
     def test_user_data_trailing_newlines_do_not_count_as_drift(self):
         # A console paste can add a trailing newline; that is not a behavioural
         # difference and must not fail the check.
-        pasted = base64.b64encode(BOOTSTRAP.read_bytes() + b"\n").decode("ascii")
+        pasted = base64.b64encode(PUBLISHED + b"\n").decode("ascii")
         self.ec2.templates[3] = template_data(UserData=pasted)
         self.assertEqual(self.check()["decision"], "satisfied")
 
     def test_user_data_without_a_final_newline_passes(self):
-        body = BOOTSTRAP.read_bytes().rstrip(b"\n")
+        body = PUBLISHED.rstrip(b"\n")
         self.ec2.templates[3] = template_data(UserData=base64.b64encode(body).decode("ascii"))
         self.assertEqual(self.check()["decision"], "satisfied")
 
     def test_user_data_with_extra_trailing_newlines_passes(self):
-        body = BOOTSTRAP.read_bytes() + b"\n\n"
+        body = PUBLISHED + b"\n\n"
         self.ec2.templates[3] = template_data(UserData=base64.b64encode(body).decode("ascii"))
         self.assertEqual(self.check()["decision"], "satisfied")
 
     def test_user_data_with_a_changed_interior_byte_is_drift(self):
-        original = BOOTSTRAP.read_bytes()
+        original = PUBLISHED
         body = original.replace(b"STEP register", b"STEP registeR", 1)
         self.assertNotEqual(body, original, "the fixture byte must exist")
         self.ec2.templates[3] = template_data(UserData=base64.b64encode(body).decode("ascii"))
         self.assert_drift(self.check(), "template_bootstrap_drift")
+
+    def test_user_data_without_the_configured_forge_url_is_drift(self):
+        for name, body in {
+            "placeholder not replaced": BOOTSTRAP.read_bytes(),
+            "another forge": PUBLISHED.replace(BASE_URL.encode(), b"https://other.example"),
+        }.items():
+            with self.subTest(name):
+                self.assertNotEqual(body, PUBLISHED)
+                self.ec2.templates[3] = template_data(UserData=base64.b64encode(body).decode("ascii"))
+                self.assert_drift(self.check(), "template_bootstrap_drift")
 
     def test_unreadable_user_data_source_is_unavailable_not_drift(self):
         with mock.patch.object(prerequisites, "BOOTSTRAP", self.root / "missing-bootstrap.sh"):

@@ -252,9 +252,9 @@ The image must provide what the bootstrap below assumes:
 
 - `forgejo-runner` **13.2.1** at `/usr/local/bin/forgejo-runner` — the pin lives
   in the image, not in a download;
-- `/etc/forgejo-runner/config.yml`, readable by `runner`, declaring the Forgejo
-  instance, `runner.file: /var/lib/forgejo-runner/.runner`, capacity 1 and the
-  cache directories;
+- `/etc/forgejo-runner/config.yml`, readable by `runner`, with
+  `runner.file: /var/lib/forgejo-runner/.runner`, capacity 1 and the runner's
+  cache server off. The bootstrap, not this file, names the Forgejo instance;
 - the `aws` CLI, which the bootstrap uses to read the registration token, and
   `iptables` and `ip6tables` for the metadata block;
 - the job toolchain the queue needs, not only the runner binary. Runner classes
@@ -280,9 +280,9 @@ recipe, or put the install into the bootstrap it publishes. The versions and
 history recorded in the image directory describe the maintainers' deployment,
 not a prerequisite for yours; an independent operator supplies a base image and
 `RUFF_VERSION` and records the result with their own deployment. The bootstrap
-file here is the recorded deployment's captured template user data, not a
-parameterised example; if your deployment needs different values, fork it and
-publish your own version (see [Worker bootstrap](#worker-bootstrap)).
+file here is the source of the recorded deployment's template user data. Only
+the Forgejo URL is a placeholder; if your deployment needs other values, fork it
+and publish your own version (see [Worker bootstrap](#worker-bootstrap)).
 
 An optional warm-cache layer, added on top of this image so jobs do not download
 their packages on every worker, is described in [warm-image.md](warm-image.md).
@@ -290,34 +290,41 @@ their packages on every worker, is described in [warm-image.md](warm-image.md).
 ### Worker bootstrap
 
 User data (no secret in it). The bootstrap is the repository-owned file
-[`deploy/runner/bootstrap.sh`](../deploy/runner/bootstrap.sh), and it is the
-bytes published as the recorded deployment's template version — not a template
-or an example. The byte hash pinned in
+[`deploy/runner/bootstrap.sh`](../deploy/runner/bootstrap.sh). With the Forgejo
+URL filled in, it is the bytes published as the recorded deployment's template
+version. The byte hash pinned in
 [`tests/test_runner_bootstrap.py`](../tests/test_runner_bootstrap.py) describes
-that captured artifact only; it does not describe or validate a version you
-publish. It runs as root, reads the registration token from the SSM SecureString
-parameter, registers one ephemeral runner named `burst-<hostname>`, blocks the
-metadata service for every account except root, polls for a task during a bounded claim
-window ([The claim window](#the-claim-window)), runs at most one job and always
-terminates the instance.
+the repository file only; it does not describe or validate a version you
+publish. The bootstrap runs as root, reads the registration token from the SSM
+SecureString parameter, registers one ephemeral runner named `burst-<hostname>`,
+blocks the metadata service for every account except root, polls for a task during a
+bounded claim window ([The claim window](#the-claim-window)), runs at most one job
+and always terminates the instance.
 
-The labels, the Forgejo URL and the parameter name are literal in the file. That
-is deliberate: a deployment that needs different values edits the file, publishes
-a new template version and bumps `launch_template_version`. Editing and
-publishing your own version is the independence path: that fork is your own
-artefact, with its own validation and versioning, and this repository does not
-maintain a second copy of it. Publishing:
+The file has one placeholder, `${FORGEJO_BASE_URL:?}`, for the Forgejo URL. The
+publish command replaces it with `[forgejo].base_url` of the deployment TOML, so
+the workers use the same URL as the controller. If it is not replaced, the shell
+ends the bootstrap before the registration and the worker shuts down.
+
+The labels and the parameter name are literal in the file. That is deliberate: a
+deployment that needs different values edits the file, publishes a new template
+version and bumps `launch_template_version`. Editing and publishing your own
+version is the independence path: that fork is your own artefact, with its own
+validation and versioning, and this repository does not maintain a second copy of
+it. Publishing:
 
 ```sh
+USER_DATA=$(sed 's|${FORGEJO_BASE_URL:?}|<base_url>|' deploy/runner/bootstrap.sh | base64 -w0)
 aws ec2 create-launch-template-version --launch-template-name <template> \
   --source-version <current> \
-  --launch-template-data "{\"UserData\":\"$(base64 -w0 deploy/runner/bootstrap.sh)\"}"
+  --launch-template-data "{\"UserData\":\"$USER_DATA\"}"
 ```
 
-Then set the new number in the deployment TOML. `check-prerequisites` compares
-the pinned version's user data with this file and reports drift when they
-differ, so a merged edit that was never published does not pass unnoticed. An
-approved version is never edited in place
+Then set the new number in the deployment TOML. `check-prerequisites` fills
+`[forgejo].base_url` into this file, compares the result with the pinned
+version's user data and reports drift when they differ. A merged edit that was
+never published, a placeholder that was not replaced and another URL do not pass
+unnoticed. An approved version is never edited in place
 ([contracts.md § Worker image and launch template](contracts.md#worker-image-and-launch-template)
 owns that rule).
 

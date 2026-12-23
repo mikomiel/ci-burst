@@ -99,9 +99,11 @@ instructions of that deployment. Without that, ask before each step.
 - Use synthetic fixtures, examples and reserved example domains. Do not
   publish deployment names, private addresses, webhook URLs, credentials,
   tokens or a private runbook.
-- `deploy/runner/bootstrap.sh` is the one documented exception. Its literals
-  are published user data. `CONTRIBUTING.md` owns that decision. Do not add a
-  second exception and do not replace its values with examples.
+- `deploy/runner/bootstrap.sh` is the one documented exception. Its parameter
+  name and its labels are published user data, and a placeholder stands for the
+  Forgejo URL. `CONTRIBUTING.md` owns that decision. Do not add a second
+  exception, do not replace its values with examples and do not write the URL
+  into the file.
 - Scan the entire intended commit range and its commit messages before a
   push. Do not put a secret in a command argument or a log.
 - Do not run credential-bearing or billable tests without a separately

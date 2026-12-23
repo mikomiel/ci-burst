@@ -294,6 +294,8 @@ class HistoryTests(ReportCase):
                 {"budget.allowance": "1$(reboot)"}, {"budget.allowance": "9" * 3000}, {"aws.max_spot_price": 1.5},
                 {"aws.instance_types": [HOSTILE]}, {"aws.instance_types": "m8g.xlarge"},
                 {"aws.launch_template_version": 10**9}, {"other_settings_sha256": HOSTILE}, {"ts": HOSTILE},
+                {"controller.max_instances": 13}, {"controller.min_queue_wait_seconds": 3601},
+                {"aws.launch_template_version": 0}, {"aws.instance_types": None},
             )),
         ]
         with self.history.open("ab") as stream:

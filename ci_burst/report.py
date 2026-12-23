@@ -46,7 +46,7 @@ TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 DOCS = "https://github.com/mikomiel/ci-burst/blob/main/docs/"
 COST_NOTE = (
     "Every amount is an ESTIMATE from the ledger, not the AWS bill, in the currency of the configured prices. "
-    "It includes the public address and disk of a worker only at the configured rate budget.incidental_per_hour. "
+    "It includes the public address and disk of a worker only at the rate budget.incidental_per_hour that applied when the worker started. "
     "It does not include data transfer, image storage and surplus CPU credits."
 )
 #: The settings on the page, each with what it does.
@@ -219,13 +219,20 @@ def _history_record(line):
     """Return one record with only validated values, or raise."""
     raw = json.loads(line, object_pairs_hook=_refuse_repeated_member)
     record = {"ts": _utc(_seconds(raw["ts"]))}
-    for key in ("controller.max_instances", "controller.min_queue_wait_seconds", "aws.launch_template_version"):
-        record[key] = _integer(raw, key, "history", minimum=0, maximum=10_000)
+    # The bounds of the configuration parser.
+    for key, minimum, maximum in (
+        ("controller.max_instances", 1, 12),
+        ("controller.min_queue_wait_seconds", 0, 3600),
+        ("aws.launch_template_version", 1, 10_000),
+    ):
+        record[key] = _integer(raw, key, "history", minimum=minimum, maximum=maximum)
     for key in ("budget.allowance", "aws.max_spot_price"):
         if len(raw[key]) > 32:
             raise ValueError(key)
         record[key] = format_money(_money(raw, key, "history"))
     types = raw["aws.instance_types"]
+    if not isinstance(types, list):
+        raise ValueError("aws.instance_types")
     record["aws.instance_types"] = list(_instance_types({"instance_types": types})) if types != [] else []
     if not re.fullmatch("[0-9a-f]{64}", raw["other_settings_sha256"]):
         raise ValueError("other_settings_sha256")

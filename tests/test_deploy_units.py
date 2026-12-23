@@ -242,11 +242,45 @@ class PruneUnitTests(unittest.TestCase):
         self.assertNotIn("--apply", self.code)
 
 
+class PageUnitTests(unittest.TestCase):
+    """The page unit reads local files: no network, no credential and one writable directory."""
+
+    def test_runs_the_report_without_network_credentials_or_a_second_writable_path(self):
+        service = unit("ci-burst-page.service")["Service"]
+        argv = shlex.split(service["execstart"].replace("\\\n", " "))
+        self.assertEqual(service["type"], "oneshot")
+        self.assertGreater(int(service["timeoutstartsec"]), 0)
+        self.assertEqual(service["killmode"], "process")
+        self.assertEqual(shlex.split(service["execstoppost"].lstrip("-"))[-1], "ci-burst-page")
+        self.assertEqual(argv[argv.index("--network") + 1], "none")
+        self.assertEqual(argv[argv.index("--name") + 1], "ci-burst-page")
+        self.assertEqual(
+            [argv[index + 1] for index, word in enumerate(argv) if word == "--volume"],
+            [
+                "/etc/ci-burst/deployment.toml:/etc/ci-burst/deployment.toml:ro",
+                "/var/lib/ci-burst:/var/lib/ci-burst:ro",
+                "/var/lib/ci-burst-page:/var/lib/ci-burst-page:rw",
+            ],
+        )
+        for flag in ("--rm", "--replace", "--init", "--read-only"):
+            self.assertIn(flag, argv)
+        self.assertEqual(
+            argv[argv.index(IMAGE) + 1 :],
+            ["report", "--config", "/etc/ci-burst/deployment.toml", "--format", "html",
+             "--output", "/var/lib/ci-burst-page/index.html"],
+        )
+        # A root step on a file that the container can replace would follow its link.
+        self.assertNotIn("execstartpost", service)
+        for absent in ("--env", "--publish", "--privileged", "--cap-add", "/aws"):
+            self.assertNotIn(absent, service["execstart"])
+
+
 class TimerTests(unittest.TestCase):
     def test_each_timer_drives_its_own_unit_at_the_documented_interval(self):
         for name, service, interval in (
             ("ci-burst-apply.timer", "ci-burst-apply.service", "60s"),
             ("ci-burst-export.timer", "ci-burst-export.service", "60s"),
+            ("ci-burst-page.timer", "ci-burst-page.service", "5min"),
             ("ci-burst-prune.timer", "ci-burst-prune.service", "15min"),
             ("ci-burst-reap.timer", "ci-burst-reap.service", "5min"),
         ):
@@ -257,7 +291,7 @@ class TimerTests(unittest.TestCase):
                 self.assertEqual(timer["Install"]["wantedby"], "timers.target")
 
     def test_every_unit_has_a_timer(self):
-        for service in ("ci-burst-apply", "ci-burst-export", "ci-burst-prune", "ci-burst-reap"):
+        for service in ("ci-burst-apply", "ci-burst-export", "ci-burst-page", "ci-burst-prune", "ci-burst-reap"):
             with self.subTest(service=service):
                 self.assertTrue((DEPLOY / f"{service}.service").is_file())
                 self.assertTrue((DEPLOY / f"{service}.timer").is_file())

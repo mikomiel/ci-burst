@@ -1428,14 +1428,15 @@ def _append_events(path, events):
     _write_atomic(path, _newest_lines(content, MAX_EVENTS_BYTES))
 
 
-def _write_atomic(path, content, *, times=None):
+def _write_atomic(path, content, *, times=None, mode=0o600):
     """Replace a file atomically, in its own directory.
 
     A collector may read the file at any moment; a partial write would be a torn
     sample, so the content (text, or bytes that are written as they are) is
     written beside it and renamed into place. ``times``, an access time and a
     modification time in nanoseconds, is set on the new file before the rename,
-    so that the file is never seen under another time. The rename is synced to its
+    so that the file is never seen under another time; ``mode`` is set in the same
+    way. The rename is synced to its
     directory before the function returns, so a later write cannot become durable
     ahead of it.
     """
@@ -1446,6 +1447,7 @@ def _write_atomic(path, content, *, times=None):
         with os.fdopen(handle, "wb") as stream:
             stream.write(content if isinstance(content, bytes) else content.encode("utf-8"))
             stream.flush()
+            os.fchmod(stream.fileno(), mode)
             os.fsync(stream.fileno())
         if times is not None:
             os.utime(temporary, ns=times)

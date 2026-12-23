@@ -5,7 +5,7 @@
 #     is the only completion signal (0 completed decision, 2 refusal, 1 provider
 #     or cleanup failure).
 #   * run with --read-only and a tmpfs for /tmp; no host path is written except
-#     the mounted state directory.
+#     the mounted state directory and, for `report`, the page directory.
 #   * the deployment TOML is mounted read-only.
 #   * the state DIRECTORY is mounted writable. The SQLite ledger, its .lock and
 #     its rollback journal must stay in that one directory: a copied file is a

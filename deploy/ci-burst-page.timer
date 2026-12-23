@@ -1,0 +1,13 @@
+# About every five minutes, from the end of the previous run, so two runs never
+# overlap.
+[Unit]
+Description=Run ci-burst report about every five minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=5min
+AccuracySec=15s
+Unit=ci-burst-page.service
+
+[Install]
+WantedBy=timers.target

@@ -19,7 +19,7 @@ from pathlib import Path
 
 from ci_burst.aws import Aws
 from ci_burst.config import load
-from ci_burst.controller import INSTANCE_RETENTION_SECONDS, Controller
+from ci_burst.controller import INSTANCE_RETENTION_SECONDS, Controller, _sha256
 from ci_burst.errors import ProviderRefusal
 from ci_burst.export import parse_console
 from ci_burst.ledger import Ledger, current_window
@@ -151,7 +151,7 @@ class FaultMatrixCase(unittest.TestCase):
                 operation_id=operation_id,
                 client_token="ci-burst-" + operation_id,
                 request={"seed": True},
-                request_sha256="0" * 64,
+                request_sha256=_sha256({"seed": True}),
                 expires_at=expires_at if expires_at is not None else self.clock.now + 3600,
                 reservation_micros=reservation,
                 window_start=current_window(self.clock.now, self.config.budget.window_seconds),

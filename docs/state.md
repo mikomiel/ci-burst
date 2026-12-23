@@ -30,17 +30,18 @@ token cannot describe two requests. A resumed intent is retried exactly as
 frozen and never falls through, because a rejected retry cannot prove the
 earlier request created nothing.
 
-Four bounds refuse rather than launch: an unresolved intent older than the
+Five checks refuse rather than launch: an unresolved intent older than the
 24-hour client-token validity, an intent whose configured lifetime has already
 elapsed, an intent whose recorded admitted lifetime differs from the
 configured `aws.max_lifetime_seconds`, or that records none because the row
-predates ledger schema 5 (#138), and an intent written more than 900 seconds
-ago (#222). Each intent stores the lifetime it was admitted under, so the
-mismatch refusal does not infer it from `expires_at` and `created_at`. All four keep the unresolved
+predates ledger schema 5 (#138), an intent written more than 900 seconds
+ago (#222), and an intent whose stored request text does not have its stored
+hash (#238). Each intent stores the lifetime it was admitted under, so the
+mismatch refusal does not infer it from `expires_at` and `created_at`. All five keep the unresolved
 ownership and block admission while they remain unresolved: a later reconciliation that finds the instance settles the row, and otherwise an operator closes it with [`close-intent`](troubleshooting.md#close-an-unresolved-launch). When more than one launch intent is unresolved,
 `apply` retries them in creation order and stops at the first intent whose age
-exceeds the client-token window or the 900-second bound, whose lifetime elapsed or differs, or whose
-retry is not accepted. Intents after the deciding one are not sent and retain their existing
+exceeds the client-token window or the 900-second bound, whose lifetime elapsed or differs, whose
+request does not have its hash, or whose retry is not accepted. Intents after the deciding one are not sent and retain their existing
 ledger state for the next apply.
 
 The fourth bound exists because the expiry tag and the worker's own lifetime
@@ -70,6 +71,14 @@ ends uncertain leaves the intent unresolved, so its age keeps growing.
 Reconciliation runs before the resume on every pass. `apply` refuses every pass
 on its own; keep cleanup running and do not edit or delete the row.
 
+The fifth check protects the budget, not the idempotency: EC2 itself refuses a
+changed request under a client token that it has already seen, but it accepts one
+under a token that it has not seen, at whatever `MaxPrice` the text now holds.
+The check runs last, so an intent that an earlier check refuses keeps that
+reason. It does not find an edit that changes the request and the hash
+together. A row with an instance and such a mismatch is not refused; it commits
+no less than [its stored reservation](costs.md).
+
 Every attempted intent produces one `resumes` record in creation order. A
 record's `expires_at` and `reservation` always come from the durable operation,
 whatever the outcome; `instance_id` is `null` until a launch is confirmed, and
@@ -83,11 +92,12 @@ whatever the outcome; `instance_id` is `null` until a launch is confirmed, and
 | `refused` | `["unresolved_intent_lifetime_elapsed"]` | `null` | absent | from the operation | `[]` |
 | `refused` | `["unresolved_intent_lifetime_mismatch"]` | `null` | absent | from the operation | `[]` |
 | `refused` | `["unresolved_intent_lifetime_short"]` | `null` | absent | from the operation | `[]` |
+| `refused` | `["unresolved_intent_request_damaged"]` | `null` | absent | from the operation | `[]` |
 
 Every record also carries `operation`. The top level carries the deciding
 intent's `operation`, `decision`, `expires_at` and `reservation`; its
 `instance_id` appears only when that intent was confirmed, its `reasons` only for
-the four refusals above, and its `refusal` only for an uncertain retry. The top
+the five refusals above, and its `refusal` only for an uncertain retry. The top
 level carries no `attempts` field, and a resume sends one frozen request, so a
 record's `attempts` is always empty.
 

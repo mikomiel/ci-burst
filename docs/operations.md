@@ -48,7 +48,8 @@ which includes a provider error that a command does not turn into a decision;
 nothing changed: `apply` records what it reconciles before it can refuse.
 Every command prints one JSON document with stable reason codes; `explain` prints
 text unless `--json`, and `report --format html` prints [a page](panel.md). `settings --render`
-prints the new TOML and puts the JSON document on standard error.
+prints the new TOML and puts the JSON document on standard error. A refusal
+prints no TOML and puts the JSON document on standard output.
 `explain` evaluates exactly what `plan` does and exits `2` when the
 decision is `refused`. `ci_burst/explain.py` owns the meaning and next step of
 each reason code in a plan result. `plan`, `explain`,

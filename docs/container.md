@@ -50,7 +50,7 @@ per deployment (an integer in 1..12, default 1).
 - A named podman network, `ci-burst`, created with the MTU the host's path
   supports (see below). The units and the refresh smoke run on it; the default
   bridge is not used.
-- A deployment TOML prepared from [operations.md](operations.md), including
+- A deployment TOML prepared from [configuration.md](configuration.md), including
   the `forgejo.qualification` decision. `fixtures-only` still blocks `apply`.
 - A scaling identity and a separate cleanup identity, each provided as a
   read-only credentials directory. Never place credentials in the TOML.
@@ -112,7 +112,7 @@ Both hosts run the same local tag, so do this on each host.
 ## Prepare the host paths
 
 The scaler host runs `apply`; a separate cleanup host runs `reap --apply`.
-[operations.md](operations.md) requires cleanup outside the scaler's host
+[scheduling.md](scheduling.md) requires cleanup outside the scaler's host
 failure boundary, so the two installs are separate. Both hosts need the image
 and the deployment TOML; only the scaler host needs the state directory, the
 scaling credentials and the token env-file; only the cleanup host needs the
@@ -283,7 +283,7 @@ systemctl list-timers 'ci-burst-*'
 The observation unit is optional and launches nothing. Where it runs, `apply`
 reads its record in the shared state directory as a brake that can withhold a
 launch after repeated futile launches; where it does not run, admission behaves
-as before ([operations.md](operations.md#futile-launch-hold)). It runs the same
+as before ([Futile launch hold](troubleshooting.md#futile-launch-hold)). It runs the same
 image with no token env-file, writes its textfile into the state directory, and
 publishes that file into the collector's directory from `ExecStartPost`:
 
@@ -329,7 +329,7 @@ systemctl list-timers 'ci-burst-*'
 
 The cleanup host must be outside the scaler's failure domain: a reboot, a
 failed upgrade or a full disk on the scaler must not stop expiry termination.
-[operations.md](operations.md) owns that rule. The reap unit needs no Forgejo
+[scheduling.md](scheduling.md) owns that rule. The reap unit needs no Forgejo
 token and no state directory, so it keeps working when admission is stopped,
 credentials for the scaler are broken, or the ledger is unavailable.
 
@@ -814,7 +814,7 @@ topology.
   promoted, and only then `systemctl enable --now ci-burst-refresh.timer`.
   Keep cleanup running either way. If one is found after the upgrade, keep
   admission stopped, keep cleanup running, do not delete or edit the row, and
-  [close it](operations.md#close-an-unresolved-launch). `plan`, `status` and `export` accept versions 1
+  [close it](troubleshooting.md#close-an-unresolved-launch). `plan`, `status` and `export` accept versions 1
   through 5 and never create or migrate the file, so they keep reading an
   earlier schema until the first writable run. The previous release refuses a
   schema it does not know, so rolling the image back after an upgrade needs
@@ -845,7 +845,7 @@ topology.
 ## Rollback
 
 The product rollback order is in
-[operations.md](operations.md#scheduler-cleanup-and-rollback). With the units
+[scheduling.md](scheduling.md#scheduler-cleanup-and-rollback). With the units
 installed it becomes:
 
 1. Stop admission completely, including the run already in progress.
@@ -880,7 +880,7 @@ installed it becomes:
    do not launch a replacement, do not delete the intent and do not start
    `apply` again. `reap --apply` terminates the instance once its expiry tag
    has passed, so keep cleanup running and confirm the terminal state with
-   `status`. [Close](operations.md#close-an-unresolved-launch) an intent that
+   `status`. [Close](troubleshooting.md#close-an-unresolved-launch) an intent that
    left no instance. Removing an owned instance before its expiry needs an operator
    action with the cleanup identity; the product has no ad-hoc terminate
    command. Terminate only resources the evidence proves are owned.

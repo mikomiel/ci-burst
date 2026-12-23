@@ -25,7 +25,7 @@ network. The default format is JSON. The page shows, in this order:
 Limits:
 
 - Every cost is an estimate from the ledger and not the AWS bill
-  ([Cost tracking](operations.md#cost-tracking-and-the-allowance)). A worker's
+  ([Cost tracking](costs.md)). A worker's
   whole cost belongs to the UTC day on which it was requested. The two periods
   include today.
 - The page has no script, so it cannot calculate its own age. It states its time

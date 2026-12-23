@@ -26,7 +26,7 @@ repeat that follows a crash between publishing an event and persisting the
 dedupe record; the alternative — persisting first — would lose a failure event
 instead of repeating it.
 
-A set of export files has one writer (``docs/operations.md``, "One writer"),
+A set of export files has one writer (``docs/observation.md``, "One writer"),
 and the guarantees below hold for that writer only. The directory locks
 (``_directory_locks``) are a guard that makes an accidental second run wait;
 they attach no guarantee.
@@ -1471,7 +1471,7 @@ def _write_atomic(path, content, *, times=None, mode=0o600):
 def _directory_locks(*paths):
     """Hold an exclusive lock on the directory of each of ``paths`` while the block runs.
 
-    A set of export files has one writer (``docs/operations.md``, "One writer").
+    A set of export files has one writer (``docs/observation.md``, "One writer").
     The locks are a guard that makes an accidental second run wait until the
     first releases them; they attach no guarantee. The lock is on the directory
     and not on a file, so a run creates no file for it and no output path can

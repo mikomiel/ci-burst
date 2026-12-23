@@ -152,6 +152,22 @@ class SchemaTests(LedgerTestCase):
             Ledger(bad).connect()
         self.assertEqual(raised.exception.reason, "STATE_UNREADABLE")
 
+    def test_a_refused_read_only_connect_closes_its_connection(self):
+        bad = Path(self._directory.name) / "corrupt.sqlite3"
+        bad.write_bytes(b"not a database")
+        real_connect, opened = sqlite3.connect, []
+
+        def connect(*args, **kwargs):
+            opened.append(real_connect(*args, **kwargs))
+            return opened[-1]
+
+        with mock.patch("sqlite3.connect", connect), self.assertRaises(StateRefusal) as raised:
+            Ledger(bad).connect(create=False, read_only=True)
+        self.assertEqual(raised.exception.reason, "STATE_UNREADABLE")
+        # Python 3.12 does not warn about an unclosed connection, so ask the connection itself.
+        with self.assertRaises(sqlite3.ProgrammingError):
+            opened[0].execute("SELECT 1")
+
     def test_unsupported_schema_version_is_refused(self):
         versioned = Path(self._directory.name) / "versioned.sqlite3"
         connection = sqlite3.connect(versioned)

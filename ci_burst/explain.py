@@ -54,6 +54,7 @@ REASONS = {
     "unresolved_intent_lifetime_elapsed": ("An unconfirmed launch has passed its expiry.", "Close it with close-intent, dry run first."),
     "unresolved_intent_lifetime_mismatch": ("An unconfirmed launch was admitted under another worker lifetime.", "Close it with close-intent, dry run first."),
     "unresolved_intent_lifetime_short": ("An unconfirmed launch is too old to send again.", "Close it with close-intent, dry run first."),
+    "unresolved_intent_request_damaged": ("The stored request of an unconfirmed launch does not have its stored hash.", "Do not edit the ledger; close it with close-intent, dry run first."),
     "SCOPE_CHANGED": ("The ledger holds a live operation of another Region, account or deployment.", "Use the configuration it was launched under until it ends."),
     "OPERATION_TAG_INVALID": ("An owned instance has no usable operation tag, so reap leaves it.", "Inspect it and terminate it by hand if it belongs to this deployment."),
     "EXPIRY_TAG_INVALID": ("An owned instance has no usable expiry tag, so reap leaves it.", "Inspect it and terminate it by hand if it belongs to this deployment."),

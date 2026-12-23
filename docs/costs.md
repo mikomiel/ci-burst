@@ -59,13 +59,15 @@ window for the same reason.
 
 The schema-3 upgrade marks every non-terminal row whose admitted inputs it
 backfilled with `admitted_inputs_backfilled = 1`; a terminal row keeps `0` and
-its stored settled cost. Only that stored mark makes the row's reservation the
+its stored settled cost. That stored mark makes the row's reservation the
 commitment floor. The floor is not inferred from a whole-life estimate, because
 such an estimate includes the current configured ceiling: raising
 `max_spot_price` could then reach the reservation, switch the floor off and
 release allowance admission had committed. A row admitted normally carries a
 zero mark, no floor, and keeps only the commitment its own recorded basis
-reproduces. Terminal rows are never repriced.
+reproduces. One damage has the same floor: a non-terminal row whose stored
+request does not have its stored hash, because its `MaxPrice` is then no
+evidence of what admission committed. Terminal rows are never repriced.
 
 A batch is affordable while the window's `spend` plus the forward commitment
 plus one new worker's worst case stays inside `allowance`:

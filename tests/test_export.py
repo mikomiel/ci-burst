@@ -675,6 +675,7 @@ class ExporterTests(ExportCase):
         self.assertIn("ci_burst_worker_launches_total", self.metrics.read_text())
 
     def test_ledger_commitment_is_reported(self):
+        from ci_burst.controller import _sha256
         from ci_burst.ledger import Ledger, current_window
 
         path = self.root / "state" / "state.sqlite3"
@@ -687,7 +688,7 @@ class ExporterTests(ExportCase):
                 operation_id="op-1",
                 client_token="ci-burst-op-1",
                 request={"seed": True},
-                request_sha256="0" * 64,
+                request_sha256=_sha256({"seed": True}),
                 expires_at=NOW + 3600,
                 reservation_micros=540_000,
                 window_start=current_window(NOW, 86400),

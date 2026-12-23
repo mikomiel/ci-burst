@@ -377,7 +377,10 @@ class LaunchFallbackTests(MultiZoneCase):
         # One admission: one forward commitment, counted once.
         self.assertEqual(operation.reservation_micros, 540_000)
         window = current_window(self.clock.now, config.budget.window_seconds)
-        self.assertEqual(ledger.window_totals(window, controller.cost, self.clock.now)["committed"], 539_834)
+        self.assertEqual(
+            ledger.window_totals(window, controller.cost, self.clock.now, config.budget.window_seconds)["committed"],
+            539_834,
+        )
 
     def test_each_candidate_is_attempted_at_most_once_in_order(self):
         config = self.config(
@@ -478,7 +481,9 @@ class LaunchFallbackTests(MultiZoneCase):
         # Nothing was created, so the admission releases its allowance instead
         # of charging the window for an attempt that never reached the provider.
         window = current_window(self.clock.now, controller.config.budget.window_seconds)
-        totals = self.reopened().window_totals(window, controller.cost, self.clock.now)
+        totals = self.reopened().window_totals(
+            window, controller.cost, self.clock.now, controller.config.budget.window_seconds
+        )
         self.assertEqual(totals["committed"], 0)
 
     def test_an_uncertain_first_attempt_does_not_fall_through(self):

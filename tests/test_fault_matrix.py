@@ -132,7 +132,9 @@ class FaultMatrixCase(unittest.TestCase):
 
     def totals(self, controller):
         window = current_window(self.clock.now, controller.config.budget.window_seconds)
-        return self.reopened().window_totals(window, controller.cost, self.clock.now)
+        return self.reopened().window_totals(
+            window, controller.cost, self.clock.now, controller.config.budget.window_seconds
+        )
 
     def seed(
         self,
@@ -454,7 +456,9 @@ class AccountingInvariantTests(FaultMatrixCase):
         self.assertEqual(self.totals(settled_controller)["committed"], 0)
         old_window = current_window(operation.created_at, self.config.budget.window_seconds)
         self.assertEqual(
-            self.reopened().window_totals(old_window, settled_controller.cost, self.clock.now)["spend"],
+            self.reopened().window_totals(
+                old_window, settled_controller.cost, self.clock.now, self.config.budget.window_seconds
+            )["spend"],
             operation.settled_micros,
         )
 

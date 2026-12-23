@@ -135,7 +135,7 @@ def _read_ledger(config, now):
             raise StateRefusal("STATE_UNREADABLE", f"more than {MAX_OPERATIONS} launches in {DAYS} days")
         cost = CostModel.from_config(config)
         window = current_window(now, config.budget.window_seconds)
-        totals = ledger.window_totals(window, cost, now)
+        totals = ledger.window_totals(window, cost, now, config.budget.window_seconds)
         fleet = ledger.latest_fleet_observation()
         return {
             "workers": len(ledger.nonterminal_operations()),

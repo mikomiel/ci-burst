@@ -373,11 +373,15 @@ class Controller:
         result["fleet"] = self._latest_fleet()
         window_start = current_window(self.clock(), self.config.budget.window_seconds)
         totals = (
-            self.ledger.window_totals(window_start, self.cost, self.clock())
+            self.ledger.window_totals(window_start, self.cost, self.clock(), self.config.budget.window_seconds)
             if self.ledger.available
             else {"spend": 0, "committed": 0}
         )
-        launches = self.ledger.window_launches(window_start) if self.ledger.available else 0
+        launches = (
+            self.ledger.window_launches(window_start, self.config.budget.window_seconds)
+            if self.ledger.available
+            else 0
+        )
         result["controller"] = {"max_instances": self.config.controller.max_instances}
         result["budget"] = {
             "window_start": window_start,
@@ -972,7 +976,7 @@ class Controller:
         window_start = current_window(now, self.config.budget.window_seconds)
         per_launch = self.cost.per_launch_micros()
         totals = (
-            self.ledger.window_totals(window_start, self.cost, now)
+            self.ledger.window_totals(window_start, self.cost, now, self.config.budget.window_seconds)
             if self.ledger.available
             else {"spend": 0, "committed": 0}
         )

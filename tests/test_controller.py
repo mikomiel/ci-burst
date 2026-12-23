@@ -111,7 +111,9 @@ class ControllerCase(unittest.TestCase):
 
     def totals(self, controller):
         window = current_window(self.clock.now, controller.config.budget.window_seconds)
-        return self.reopened().window_totals(window, controller.cost, self.clock.now)
+        return self.reopened().window_totals(
+            window, controller.cost, self.clock.now, controller.config.budget.window_seconds
+        )
 
     def seed(
         self,
@@ -2069,7 +2071,7 @@ class FleetTests(ControllerCase):
         self.assertEqual(totals["committed"], 1_079_336)
         self.assertLess(totals["spend"], 2_000)
         window = current_window(self.clock.now, config.budget.window_seconds)
-        self.assertEqual(self.reopened().window_launches(window), 2)
+        self.assertEqual(self.reopened().window_launches(window, config.budget.window_seconds), 2)
 
     def test_unresolved_intents_resume_in_creation_order(self):
         expiries = {}
@@ -4025,7 +4027,7 @@ class CostTrackingTests(ControllerCase):
         self.assertEqual(ledger.operation("a").settled_micros, 100_000)
         self.assertEqual(ledger.operation(second).settled_micros, 200_000)
         window = current_window(self.clock.now, config.budget.window_seconds)
-        totals = ledger.window_totals(window, controller.cost, self.clock.now)
+        totals = ledger.window_totals(window, controller.cost, self.clock.now, config.budget.window_seconds)
         self.assertEqual(totals["spend"], 300_000)
         self.assertLessEqual(totals["spend"], config.budget.allowance)
 
@@ -4094,9 +4096,50 @@ class CostTrackingTests(ControllerCase):
         ledger = self.reopened()
         self.assertEqual(ledger.operation("a").settled_micros, 200_000)
         window = current_window(self.clock.now, controller.config.budget.window_seconds)
-        totals = ledger.window_totals(window, controller.cost, self.clock.now)
+        totals = ledger.window_totals(
+            window, controller.cost, self.clock.now, controller.config.budget.window_seconds
+        )
         self.assertEqual(totals["spend"], 200_000)
         self.assertLessEqual(totals["spend"], controller.config.budget.allowance)
+
+    def test_an_edit_of_the_window_length_does_not_refund_spend(self):
+        def config_with(window_seconds):
+            return load(
+                write_config(
+                    self.root,
+                    config={
+                        "budget": {
+                            "window_seconds": window_seconds,
+                            "allowance": "0.05",
+                            "non_compute_allowance": "0.000001",
+                        }
+                    },
+                )
+            )
+
+        self.clock.advance(5 * 3600)  # 13:00 UTC
+        for admitted, edited in ((86_400, 43_200), (43_200, 86_400)):
+            with self.subTest(admitted=admitted, edited=edited):
+                self.config = config_with(admitted)
+                self.config.state.database.unlink(missing_ok=True)
+                operation_id = self.seed(state="terminal", operation_id="spent")
+                self.reopened().settle(operation_id, 40_000, self.clock.now)
+                for window_seconds in (admitted, edited):
+                    controller = self.build(observation=observation_demand(), config=config_with(window_seconds))
+                    status = controller.status()
+                    self.assertEqual(status["budget"]["spend"], "0.040000")
+                    self.assertEqual(status["budget"]["launches"], 1)
+                    self.assertIn("budget_allowance_exhausted", controller.plan()["reasons"])
+                    applied = controller.apply()
+                    self.assertIn("budget_allowance_exhausted", applied["reasons"])
+                    self.assertEqual(self.aws.mutations(), [])
+                    exported = Exporter(self.config, aws=self.aws, clock=self.clock).run(
+                        events_file=self.root / "export" / "events.ndjson",
+                        metrics_file=self.root / "export" / "ci-burst.prom",
+                        state_file=self.root / "export" / "observed.json",
+                        now=self.clock.now,
+                    )
+                    self.assertEqual(exported["spend_micros"], 40_000)
 
     def test_a_lowered_lifetime_does_not_shrink_a_live_worker(self):
         path = write_config(
@@ -4365,7 +4408,7 @@ class CostTrackingTests(ControllerCase):
         self.assertEqual(migrating.apply()["decision"], "wait")
         # 0.011668 accrued plus the 0.578332 unaccrued part of the reservation.
         self.assertEqual(
-            self.reopened().window_totals(current_window(now, 86_400), migrating.cost, now)["committed"],
+            self.reopened().window_totals(current_window(now, 86_400), migrating.cost, now, 86_400)["committed"],
             590_000,
         )
         raised = self.build(

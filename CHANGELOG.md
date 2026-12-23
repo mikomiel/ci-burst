@@ -9,6 +9,27 @@ The version, this file and the release tag are maintained by
 conventional commits on `main`; [CONTRIBUTING.md](CONTRIBUTING.md#releases)
 owns the release boundary. Do not edit a released section by hand.
 
+## [0.18.0](https://github.com/mikomiel/ci-burst/compare/v0.17.0...v0.18.0) (2026-12-23)
+
+
+### Added
+
+* **cli:** add explain and report a truthful reap outcome ([#296](https://github.com/mikomiel/ci-burst/issues/296)) ([877cb9e](https://github.com/mikomiel/ci-burst/commit/877cb9ec3026c51517a2e1c9356e3b965f90d05b))
+* **export:** keep a history of configuration changes ([#300](https://github.com/mikomiel/ci-burst/issues/300)) ([afaa884](https://github.com/mikomiel/ci-burst/commit/afaa884df6e739e15566d2cd2264449ab551f97c))
+* help to move the workers to another Region ([#314](https://github.com/mikomiel/ci-burst/issues/314)) ([b9466f4](https://github.com/mikomiel/ci-burst/commit/b9466f46fce1c89b5a794d5723dad4a45a8567e9))
+* **image:** refresh the warm worker image in one command ([#310](https://github.com/mikomiel/ci-burst/issues/310)) ([aeb1128](https://github.com/mikomiel/ci-burst/commit/aeb112802a9dea6cb54f79d0bc808811e2c5dc94))
+* **report:** add a read-only page with settings, history and estimated cost ([#305](https://github.com/mikomiel/ci-burst/issues/305)) ([5b80354](https://github.com/mikomiel/ci-burst/commit/5b80354277c84f7c6ec8fbcbcb41984098b3e07c))
+
+
+### Fixed
+
+* **bootstrap:** read the registration token in the worker's own Region ([#315](https://github.com/mikomiel/ci-burst/issues/315)) ([f4e8220](https://github.com/mikomiel/ci-burst/commit/f4e8220a4b969359994b551a8f4d2a66dc061a9d))
+* close the ledger connection and tighten the image record checks ([#303](https://github.com/mikomiel/ci-burst/issues/303)) ([24e8912](https://github.com/mikomiel/ci-burst/commit/24e8912463d7222d4b6961aaf55d51823e325741)), refs [#231](https://github.com/mikomiel/ci-burst/issues/231)
+* **deploy:** publish only a bounded regular metrics file ([#308](https://github.com/mikomiel/ci-burst/issues/308)) ([0c0fbc8](https://github.com/mikomiel/ci-burst/commit/0c0fbc8efb7645df269612044e1c8e5ba38914ae))
+* **iam:** let the scaler launch only tagged Spot instances ([#297](https://github.com/mikomiel/ci-burst/issues/297)) ([f43ca7d](https://github.com/mikomiel/ci-burst/commit/f43ca7dbe05ae09a0ab7070eaf494bb69260b05c))
+* **image:** read a result after the login prompt and outlast a proxy limit ([#312](https://github.com/mikomiel/ci-burst/issues/312)) ([df1c692](https://github.com/mikomiel/ci-burst/commit/df1c692c7d61eb679ad6fda31efac448caaaaa09))
+* **ledger:** keep the spend when the budget window length changes ([#309](https://github.com/mikomiel/ci-burst/issues/309)) ([367aa49](https://github.com/mikomiel/ci-burst/commit/367aa495a6842b127f28a939ddba211f4289df88)), refs [#301](https://github.com/mikomiel/ci-burst/issues/301)
+
 ## [0.17.0](https://github.com/mikomiel/ci-burst/compare/v0.16.0...v0.17.0) (2026-12-23)
 
 

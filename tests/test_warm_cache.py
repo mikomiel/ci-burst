@@ -378,7 +378,6 @@ class RefusalTests(WarmHarness, unittest.TestCase):
         cases = {
             "a digest that is not 64 hex digits": {"WARM_SRC_SHA256": "abc123"},
             "a missing URL": {"WARM_SRC_URL": ""},
-            "an owner that is not 12 digits": {"WARM_SRC_OWNER": "21098765432x"},
             "a URL that is not https": {"WARM_SRC_URL": "http://builder-source.invalid/a.tar.gz"},
             "a URL with whitespace": {"WARM_SRC_URL": "https://builder-source.invalid/a b"},
             "a URL with a quote": {"WARM_SRC_URL": 'https://builder-source.invalid/a"b'},
@@ -507,12 +506,6 @@ class FetchTests(WarmHarness, unittest.TestCase):
         self.assertEqual(config, f'url = "{SOURCE_URL}"\n')
         self.assertNotIn(SECRET_URL_TOKEN, self.output)
 
-    def test_the_expected_owner_reaches_curl_as_a_header_on_stdin(self):
-        completed = self.start(WARM_SRC_OWNER="210987654321")
-        self.assertEqual(completed.returncode, 0, self.output)
-        config = (self.stub / "curl-config").read_text(encoding="utf-8")
-        self.assertEqual(config, f'url = "{SOURCE_URL}"\nheader = "x-amz-expected-bucket-owner: 210987654321"\n')
-
     def ipv6(self, enabled):
         marker = self.proc / "net" / "if_inet6"
         if enabled:
@@ -521,12 +514,10 @@ class FetchTests(WarmHarness, unittest.TestCase):
         else:
             marker.unlink(missing_ok=True)
 
-    def test_the_metadata_service_is_rejected_for_the_runner_before_the_fetch_and_any_consumer_command(self):
-        rule = "OUTPUT -m owner --uid-owner runner -j REJECT -d"
-        for enabled, expected in (
-            (True, [f"iptables -I {rule} 169.254.169.254/32", f"ip6tables -I {rule} fd00:ec2::254/128"]),
-            (False, [f"iptables -I {rule} 169.254.169.254/32"]),
-        ):
+    def test_the_metadata_service_is_rejected_for_every_account_but_root_before_the_fetch_and_any_consumer_command(self):
+        rule = "-m owner ! --uid-owner 0 -j REJECT"
+        ipv4 = [f"iptables -I OUTPUT -d {address} {rule}" for address in ("169.254.169.254", "169.254.170.2")]
+        for enabled, expected in ((True, [*ipv4, f"ip6tables -I OUTPUT -d fd00:ec2::254 {rule}"]), (False, ipv4)):
             with self.subTest(ipv6=enabled):
                 self.events.write_text("", encoding="utf-8")
                 (self.stub / "rules").unlink(missing_ok=True)
@@ -1110,8 +1101,8 @@ class PublicContentTests(unittest.TestCase):
     def test_the_script_has_no_credential_cloud_identifier_or_host(self):
         text = SCRIPT.read_text(encoding="utf-8")
         self.assertEqual(self.CLOUD_IDENTIFIER.findall(text), [])
-        # The well-known metadata address is the one address the script may name: it blocks it.
-        self.assertNotRegex(text.replace("169.254.169.254", ""), r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
+        # The script may name only the well-known metadata addresses: it blocks them.
+        self.assertNotRegex(re.sub(r"169\.254\.(?:169\.254|170\.2)\b", "", text), r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
         self.assertNotRegex(text, r"(?i)\b(?:token|secret|password|passwd)\s*=\s*['\"]?\w")
         self.assertNotIn("set -x", text)
 

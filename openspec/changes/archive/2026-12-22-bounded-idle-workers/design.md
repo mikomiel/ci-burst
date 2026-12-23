@@ -165,11 +165,10 @@ console text is published.
 
 The worker still leaves through the EXIT trap, which prints
 `bootstrap exiting rc=<n>`, runs `cleanup_token`, syncs and shuts down. The trap
-does not remove the registration file. The job path removes it in the
-straight-line code after the poll, so the claim-timeout path removes it with the
-same guarded command before it exits (`rm -f ... || echo "WARNING: ..."`). The
-guard keeps a failed removal from changing the exit status, and no job marker is
-printed for it.
+also removes the registration file with one guarded command
+(`rm -f ... || echo "WARNING: ..."`), so every ending removes it, including a setup
+step that fails after registration. The guard keeps a failed removal from changing
+the exit status, and no job marker is printed for it.
 
 A claim timeout exits 0. A window that ends on schedule is the designed outcome,
 so the exit marker must not read as a failure. The reader publishes the exit
@@ -306,7 +305,7 @@ rows it already reads, makes no new AWS call and takes no new credential.
 | A process of the job account outlives the one-job process | Finished attempt, even when the status and the message match. The bootstrap reads the capture only after the one-job process has exited. Same path. |
 | No task arrives before the deadline | `STEP claim-timeout`, the guarded registration-file removal, exit status 0, cleanup and shutdown. A job that is still waiting stays waiting, and the controller can launch a replacement after the grace. |
 | A poll hangs without a task | The claim deadline does not interrupt it. The job timeout and the instance lifetime end it, as they end a hung wait today. |
-| A Spot interruption notice arrives during the claim window | The watcher's existing retry signals the next `runner`-owned `forgejo-runner` process it finds, and a signalled poll is a finished attempt. A poll that starts after the notice can still receive a task before the signal lands, and the signal then ends that job. This change adds no stop condition for it, because handling Spot interruptions is a non-goal. |
+| A Spot interruption notice arrives during the claim window | The watcher's existing retry signals the next `runner`-owned `forgejo-runner` process it finds, and a signalled poll is a finished attempt. The watcher also sets a root-owned flag, and the bootstrap starts no poll once the flag exists. A claim timeout that is due first still ends the worker. |
 | Empty polls invalidate the registration (not observed: the live check kept one registration valid across repeated empty polls) | The next poll fails with something other than the empty result, so the loop ends as a failed attempt and the worker shuts down. The controller can then launch again, bounded by the slot limit and the allowance. |
 | Job output imitates the empty result | Rejected: the job account cannot open the capture by path or the runner's descriptors through `/proc`, a step's output is not the runner's output, the bootstrap reads the capture only after the one-job process has exited, and a surviving job process ends the loop. Tracing the runner is closed by the ptrace limit; without a confirmed limit the worker polls once. If a forged empty poll is still accepted, Forgejo gives the registration no further task, so the worker polls idle until the deadline (tasks 7.2 and 7.3). |
 | The ptrace limit cannot be set or confirmed | The bootstrap prints a warning and the worker polls once: an empty first poll is a claim timeout. |

@@ -195,10 +195,11 @@ python -m ci_burst close-intent --config deployment.toml --operation ID         
 python -m ci_burst close-intent --config deployment.toml --operation ID --apply  # ledger only
 ```
 
-Exit codes of these commands: `0` for a completed decision; `2` for a refusal
-(nothing was mutated), which includes a provider error that a command does not
-turn into a decision; `1` for a `launch_failed`, `uncertain`, `cleanup_failed`,
-`cleanup_degraded` or `prune_failed` decision and for an unexpected error. A
+Exit codes of these commands: `0` for a completed decision; `2` for a refusal,
+which includes a provider error that a command does not turn into a decision;
+`1` for a `launch_failed`, `uncertain`, `cleanup_failed`, `cleanup_degraded` or
+`prune_failed` decision and for an unexpected error. A refusal is not proof that
+nothing changed: `apply` records what it reconciles before it can refuse. A
 cleanup pass that refused at least one owned resource is `cleanup_degraded`.
 Every command prints one JSON document with stable reason codes. `plan`,
 `status` and `export` perform no cloud mutation and no ledger write; `apply` is
@@ -770,8 +771,8 @@ passing the matrix does not re-qualify a server the operator has not run.
 
 The image and template are operator-owned prerequisites. ci-burst launches a
 pinned template; it does not build images, configure networks or distribute
-registration credentials. The optional warm image is built by hand
-([warm-image.md](warm-image.md#manual-runbook)). A complete setup guide, with the
+registration credentials. A person builds the optional warm image with a script
+([warm-image.md](warm-image.md#runbook)). A complete setup guide, with the
 IAM role, SSM SecureString parameter, network choices and bootstrap, is
 [runner-setup.md](runner-setup.md). The controller refuses a template that is not
 usable:
@@ -828,17 +829,15 @@ names must satisfy this contract; a template whose `Placement` pins one zone
 makes the other candidates ineligible instead of overriding that pin.
 
 Changing the image or bootstrap means a new template version and a
-configuration change; an approved version is not edited in place.
+configuration change; an approved version is not edited in place. For a version that
+differs only in the image, `worker_image.py promote` makes that change and can undo it
+([warm-image.md § Canary and cutover](warm-image.md#canary-and-cutover)).
 
-No ci-burst command prunes the worker images made by hand, by the recipe in
-`deploy/runner/image/` or by the
-[manual warm-image runbook](warm-image.md#manual-runbook), or their
-launch-template versions. Their snapshot storage is billed and untracked, so
-tracked cost does not bound it (see
-[Cost tracking and the allowance](#cost-tracking-and-the-allowance)). Deleting a
-hand-built image, its snapshots or a template version is an operator decision;
-this guide gives no rule for it yet
-([#142](https://github.com/mikomiel/ci-burst/issues/142)).
+The controller never deletes a worker image. The snapshot storage of an image is
+billed and untracked, so tracked cost does not bound it (see
+[Cost tracking and the allowance](#cost-tracking-and-the-allowance)).
+[warm-image.md § Remove old images](warm-image.md#remove-old-images) owns the
+retention rule and the command that a person runs.
 
 ## Labels
 
@@ -1006,7 +1005,7 @@ completed or that the provider billed that amount.
 
 An operation settles once, when a reconcile observes its instance `terminated`.
 An instance that disappears before the provider retention window settles at a
-full configured lifetime at the price the launch was accepted at, or at the
+full stored lifetime at the price the launch was accepted at, or at the
 `MaxPrice` frozen in its request when no price was recorded (the configured
 maximum only for a row whose request carries none). That bound keeps the
 settlement inside the commitment the operation carried while unresolved; a raised
@@ -1655,17 +1654,9 @@ and names one reason:
 The command reads the open Spot requests first and then the instances, by client
 token and by ownership tags. A failed or incomplete read is an error with exit
 code `2` and closes nothing. The Spot request read needs
-`ec2:DescribeSpotInstanceRequests`, which the shipped scaling policy does not
-grant; without it the command ends with `AWS_REFUSED`. No other command uses it:
-
-```json
-{
-  "Sid": "ReadOpenSpotRequestsToCloseAnIntent",
-  "Effect": "Allow",
-  "Action": "ec2:DescribeSpotInstanceRequests",
-  "Resource": "*"
-}
-```
+`ec2:DescribeSpotInstanceRequests`, which no other command uses. A scaling
+identity whose attached policy predates that grant gets `AWS_REFUSED`: attach the
+current [scaling policy](../deploy/iam/scaling-policy.json).
 
 A closed operation is `terminal` with the detail `closed_no_instance`. It is
 charged for a full worker lifetime, because a worker can have run and left the
@@ -1678,8 +1669,8 @@ terminates it, because its expiry tag has passed.
 Use two routes, both machine identities; never copy a human login cache and
 never place credentials on a worker.
 
-- **Scaling identity**: read instance, template and Spot-price data; launch up
-  to the configured fleet size; create the ownership tags; request termination.
+- **Scaling identity**: read instance, template, Spot-price and Spot-request data;
+  launch up to the configured fleet size; create the ownership tags; request termination.
   It needs no IAM administration, image creation, VPC construction or secret
   access.
 - **Cleanup identity**: describe and terminate owned instances only. It must

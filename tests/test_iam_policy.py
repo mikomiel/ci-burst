@@ -8,6 +8,7 @@ guard are the ones a later edit could silently remove:
   ``iam:PassRole`` statement for one role, conditioned on
   ``iam:PassedToService = ec2.amazonaws.com``, and none changes or deletes a
   launch template version;
+* the scaling policy grants the EC2 calls that the controller makes, and no other;
 * the controller package never constructs an IAM client.
 
 Each checker also runs against a synthetic bad policy, so a green result means
@@ -17,6 +18,7 @@ the check can fail.
 import ast
 import copy
 import json
+import re
 import unittest
 from pathlib import Path
 
@@ -147,6 +149,38 @@ class SharedPolicyTests(unittest.TestCase):
                 self.assertTrue(iam_authority_problems({"Statement": [statement]}))
         with self.subTest(variant="two statements"):
             self.assertTrue(iam_authority_problems({"Statement": [good, copy.deepcopy(good)]}))
+
+
+class ScalingPolicyTests(unittest.TestCase):
+    def test_it_grants_exactly_the_ec2_calls_of_the_controller(self):
+        source = (PACKAGE / "aws.py").read_text(encoding="utf-8")
+        methods = set(re.findall(r'(?:"|client\.)((?:describe|get|run|terminate)_[a-z_]+)["(]', source))
+        calls = {"ec2:" + method.title().replace("_", "") for method in methods}
+        self.assertIn("ec2:RunInstances", calls)
+        granted = {action for s in statements(load(POLICY_DIR / "scaling-policy.json")) for action in actions(s)}
+        # A launch also creates tags and passes the worker role; neither is a call of its own.
+        self.assertEqual(granted, calls | {"ec2:CreateTags", "iam:PassRole"})
+
+
+class ImageBuildPolicyTests(unittest.TestCase):
+    READS = {"ec2:DescribeInstances", "ec2:DescribeImages", "ec2:DescribeLaunchTemplateVersions"}
+
+    def test_every_write_is_scoped_to_the_ownership_tag_or_a_named_resource(self):
+        for statement in statements(load(POLICY_DIR / "image-build-policy.json")):
+            with self.subTest(sid=statement["Sid"]):
+                if set(actions(statement)) <= self.READS or statement["Effect"] == "Deny":
+                    continue
+                keys = {key for test in statement.get("Condition", {}).values() for key in test}
+                tagged = any(key.endswith("Tag/ci-burst:image-deployment") for key in keys)
+                named = not any(resource == "*" or resource.endswith("/*") for resource in resources(statement))
+                self.assertTrue(tagged or named or statement["Sid"] == "UseTheBuilderNetwork")
+
+    def test_a_builder_cannot_get_an_instance_profile(self):
+        policy = load(POLICY_DIR / "image-build-policy.json")
+        deny = next(s for s in statements(policy) if s["Effect"] == "Deny")
+        self.assertEqual(deny["Action"], "ec2:RunInstances")
+        self.assertEqual(deny["Condition"], {"Null": {"ec2:InstanceProfile": "false"}})
+        self.assertNotIn("iam:PassRole", [action for s in statements(policy) for action in actions(s)])
 
 
 class ControllerHasNoIamClientTests(unittest.TestCase):

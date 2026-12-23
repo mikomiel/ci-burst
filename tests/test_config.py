@@ -352,12 +352,16 @@ class ConfigTests(unittest.TestCase):
                 self.assertIn(str(WORKER_LIFETIME_SECONDS), raised.exception.detail)
         load(write_config(self.root)).require_worker_lifetime()  # the shipped default is the bootstrap's value
 
-    def test_the_lifetime_matches_every_clock_in_the_worker_bootstrap(self):
+    def test_the_worker_bootstrap_ends_a_job_before_the_lifetime(self):
         bootstrap = (Path(__file__).resolve().parents[1] / "deploy" / "runner" / "bootstrap.sh").read_text()
         shutdown = re.findall(r"systemd-run --on-active=(\d+) --unit=runner-lifetime ", bootstrap)
-        job = re.findall(r"timeout --signal=TERM --kill-after=\d+ (\d+) ", bootstrap)
+        job_end = re.findall(r"^JOB_END_UPTIME_SECONDS=(\d+)$", bootstrap, re.MULTILINE)
+        kill_after = re.findall(r"timeout --signal=TERM --kill-after=(\d+) ", bootstrap)
         self.assertEqual(shutdown, [str(WORKER_LIFETIME_SECONDS)])
-        self.assertEqual(job, [str(WORKER_LIFETIME_SECONDS)])
+        # The shutdown timer starts after boot, so an uptime below the lifetime comes
+        # first. A minute is left for the marker and the clean-up.
+        self.assertEqual((len(job_end), len(kill_after)), (1, 1))
+        self.assertLessEqual(int(job_end[0]) + int(kill_after[0]) + 60, WORKER_LIFETIME_SECONDS)
 
     def test_missing_file(self):
         with self.assertRaises(ConfigRefusal) as raised:

@@ -6,11 +6,11 @@ The layer is optional. An operator who never runs it keeps the cold base image
 that [`deploy/runner/image/provision.sh`](../deploy/runner/image/provision.sh)
 builds, and nothing else in this repository changes.
 
-This document owns the [manual runbook](#manual-runbook) and the examples. The
-script is
-[`deploy/runner/image/warm-cache.sh`](../deploy/runner/image/warm-cache.sh); the
-image directory's [README](../deploy/runner/image/README.md) owns the base image
-and the rollout of any image; [runner-setup.md](runner-setup.md) links here.
+This document owns the [runbook](#runbook) and the examples. The layer is
+[`warm-cache.sh`](../deploy/runner/image/warm-cache.sh), and
+[`worker_image.py`](../deploy/runner/image/worker_image.py) builds the image from
+it. The image directory's [README](../deploy/runner/image/README.md) owns the base
+image and the rollout of any image; [runner-setup.md](runner-setup.md) links here.
 
 ## What it is and what it is not
 
@@ -21,8 +21,9 @@ and the rollout of any image; [runner-setup.md](runner-setup.md) links here.
   profile and no Forgejo token, creates no image, makes no provisioning call and
   ends at a marker. Its user data carries one presigned S3 URL that expires, and
   the script fetches the source archive through it. The URL is bearer access to
-  that archive, so treat it as a secret (the console tail masks it). You create
-  the image with the AWS CLI.
+  that archive, so treat it as a secret (the console tail masks it).
+  `worker_image.py` creates the image, with the credentials of the person who runs
+  it and never with those of the controller or a worker.
 - **A cache check, not a safety check.** A gate command that fails on a download
   tests that the cache serves the warm commands; the script itself does not forbid
   the network. It does not prove that the image is safe: it says nothing about
@@ -70,14 +71,15 @@ browsers](#playwright-browsers).
 
 ## Inputs
 
-`warm-cache.sh` reads environment variables, never the archive. Render them in
-front of the script ([step 3](#3-render-the-user-data)).
+`warm-cache.sh` reads environment variables, never the archive.
+`worker_image.py build warm` takes them from your environment and also requires
+`WARM_GATE_COMMAND`. It does not pass `WARM_SNAPSHOT_SECONDS`, so the default
+applies.
 
 | Variable | Required | Meaning |
 |---|---|---|
 | `WARM_SRC_URL` | yes | `https` URL of a `.tar.gz` source archive that the builder can fetch without credentials. |
 | `WARM_SRC_SHA256` | yes | The archive's sha256, 64 hex digits. The script refuses to run without it and stops when the fetched bytes differ. |
-| `WARM_SRC_OWNER` | no | A 12-digit account that the fetch sends as the `x-amz-expected-bucket-owner` header. A URL that signs that header needs it, and S3 then refuses the GET when another account owns the bucket. |
 | `WARM_COMMANDS` | yes | The warm commands, one per line. Blank lines and lines that start with `#` are ignored. At least one is required. |
 | `WARM_GATE_COMMAND` | no | One command that tests that the warm layer is enough, run after the warm commands in the same account, environment and network. The script does not forbid downloads: the command must, with its tool's offline switch ([Examples](#examples)). The script tests only the command's final exit status, so join steps that must all succeed with `&&`, never `;`. |
 | `WARM_LIFETIME_SECONDS` | no | Builder lifetime bound, 600 to 14400, default 5400. |
@@ -109,7 +111,7 @@ group ends with it, so a background process it started dies too.
    off. It is armed first, so no later step can leave a builder running.
 2. Refuses before any fetch or consumer command when the sha256 or the warm
    commands are missing or malformed. Then adds firewall rules that reject the
-   instance metadata addresses for the `runner` account, as the worker bootstrap
+   instance metadata addresses for every account except root, as the worker bootstrap
    does, and checks each rule, so no consumer command can read the user data and
    the archive URL in it; a rule that is not in place ends the build. DHCP
    renewals do not change firewall rules. A failure tail also shows the URL, or
@@ -133,8 +135,8 @@ group ends with it, so a background process it started dies too.
    lifetime timer can end the builder sooner.
 
 **Success** is the `IMAGE_READY` line. The script does not power the builder off,
-because you create the image from the running builder. The lifetime timer still
-ends the builder if you never do.
+because the image is created from the running builder. The lifetime timer still
+ends the builder if nobody does.
 
 **Failure** prints `WARM FAIL ...`, then up to 60 lines of the consumer log with
 every line prefixed by `  | `, holds for 300 seconds so the console can be read,
@@ -145,7 +147,7 @@ or printable ASCII with `?`, so no carriage return, escape sequence or Unicode
 line separator can start a console line of its own. Trust a line that is exactly
 `IMAGE_READY` and nothing that starts with `  | `.
 
-## Manual runbook
+## Runbook
 
 Every identifier below is a placeholder. Replace `<...>` with your own value.
 Never commit a real identifier, and never commit or log a presigned URL.
@@ -182,179 +184,72 @@ The URL ends up in the builder's user data, which anyone who can describe the
 instance attribute can read until the builder is gone. `cloud-init clean --logs`
 removes the saved copy on the builder, and the expiry bounds the rest.
 
-### 3. Render the user data
+### 3. Build the image
 
-Put the inputs in front of a short stub that unpacks the script, keeping
-`#!/bin/bash` on line 1. The `printf '%q'` form quotes any value, including a
-multi-line command list. The stub powers the builder off if it cannot unpack.
-
-```sh
-# The warm commands, one per line, and the optional offline gate. Replace them
-# with your own; see "Examples" below for each ecosystem.
-WARM_COMMANDS='uv sync --frozen'
-WARM_GATE_COMMAND='rm -rf .venv && UV_OFFLINE=1 uv sync --frozen'
-
-# The file holds the presigned URL: owner-only, and delete it after the launch.
-umask 077
-{
-  printf '#!/bin/bash\n'
-  printf 'export WARM_SRC_URL=%q\n' "$SRC_URL"
-  printf 'export WARM_SRC_SHA256=%q\n' "$SRC_SHA256"
-  printf 'export WARM_COMMANDS=%q\n' "$WARM_COMMANDS"
-  printf 'export WARM_GATE_COMMAND=%q\n' "$WARM_GATE_COMMAND"
-  # The script travels compressed, to fit the limit.
-  cat <<'STUB'
-d=$(mktemp --directory /run/warm-stub.XXXXXX) || { shutdown -h now; exit 1; }
-base64 --decode <<'WARM_PAYLOAD_END' | gunzip >"$d/warm-cache.sh" || { shutdown -h now; exit 1; }
-STUB
-  gzip -9n < deploy/runner/image/warm-cache.sh | base64
-  cat <<'STUB'
-WARM_PAYLOAD_END
-exec bash "$d/warm-cache.sh"
-STUB
-} > user-data.sh
-bash -n user-data.sh
-# EC2 refuses user data of 16384 bytes or more. An oversized file is removed,
-# so the launch below fails instead of sending it; the check returns nonzero.
-if [ "$(wc -c < user-data.sh)" -ge 16384 ]; then
-  echo "user data too large: move commands into the archive" >&2
-  rm -f user-data.sh
-  false
-fi
-```
-
-The rendered file begins like this, with your own values in place of the
-placeholders:
-
-```text
-#!/bin/bash
-export WARM_SRC_URL=<presigned-url>
-export WARM_SRC_SHA256=<source-sha256>
-export WARM_COMMANDS=<warm-commands>
-export WARM_GATE_COMMAND=<gate-command>
-```
-
-EC2 user data is limited to 16 KB before base64 encoding. The script travels
-gzip-compressed and base64-encoded, about 8 KB, and a presigned URL is often 1.5
-to 2.5 KB, which leaves about 5 KB for the stub and the commands. Put the command lists in scripts inside the source archive, where
-the digest covers them, and keep the inputs to one line each:
+Run the script from a checkout, with your own AWS credentials (`--profile`).
+[`deploy/iam/image-build-policy.json`](../deploy/iam/image-build-policy.json) is an
+example of the rights it needs. An administrator applies such a policy to the person
+who builds; the controller and the worker get none of these rights.
 
 ```sh
-WARM_COMMANDS='bash warm.sh'
-WARM_GATE_COMMAND='bash warm-gate.sh'
-```
+# The warm commands, one per line, and the offline gate. Replace them with your
+# own; see "Examples" below for each ecosystem.
+export WARM_COMMANDS='uv sync --frozen'
+export WARM_GATE_COMMAND='rm -rf .venv && UV_OFFLINE=1 uv sync --frozen'
+export WARM_SRC_URL="$SRC_URL" WARM_SRC_SHA256="$SRC_SHA256"
 
-### 4. Launch the builder from the base image
-
-Use the current worker image as `<base-image-id>`: the layer is added to it. The
-builder must terminate on shutdown and delete its storage on termination, or a
-failed build leaves a stopped instance and a volume behind. Launch it without an
-instance profile: the script needs no cloud credential, and without a role the
-metadata service has none to give to the warm commands.
-
-```sh
-# One on-demand instance of the worker architecture, in a subnet that can reach
-# the archive URL and the package hosts your commands download from.
-aws ec2 run-instances \
-  --image-id <base-image-id> \
+# Use the deployment TOML that the controller uses. The subnet must reach the
+# archive URL and the package hosts your commands download from.
+uv run python deploy/runner/image/worker_image.py \
+  --config <deployment.toml> --profile <your-profile> \
+  build warm \
   --instance-type <instance-type> \
   --subnet-id <subnet-id> \
-  --security-group-ids <security-group-id> \
-  --instance-initiated-shutdown-behavior terminate \
-  --block-device-mappings '[{"DeviceName":"<root-device-name>","Ebs":{"DeleteOnTermination":true,"VolumeSize":<size-gib>,"VolumeType":"gp3"}}]' \
-  --metadata-options HttpTokens=required,HttpPutResponseHopLimit=1 \
-  --user-data file://user-data.sh \
-  --tag-specifications 'ResourceType=instance,Tags=[{Key=Name,Value=warm-image-builder}]' \
-  --query 'Instances[0].InstanceId' --output text
-# Remove the rendered user data now: it holds the presigned URL.
-rm -f user-data.sh
+  --security-group-id <security-group-id> \
+  --volume-gib <size-gib>
 ```
 
-Size the volume for the base image, the extracted source and the cache. The
-script's own timer, `WARM_LIFETIME_SECONDS`, bounds the builder's lifetime even
-if a command hangs.
+The command:
 
-### 5. Watch the console for the marker
+1. takes the image of the pinned `aws.launch_template_version` as the base
+   (`--base-image` names another one);
+2. terminates a builder that a killed run left, then launches one on-demand builder
+   without an instance profile. The builder terminates on shutdown and its storage is
+   deleted with it;
+3. reads the serial console, which can lag by some minutes, until it shows
+   `WARM ok gate`, `WARM_SOURCE_SHA256` with your digest, and `IMAGE_READY`. Each must
+   be a whole line. A kernel or `cloud-init[...]:` prefix is accepted, because the
+   direct copy to the serial port can stop when the login prompt starts;
+4. creates the image, waits until it is available, and terminates the builder;
+5. adds a launch-template version: a copy of the pinned version with only the image
+   changed. It prints the number. **No worker uses that version yet.**
 
-```sh
-# Poll the serial console for up to about an hour. The console lags the builder by
-# a few minutes. Stop only on the whole IMAGE_READY line or on a failure line:
-# every failure, including a refusal, prints "warm exiting rc=". A line can carry
-# the cloud-init prefix, for example "[  279.87] cloud-init[671]: IMAGE_READY".
-P='^(\[ *[0-9.]+\] )?(cloud-init\[[0-9]+\]: )?'
-for _ in $(seq 1 120); do
-  aws ec2 get-console-output --instance-id <builder-instance-id> --latest --output text \
-    | grep -E "${P}(warm exiting rc=|WARM FAIL|IMAGE_READY\$)" && break
-  sleep 30
-done
-# After IMAGE_READY, read the digest line the script prints just above it.
-aws ec2 get-console-output --instance-id <builder-instance-id> --latest --output text \
-  | grep -E "${P}WARM_SOURCE_SHA256 "
-```
+A failure or an interrupt terminates the builder and removes an unfinished image. The
+script prints the end of the console when it sees there that the recipe failed, or when
+the builder stops or the wait times out before the result is complete. Fix the cause
+and run the command again: it starts from nothing. If the script itself is killed, the lifetime timer ends the builder, and the
+next run terminates it at once.
 
-- `IMAGE_READY` is the only signal to create an image. The line above it,
-  `WARM_SOURCE_SHA256 <digest>`, must equal `$SRC_SHA256`.
-- `warm exiting rc=` or `WARM FAIL` means no image: a refusal prints
-  `warm: refused: ...` and a failure prints the framed tail. Fix the commands or the
-  source, and start again from step 1. The builder holds for 300 seconds and
-  powers itself off.
-- The console keeps a bounded tail, so read the framed tail soon after a failure.
-- The script copies its output to the serial port, and cloud-init copies it to
-  the console with its own prefix. When the serial login prompt starts, the
-  copy to the port can fail with `tee: /dev/ttyS0: Input/output error`. From
-  then on every line appears only with the cloud-init prefix, which the pattern
-  above accepts. The build is not affected.
+The script allows one command at a time for one configuration file, with a
+lock on that file. The lock works on one host only, and a `build` terminates every
+builder of its deployment, so do not build for one deployment from two hosts.
 
-### 6. Create the image, tagged with the source digest
+The image and its snapshot carry two tags. `ci-burst:image-deployment` marks the owner
+for [cleanup](#remove-old-images). `warm-source-sha256` names the archive, and so the
+lockfiles, that the layer was built from.
 
-Create the image while the builder is still running; the snapshot window is the
-time you have. `--no-reboot` keeps the builder up, and the script synced before it
-printed the marker.
-
-```sh
-aws ec2 create-image \
-  --instance-id <builder-instance-id> \
-  --name "ci-burst-worker-warm-<YYYYMMDD-HHMM>" \
-  --description "ci-burst worker: base image plus warm cache" \
-  --no-reboot \
-  --tag-specifications \
-    "ResourceType=image,Tags=[{Key=warm-source-sha256,Value=$SRC_SHA256}]" \
-    "ResourceType=snapshot,Tags=[{Key=warm-source-sha256,Value=$SRC_SHA256}]" \
-  --query ImageId --output text
-aws ec2 wait image-available --image-ids <new-image-id>
-# The builder has served its purpose. Termination also removes its volume.
-aws ec2 terminate-instances --instance-ids <builder-instance-id>
-```
-
-The `warm-source-sha256` tag is the traceability record: it names the archive, and
-so the lockfiles, that the layer was built from. Record the base image id beside
-it in your own deployment notes.
-
-If your tagging policy limits the tag keys allowed on create (for example with
-`aws:TagKeys`), AWS refuses the whole `create-image` call when this key is not on
-the list. Add the key to the policy, or put the digest in `--description` and keep
-only the allowed tags.
-
-### 7. Publish a launch-template version
-
-```sh
-# A new version from the current one with only the image changed. The user data,
-# the instance profile and every other setting stay as they are.
-aws ec2 create-launch-template-version \
-  --launch-template-id <launch-template-id> \
-  --source-version <current-version> \
-  --version-description "warm image <source-sha256-prefix>" \
-  --launch-template-data '{"ImageId":"<new-image-id>"}'
-```
-
-Do not change the default version, and do not move the deployment configuration
-yet. ci-burst pins a numeric `launch_template_version`, so the controller keeps
-using the version it is configured with.
+EC2 limits user data to 16 KB. The script travels compressed, about 6 KB, and a
+presigned URL is often 1.5 to 2.5 KB. When the limit is exceeded the command refuses
+before the launch: put the command lists in scripts inside the source archive, where
+the digest covers them, and keep the inputs to one line each, for example
+`WARM_COMMANDS='bash warm.sh'`.
 
 ### Canary and cutover
 
-Before the move, run a canary: it is an operator obligation, and the controller
-does not enforce it or check for its evidence.
+Before the move, run a canary: it is an operator obligation. The controller does not
+enforce it or check for its evidence, and `promote` does not either: the image rights
+can show that an instance existed, not that it ran a job. Write the evidence of steps
+2 and 3 into the note about the promotion.
 
 1. Launch the image of the new version from a separate test launch template, with a test-only bootstrap, instance profile, registration scope and labels that no production job targets, and run a job from a test
    repository through it. Do not launch the new version itself for the
@@ -366,13 +261,68 @@ does not enforce it or check for its evidence.
    [pilot toolchain checks](pilot-checklist.md#1-image-and-template) as the job
    user in the isolated canary.
 3. Compare job duration for the same jobs on the cold and the warm version, and
-   record it. Only then move the pin: set the deployment configuration's
-   `launch_template_version` to the new version, as the rollout in the image README
-   describes.
-4. After cutover, repeat the toolchain checks as the job user on a newly
-   launched worker ([Build](../deploy/runner/image/README.md#build) step 5).
+   record it. Only then move the pin, on the host where the controller reads the TOML:
 
-Moving the version back is the rollback.
+   ```sh
+   uv run python deploy/runner/image/worker_image.py \
+     --config <deployment.toml> --profile <your-profile> \
+     promote <new-version>
+   ```
+
+   The next controller pass uses the new version. If a tool generates the TOML,
+   make the same change in its source, or the tool moves the pin back.
+4. After cutover, repeat the toolchain checks as the job user on a newly
+   launched worker ([Build](../deploy/runner/image/README.md#build) step 3).
+
+`promote` refuses when:
+
+- the launch-template data of the new version differs from the pinned version in
+  anything except the image. It names the fields and never prints a value;
+- the image is not available or has no tag `ci-burst:image-deployment=<deployment>`;
+- a zone candidate has its own `launch_template_version`. Such a deployment needs one
+  new version for each pin: check and move the pins by hand.
+
+It changes only the number in the `launch_template_version` line, and records the old
+and the new number in one comment line above it, `# worker_image.py promoted <old> to
+<new>`. It replaces the file in one step, with its owner and mode kept, so the pin and
+the way back always agree. It prints the command to go back:
+
+```sh
+uv run python deploy/runner/image/worker_image.py \
+  --config <deployment.toml> promote <previous-version> --rollback
+```
+
+The rollback makes no AWS request and removes the comment. It undoes only the last promotion, and it refuses
+when someone moved the pin after that promotion. Workers that already run keep their
+image until they end.
+
+### Remove old images
+
+Each image has a snapshot whose storage is billed and which ci-burst does not track.
+The retention rule is: keep the image of every version that the deployment TOML pins
+(`aws.launch_template_version` and each zone's own `launch_template_version`), keep
+the image you would roll back to, and keep the newest few. The command keeps the image
+from before the last `promote` by itself.
+
+```sh
+# List what would go. Name one more version to keep with --pin; repeat it for more.
+uv run python deploy/runner/image/worker_image.py \
+  --config <deployment.toml> --profile <your-profile> \
+  prune --keep 3 --pin <version>
+# The same with --apply deletes the listed images and their snapshots.
+```
+
+- Use the TOML that the controller uses now. The command reads the pins from it and
+  refuses when a pinned version does not exist or names no literal image.
+- Only images with the tag `ci-burst:image-deployment=<deployment>` are deleted. To
+  hand over an image that you made by hand, put that tag on the image and on its
+  snapshots.
+- `--keep` counts available images. An image that a killed build left goes with the
+  other old ones.
+- Launch-template versions stay: they cost nothing. A version whose image was deleted
+  cannot launch, so do not pin it again.
+- The command names each snapshot that AWS did not delete and exits with 1. Delete
+  those by hand, because the image that led to them is gone.
 
 ## Examples
 

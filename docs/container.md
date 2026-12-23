@@ -302,8 +302,17 @@ container mount: the container writes
 `/var/lib/ci-burst/export/ci-burst.prom`, and two `ExecStartPost` lines stage it
 beside the collector's file and rename it into place. A rename inside one
 directory is atomic, so a scrape sees either the previous sample set or the new
-one. Point both lines at your collector's directory if it is not
+one. The first line uses the host's `python3` and publishes only a regular file of
+at most 1 MiB. A missing or refused file fails the unit and leaves the previous
+published file in place. Point both lines at your collector's directory if it is not
 `/var/lib/prometheus/node-exporter`.
+
+After a release changes this unit, the refresh run that promotes it logs
+`units_drift` on a host that still has the old one, and `deployment-state.json`
+lists the unit under `drift`. Repeat the `install` and `systemctl daemon-reload`
+commands above; the next refresh run removes it from that list. The `install`
+replaces your own edits of the unit, so keep a different collector directory in a
+systemd drop-in that clears and sets `ExecStartPost`.
 
 Install only the reap unit and timer on the independent cleanup host:
 

@@ -10,6 +10,14 @@
 # directory, which is atomic: a scrape either sees the previous sample set or
 # the new one, never a torn file.
 #
+# The publish step accepts only a regular file of at most 1 MiB, and it follows
+# no link below the state directory. It opens the file once, then checks and reads
+# that open file, so the file it checked is the file it publishes. A missing or
+# refused file fails the unit, and the previous published file stays in place. The
+# step is inline Python because no single standard tool makes all these checks on
+# one open file, and a separate script would be one more file to install. The
+# refresh unit also needs the host's python3.
+#
 # The state directory is the only writable host path. The ledger is opened
 # read-only and is never created, migrated or replaced by this command.
 #
@@ -37,6 +45,19 @@ ExecStart=/usr/bin/podman run --rm --replace --init --network ci-burst --name ci
     --volume /etc/ci-burst/aws-scaling:/etc/ci-burst/aws:ro \
     localhost/ci-burst:latest export --config /etc/ci-burst/deployment.toml \
         --metrics-file /var/lib/ci-burst/export/ci-burst.prom
-ExecStartPost=/usr/bin/install -m 0644 /var/lib/ci-burst/export/ci-burst.prom /var/lib/prometheus/node-exporter/.ci-burst.prom.new
+ExecStartPost=/usr/bin/python3 -I -c 'import os, pathlib, stat, sys; \
+    limit = 1024 * 1024; \
+    directory, name, staged = sys.argv[1:]; \
+    parent = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW); \
+    source = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent); \
+    stat.S_ISREG(os.fstat(source).st_mode) or sys.exit("metrics file refused: not a regular file"); \
+    content = open(source, "rb").read(limit + 1); \
+    len(content) <= limit or sys.exit("metrics file refused: larger than 1 MiB"); \
+    pathlib.Path(staged).unlink(missing_ok=True); \
+    target = open(staged, "xb"); \
+    os.fchmod(target.fileno(), 0o644); \
+    target.write(content); \
+    target.close()' \
+    /var/lib/ci-burst/export ci-burst.prom /var/lib/prometheus/node-exporter/.ci-burst.prom.new
 ExecStartPost=/usr/bin/mv -f /var/lib/prometheus/node-exporter/.ci-burst.prom.new /var/lib/prometheus/node-exporter/ci-burst.prom
 ExecStopPost=-/usr/bin/podman rm --force --ignore --time 5 ci-burst-export

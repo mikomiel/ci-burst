@@ -112,17 +112,16 @@ npm run check:spec
 Python source tests, four modules at once, and the workflow-policy tests.
 Validation CI is read-only and uses no cloud credentials or billable
 operations; it does not prove a live Forgejo/AWS integration. Separate
-trusted-default-branch workflows can publish the Gandalf-backed `review`
-status and merge eligible ordinary PRs after maintainer-controlled activation.
-They never execute PR-head code with a write token. See
-[review, merge and activation](CONTRIBUTING.md#review-and-merge).
+trusted-default-branch workflows publish the Gandalf-backed `review` status and
+merge eligible ordinary PRs. They never execute PR-head code with a write token.
+See [review, merge and activation](CONTRIBUTING.md#review-and-merge).
 
 ## Contributing and security
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md) and
 [SECURITY.md](SECURITY.md). GitHub is the sole source/PR surface. Changes use
-protected-main pull requests; controlled automated merging is not active merely
-because this policy exists.
+protected-main pull requests. A person merges every change outside the ordinary
+paths.
 
 License: [GPL-3.0-only](LICENSE). Copyright (C) 2026 ci-burst contributors.
 No affiliation with Forgejo or Amazon Web Services is implied.

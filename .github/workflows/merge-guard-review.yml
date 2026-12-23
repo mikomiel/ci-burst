@@ -1,0 +1,38 @@
+# Publishes the required `review` status with merge-guard.
+# It checks out only the default branch and reads reviews and checks from the API.
+name: merge-guard review
+
+on:
+  workflow_run:
+    # The workflows of this repository that run on a pull request. CodeQL is not one of them: when it
+    # finishes last, the merge waits for the next event or schedule.
+    workflows: [CI, review relay]
+    types: [completed]
+  schedule:
+    - cron: '*/5 * * * *'
+
+permissions:
+  contents: read
+  pull-requests: read
+  checks: read
+  statuses: write
+
+concurrency:
+  group: merge-guard-review
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    # The switch between the two automations. Unset means the previous one.
+    if: vars.MERGE_GUARD_ACTIVE == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: mikomiel/merge-guard@0e53a155181005cf7e383722e035069303cd9a30 # v0.9.0
+        with:
+          mode: review
+          token: ${{ github.token }}

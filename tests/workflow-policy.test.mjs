@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
@@ -72,6 +72,93 @@ test('merger only wakes from trusted workflow completion or its sweep', () => {
   const w = workflow('automerge.yml');
   assert.deepEqual(Object.keys(w.on).sort(), ['schedule', 'workflow_run']);
   assert.ok(w.on.workflow_run.workflows.includes('review-gate'));
+});
+
+test('the switch lets exactly one gate and one merger run', () => {
+  const condition = (name, job) => workflow(name).jobs[job].if;
+  assert.equal(condition('review-gate.yml', 'publish-review'), "vars.MERGE_GUARD_ACTIVE != 'true'");
+  assert.equal(condition('automerge.yml', 'merge'), "vars.MERGE_GUARD_ACTIVE != 'true'");
+  assert.equal(condition('merge-guard-review.yml', 'gate'), "vars.MERGE_GUARD_ACTIVE == 'true'");
+  assert.equal(condition('merge-guard-merge.yml', 'merge'), "vars.MERGE_GUARD_ACTIVE == 'true'");
+});
+
+for (const [file, id, mode, sources, cron, permission] of [
+  ['merge-guard-review.yml', 'gate', 'review', ['CI', 'review relay'], '*/5 * * * *',
+    { contents: 'read', 'pull-requests': 'read', checks: 'read', statuses: 'write' }],
+  ['merge-guard-merge.yml', 'merge', 'merge', ['merge-guard review'], '17,47 * * * *',
+    { contents: 'write', 'pull-requests': 'write', issues: 'write', checks: 'read', actions: 'read', statuses: 'read' }],
+]) {
+  test(`${file}: merge-guard runs only from the default branch and a full pin`, () => {
+    const w = workflow(file);
+    assert.deepEqual(Object.keys(w).sort(), ['concurrency', 'jobs', 'name', 'on', 'permissions']);
+    assert.deepEqual(Object.keys(w.on).sort(), ['schedule', 'workflow_run']);
+    assert.deepEqual(w.on.workflow_run, { workflows: sources, types: ['completed'] });
+    assert.deepEqual(w.on.schedule, [{ cron }]);
+    assert.deepEqual(w.permissions, permission);
+    assert.equal(w.concurrency['cancel-in-progress'], false);
+    assert.deepEqual(Object.keys(w.jobs), mode === 'merge' ? ['merge', 'release'] : ['gate']);
+    const job = w.jobs[id];
+    assert.deepEqual(
+      Object.keys(job).sort(),
+      ['if', ...(mode === 'merge' ? ['outputs'] : []), 'runs-on', 'steps', 'timeout-minutes'],
+    );
+    assert.equal(job['runs-on'], 'ubuntu-24.04');
+    assert.ok(job['timeout-minutes'] <= 10);
+    const [checkout, execute, ...unexpected] = job.steps;
+    assert.deepEqual(unexpected, []);
+    assert.match(checkout.uses, /^actions\/checkout@[a-f0-9]{40}$/);
+    assert.deepEqual(checkout.with, { ref: defaultBranch, 'persist-credentials': false });
+    assert.match(execute.uses, /^mikomiel\/merge-guard@[a-f0-9]{40}$/);
+    assert.deepEqual(execute.with, { mode, token: '${{ github.token }}' });
+  });
+}
+
+test('both merge-guard workflows run one commit', () => {
+  // The gate and the merger must apply the same rules. The pin itself is not written here.
+  const pin = (name, job) => workflow(name).jobs[job].steps[1].uses;
+  assert.equal(pin('merge-guard-review.yml', 'gate'), pin('merge-guard-merge.yml', 'merge'));
+});
+
+test('every workflow that wakes merge-guard exists', () => {
+  // GitHub ignores an unknown name in `workflow_run` without an error, so a rename would go unnoticed.
+  const files = readdirSync(resolve(root, '.github/workflows')).filter((name) => name.endsWith('.yml'));
+  const names = files.map((name) => workflow(name).name);
+  for (const file of ['merge-guard-review.yml', 'merge-guard-merge.yml']) {
+    for (const source of workflow(file).on.workflow_run.workflows) assert.ok(names.includes(source), source);
+  }
+});
+
+test('the merge-guard release call needs a landed merge', () => {
+  const { merge, release } = workflow('merge-guard-merge.yml').jobs;
+  assert.deepEqual(merge.outputs, { merged: '${{ steps.gate.outputs.merged }}' });
+  assert.equal(merge.steps[1].id, 'gate');
+  assert.deepEqual(release, {
+    needs: 'merge',
+    if: "needs.merge.outputs.merged == 'true'",
+    uses: './.github/workflows/release-please.yml',
+    secrets: 'inherit',
+    permissions: { contents: 'write', 'pull-requests': 'write' },
+  });
+});
+
+test('the review relay holds no permission and wakes on a new base', () => {
+  const w = workflow('review-relay.yml');
+  assert.equal(w.name, 'review relay');
+  assert.deepEqual(w.on, {
+    pull_request: {
+      branches: ['main'],
+      types: ['opened', 'reopened', 'synchronize', 'ready_for_review', 'converted_to_draft', 'closed', 'edited'],
+    },
+    pull_request_review: { types: ['submitted', 'edited', 'dismissed'] },
+  });
+  assert.deepEqual(w.permissions, {});
+  assert.deepEqual(Object.keys(w.jobs), ['relay']);
+  assert.deepEqual(Object.keys(w.jobs.relay).sort(), ['if', 'runs-on', 'steps', 'timeout-minutes']);
+  assert.equal(
+    w.jobs.relay.if,
+    "github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.base",
+  );
+  assert.deepEqual(w.jobs.relay.steps, [{ run: 'echo "Pull request or review event received"' }]);
 });
 
 test('the release workflow is called only when the merge landed', () => {

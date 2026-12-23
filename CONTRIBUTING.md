@@ -85,6 +85,27 @@ dependency/packaging definitions are not admitted. New ordinary areas require a
 reviewed policy change and tests. Both rename endpoints count; an incomplete
 file list cannot clear the guard.
 
+### The merge automation switch
+
+The repository variable `MERGE_GUARD_ACTIVE` selects the merge automation.
+Exactly one of the two runs:
+
+| Value | Workflows | Policy |
+|---|---|---|
+| unset, or not `true` | `review-gate`, `automerge` | `scripts/pr_policy.py` |
+| `true` | `merge-guard review`, `merge-guard merge` | `.github/merge-guard.toml` |
+
+Only the maintainer changes the variable. Both policies have the same ordinary
+paths. With `true`, two rules differ from the text above:
+
+- Every approval, also one from a maintainer, must end with the line
+  `Reviewed-Head: <full head SHA>` and must not be edited later. A new head needs
+  a new approval, and so does a change of the base branch.
+- The release pull request has no exemption. It needs an approval too.
+
+When the policy changes, change both files until the previous automation is
+removed.
+
 ### Status freshness and failure behavior
 
 A commit status is a stored assertion, not an atomic live review query.

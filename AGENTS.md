@@ -3,8 +3,9 @@
 ci-burst is a small controller that adds AWS Spot runners while one Forgejo
 repository has queued jobs. Licence: GPL-3.0-only. GitHub is the only
 writable source and pull-request surface; the target branch is `main`.
-Non-goals: another scheduler, a dashboard, a provider plugin framework, a
-dependency on a private platform.
+Non-goals: another scheduler, a web service in the product, a provider plugin
+framework, a dependency on a private platform. A generated page that something
+outside the product serves is not such a service.
 
 ## Checks
 
@@ -51,6 +52,8 @@ npm run check:spec
 
 - Use a task branch and one focused pull request. Keep one writer per branch
   and worktree. Preserve unrelated work.
+- An agent may read the operator panel and run a settings preview. Applying a
+  setting needs the operator's decision for that change.
 - Do not push to protected `main` and do not rewrite published history.
 - Required CI and the independent review must describe the exact current
   head. A new commit needs fresh CI and a fresh review.

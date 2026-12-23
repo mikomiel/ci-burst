@@ -195,10 +195,11 @@ python -m ci_burst close-intent --config deployment.toml --operation ID         
 python -m ci_burst close-intent --config deployment.toml --operation ID --apply  # ledger only
 ```
 
-Exit codes of these commands: `0` for a completed decision; `2` for a refusal
-(nothing was mutated), which includes a provider error that a command does not
-turn into a decision; `1` for a `launch_failed`, `uncertain`, `cleanup_failed`,
-`cleanup_degraded` or `prune_failed` decision and for an unexpected error. A
+Exit codes of these commands: `0` for a completed decision; `2` for a refusal,
+which includes a provider error that a command does not turn into a decision;
+`1` for a `launch_failed`, `uncertain`, `cleanup_failed`, `cleanup_degraded` or
+`prune_failed` decision and for an unexpected error. A refusal is not proof that
+nothing changed: `apply` records what it reconciles before it can refuse. A
 cleanup pass that refused at least one owned resource is `cleanup_degraded`.
 Every command prints one JSON document with stable reason codes. `plan`,
 `status` and `export` perform no cloud mutation and no ledger write; `apply` is
@@ -1004,7 +1005,7 @@ completed or that the provider billed that amount.
 
 An operation settles once, when a reconcile observes its instance `terminated`.
 An instance that disappears before the provider retention window settles at a
-full configured lifetime at the price the launch was accepted at, or at the
+full stored lifetime at the price the launch was accepted at, or at the
 `MaxPrice` frozen in its request when no price was recorded (the configured
 maximum only for a row whose request carries none). That bound keeps the
 settlement inside the commitment the operation carried while unresolved; a raised

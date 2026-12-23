@@ -91,7 +91,7 @@ that sets the version.
 | `make`, `gcc`, `libc6-dev` (so that `gcc` can link) | package (Debian apt) | not pinned | 67; link check 230-237 |
 | `podman` and the Quadlet generator `/usr/libexec/podman/quadlet` | package (Debian apt) | not pinned | 67; Quadlet check 223-229 |
 | `python3` and its `yaml` module (`python3-yaml`); no `pip` ([warm-image.md](../../../docs/warm-image.md#pip)) | package (Debian apt) | not pinned | 68 |
-| `aws` (`awscli`), `iptables`; the bootstrap uses both as root | package (Debian apt) | not pinned | 68 |
+| `aws` (`awscli`), and `iptables` with `ip6tables` (package `iptables`); the bootstrap uses them as root | package (Debian apt) | not pinned | 68 |
 | `postgres` and `initdb` in `/usr/lib/postgresql/*/bin/`, not on `PATH`; `psql` | package (Debian apt); `psql` arrives as a dependency of `postgresql-17` | major version 17 in the package name, minor version not pinned | 69; checks 204-205, 214-222 |
 | `Xvfb` (`xvfb`); not `xvfb-run`, which needs `xauth`, and the recipe installs no recommended package | package (Debian apt) | not pinned | 69 |
 | `ca-certificates`, `zlib1g`, fonts (`fonts-*`, `xfonts-scalable`) and shared libraries (`lib*`) for a browser; no browser is installed | package (Debian apt) | not pinned | 66, 69-75 |

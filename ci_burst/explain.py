@@ -19,7 +19,7 @@ DECISIONS = {
 #: Replaces the decision's pair while the ledger holds a launch with no instance: apply resumes it before admission.
 UNRESOLVED_LAUNCH = (
     "apply handles an unresolved launch first: unless it finds that instance, it sends the launch again, which can "
-    "start a worker, or refuses, and admits no new worker.",
+    "start a worker, or refuses, and admits no new worker. It refuses before that if the configuration is not qualified.",
     'Run status; for an operation in state intent or uncertain, see "Close an unresolved launch" in docs/operations.md.',
 )
 
@@ -35,9 +35,9 @@ REASONS = {
     "awaiting_claim": ("Recently launched workers already cover the waiting jobs.", "Wait up to controller.claim_grace_seconds."),
     "recent_launches_futile": ("Recent workers ended without registering, so launches are held.", "Read the export events and fix the worker bootstrap; see Futile launch hold in docs/operations.md."),
     "template_unusable": ("A configured launch template version cannot be used.", "Fix the version that the template code below names."),
-    "template_bootstrap_missing": ("The pool's launch template has no user data.", "Publish the bootstrap to that template version."),
+    "template_bootstrap_missing": ("The pool's launch template has no user data.", "Publish a new template version with the bootstrap, then pin it."),
     "template_placement_mismatch": ("The launch template pins another availability zone.", "Make the template zone and the configured zone agree."),
-    "spot_price_unavailable": ("No Spot price could be read for a pool.", "Read the AWS code beside it; check that the zone offers the type."),
+    "spot_price_unavailable": ("No Spot price could be read for a pool.", "Check that the zone offers the type; if an AWS code is listed too, follow that one."),
     "spot_price_stale": ("The Spot price is older than aws.price_max_age_seconds.", "Run again; if it repeats, check provider latency and the host clock."),
     "spot_price_wrong_scope": ("The Spot price answer is for another zone or type.", "Run again; report it if it repeats."),
     "spot_price_above_cap": ("The Spot price is above aws.max_spot_price.", "Wait, add pools, or let the operator raise the cap."),
@@ -99,9 +99,9 @@ REASONS = {
     "WRITER_LOCKED": ("Another ci-burst process holds the writer lock.", "Wait for it to finish."),
     "QUEUE_SEEN_UNWRITABLE": ("The queue-wait record cannot be written.", "Check permissions and space beside the ledger."),
     "TEMPLATE_NOT_FOUND": ("The configured launch template version does not exist.", "Fix the template name or version."),
-    "TEMPLATE_IMAGE_NOT_LITERAL": ("The template does not name a literal image id.", "Publish a version with an ami- id."),
-    "TEMPLATE_INSTANCE_TYPE_MISSING": ("The template names no instance type.", "Publish a version with an instance type."),
-    "TEMPLATE_SHUTDOWN_NOT_TERMINATE": ("The template does not terminate on shutdown.", "Set the shutdown behaviour to terminate."),
+    "TEMPLATE_IMAGE_NOT_LITERAL": ("The template does not name a literal image id.", "Publish a new version with an ami- id, then pin it."),
+    "TEMPLATE_INSTANCE_TYPE_MISSING": ("The template names no instance type.", "Publish a new version with an instance type, then pin it."),
+    "TEMPLATE_SHUTDOWN_NOT_TERMINATE": ("The template does not terminate on shutdown.", "Publish a new version that terminates on shutdown, then pin it."),
     "AWS_SDK_UNAVAILABLE": ("boto3 is not installed.", "Install the runtime dependency."),
     "AWS_CREDENTIALS_UNAVAILABLE": ("No usable AWS credential was found.", "Check aws.profile and the machine identity."),
     "AWS_SETUP_FAILED": ("The AWS client could not be built.", "Check the profile and Region settings."),

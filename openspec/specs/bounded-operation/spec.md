@@ -659,8 +659,9 @@ The admission commitment MUST be tracked spend plus, for every non-terminal
 operation, its worst-case remaining cost and its admitted buffer. Remaining
 cost MUST be priced at no less than the accepted price and the frozen
 `MaxPrice`, at the admitted incidental rate, over its durable lifetime. An
-operation the upgrade marked as backfilled MUST keep its stored reservation
-as a floor; a normally admitted operation MUST NOT be floored.
+operation the upgrade marked as backfilled, or whose stored request does not
+have its stored hash, MUST keep its stored reservation as a floor; any other
+operation MUST NOT be floored.
 
 #### Scenario: The allowance admits fewer workers than the free slots
 - **WHEN** the window's commitment plus one worst-case worker exceeds the allowance
@@ -672,6 +673,11 @@ as a floor; a normally admitted operation MUST NOT be floored.
 - **THEN** its remaining commitment stays at the accepted price or the frozen request ceiling
 - **AND** a lowered configured incidental rate or buffer does not change it
 - **AND** the lowered ceiling cannot make another worker look affordable on the shortfall
+
+#### Scenario: The stored request of a live worker is damaged
+- **WHEN** the stored request of an outstanding operation does not have its stored hash and the configured maximum price is lowered
+- **THEN** the operation commits no less than its stored reservation
+- **AND** the damage does not make another worker affordable
 
 #### Scenario: A cost setting is edited while a worker is outstanding
 - **WHEN** the configured maximum price, incidental rate, buffer or lifetime changes

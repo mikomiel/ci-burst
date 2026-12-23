@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from ci_burst.config import load
-from ci_burst.controller import INSTANCE_RETENTION_SECONDS, Controller, _frozen_deployment
+from ci_burst.controller import INSTANCE_RETENTION_SECONDS, Controller, _frozen_deployment, _sha256
 from ci_burst.credit import CreditSpecification
 from ci_burst.errors import (
     ConfigRefusal,
@@ -137,13 +137,14 @@ class ControllerCase(unittest.TestCase):
         ``None`` for a row from before schema 5, to seed a mismatch.
         """
         created = self.clock.now - age
+        request = {"seed": True} if request is None else request
         ledger = Ledger(self.config.state.database, clock=lambda: created).connect()
         with ledger.transaction():
             ledger.new_operation(
                 operation_id=operation_id,
                 client_token="ci-burst-" + operation_id,
-                request={"seed": True} if request is None else request,
-                request_sha256="0" * 64,
+                request=request,
+                request_sha256=_sha256(request),
                 expires_at=expires_at if expires_at is not None else created + 3600,
                 reservation_micros=reservation,
                 window_start=current_window(created, self.config.budget.window_seconds),
@@ -2276,6 +2277,47 @@ class FleetTests(ControllerCase):
         self.assertGreater(legacy.expires_at, self.clock.now, "its own lifetime has not elapsed")
         self.assert_resume_refused_for_lifetime("legacy", self.clock.now - age + 3600)
 
+    def test_resume_refuses_an_intent_whose_stored_request_does_not_have_its_hash(self):
+        # The provider would accept each request: only the stored hash shows that the row is damaged (#238).
+        edits = {
+            "raised MaxPrice": "request_json = replace(request_json, '0.040000', '9.000000')",
+            "no MaxPrice": "request_json = replace(request_json, '\"MaxPrice\":\"0.040000\",', '')",
+            "hash": "request_sha256 = replace(request_sha256, substr(request_sha256, 1, 1), 'x')",
+        }
+        for name, edit in edits.items():
+            with self.subTest(name):
+                self.setUp()
+                config = self.fleet_config(3)
+                controller = self.build(observation=observation_demand(3), config=config)
+                self.aws.run_error = ProviderRefusal("AWS_UNCERTAIN", "ReadTimeout", uncertain=True)
+                operation_id = controller.apply()["operation"]
+                frozen = self.reopened().operation(operation_id)
+                connection = sqlite3.connect(config.state.database)
+                self.addCleanup(connection.close)
+                connection.execute("UPDATE operations SET " + edit)
+                connection.commit()
+                damaged = self.reopened().operation(operation_id)
+                self.assertNotEqual(damaged, frozen)
+
+                for _ in range(2):
+                    controller = self.build(observation=observation_demand(3))
+                    result = controller.apply()
+                    self.assertEqual(result["decision"], "refused")
+                    self.assertEqual(result["reasons"], ["unresolved_intent_request_damaged"])
+                    self.assertEqual(result["operation"], operation_id)
+                    self.assertEqual(self.aws.mutations(), [], "neither the intent nor a replacement is sent")
+                    self.assertEqual(self.reopened().operations(), [damaged], "slot, token and reservation stay")
+                self.assertGreaterEqual(self.totals(controller)["committed"], frozen.reservation_micros)
+
+                # A later inventory that shows its instance settles the row without an operator.
+                controller = self.build(observation=observation_empty())
+                self.aws.instances_result = [
+                    instance(instance_id="i-late", operation=operation_id, state="terminated")
+                ]
+                controller.apply()
+                settled = self.reopened().operation(operation_id)
+                self.assertEqual((settled.state, settled.instance_id), ("terminal", "i-late"))
+
     def test_apply_refuses_another_worker_lifetime_before_any_state_or_provider_call(self):
         config = load(write_config(self.root, config={"aws": {"max_lifetime_seconds": 1800}}))
         controller = self.build(observation=observation_demand(), config=config)
@@ -3995,7 +4037,7 @@ class CostTrackingTests(ControllerCase):
                 operation_id="a",
                 client_token="ci-burst-a",
                 request={"seed": True},
-                request_sha256="0" * 64,
+                request_sha256=_sha256({"seed": True}),
                 expires_at=self.clock.now + 3600,
                 reservation_micros=200_001,
                 window_start=current_window(self.clock.now, config.budget.window_seconds),
@@ -4056,7 +4098,7 @@ class CostTrackingTests(ControllerCase):
                 operation_id="a",
                 client_token="ci-burst-a",
                 request={"seed": True},
-                request_sha256="0" * 64,
+                request_sha256=_sha256({"seed": True}),
                 expires_at=launched + 3600,
                 reservation_micros=200_001,
                 window_start=current_window(self.clock.now, config.budget.window_seconds),
@@ -4497,6 +4539,59 @@ class CostTrackingTests(ControllerCase):
                 for price in (controller.cost.price_ceiling_micros, controller.cost.settlement_price_micros):
                     with self.assertRaises(RecursionError):
                         price(row)
+
+    def test_a_live_row_with_a_damaged_request_keeps_its_reservation(self):
+        # Admitted under a maximum of 0.04 and accepted at 0.01. Without the frozen MaxPrice, the lowered maximum
+        # would price the remaining life at 0.01, and the released allowance would admit one more worker (#238).
+        def config_with(maximum):
+            return load(
+                write_config(
+                    self.root,
+                    config={
+                        "controller": {"max_instances": 2},
+                        "aws": {"max_spot_price": maximum},
+                        "budget": {"allowance": "1.03"},
+                    },
+                )
+            )
+
+        def pass_with(state, launched_at):
+            controller = self.build(
+                observation=observation_demand(1),
+                config=config_with("0.0100"),
+                aws=FakeAws(spot_quote=quote(price_micros=10_000, clock=self.clock)),
+            )
+            self.aws.instances_result = [
+                replace(
+                    instance(instance_id=live.instance_id, operation=live.id, state=state), launch_time=launched_at
+                )
+            ]
+            return controller, controller.apply()
+
+        first = self.build(
+            observation=observation_demand(1),
+            config=config_with("0.0400"),
+            aws=FakeAws(spot_quote=quote(price_micros=10_000, clock=self.clock)),
+        ).apply()
+        self.assertEqual(first["decision"], "launched")
+        live = self.reopened().operation(first["operation"])
+        self.assertEqual(live.reservation_micros, 540_000)
+        connection = sqlite3.connect(self.config.state.database)
+        self.addCleanup(connection.close)
+        connection.execute("UPDATE operations SET request_json = replace(request_json, '0.040000', 'none')")
+        connection.commit()
+
+        self.clock.advance(self.PAST_THE_GRACE)
+        controller, result = pass_with("running", live.created_at)
+        self.assertEqual(result["decision"], "refused")
+        self.assertEqual(result["reasons"], ["budget_allowance_exhausted"])
+        self.assertEqual(self.aws.mutations(), [])
+        self.assertEqual(self.totals(controller)["committed"], live.reservation_micros)
+
+        # The floor is a commitment only: the ended worker settles 600 seconds at its accepted price.
+        pass_with("terminated", live.created_at)
+        settled = self.reopened().operation(live.id)
+        self.assertEqual((settled.state, settled.settled_micros), ("terminal", 1_667))
 
     def test_a_lowered_configuration_does_not_reprice_an_admitted_operation(self):
         config = load(

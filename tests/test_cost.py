@@ -1,3 +1,4 @@
+import hashlib
 import json
 import unittest
 
@@ -34,13 +35,13 @@ def operation(**overrides):
         "region": "eu-central-1",
         "account": "111122223333",
         "request_json": "{}",
-        "request_sha256": "0" * 64,
         "instance_id": "i-1",
         "detail": "",
         "price_micros": 100_000,
         "launch_time": 1_000_000.0,
     }
     values.update(overrides)
+    values.setdefault("request_sha256", hashlib.sha256((values["request_json"] or "").encode()).hexdigest())
     return Operation(**values)
 
 
@@ -325,12 +326,15 @@ class AdmittedBasisTests(unittest.TestCase):
         no_ceiling = operation(request_json="{}", price_micros=0)
         self.assertEqual(raised.settlement_price_micros(no_ceiling), 100_000)
 
-    def test_only_a_backfilled_row_has_a_reservation_floor(self):
+    def test_only_a_backfilled_or_damaged_row_has_a_reservation_floor(self):
         admitted = self.admitted()
         self.assertEqual(admitted.admitted_inputs_backfilled, 0)
         self.assertEqual(self.original_model().reservation_floor_micros(admitted), 0)
         backfilled = self.admitted(admitted_inputs_backfilled=1, reservation_micros=590_000)
         self.assertEqual(self.original_model().reservation_floor_micros(backfilled), 590_000)
+        damaged = self.admitted(request_json="{}", request_sha256=admitted.request_sha256)
+        self.assertEqual(self.original_model().reservation_floor_micros(damaged), 590_000)
+        self.assertEqual(self.lowered_model().committed_micros(damaged, 1_000_600.0), 590_000)
 
     def test_a_raised_ceiling_never_releases_a_backfilled_commitment(self):
         # The reviewer's reproducer: a backfilled row with reservation 590_000, a

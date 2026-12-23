@@ -1338,6 +1338,14 @@ class Controller:
                 # block admission instead.
                 attempt["decision"] = "refused"
                 attempt["reasons"] = ["unresolved_intent_lifetime_short"]
+            elif not operation.request_intact():
+                # The stored request or its hash changed after the freeze, so its
+                # MaxPrice may be above what admission reserved, and EC2 would
+                # accept it under a token that it has not seen. If it has seen the
+                # token, an instance may exist. Fail closed: keep the unresolved
+                # ownership and block admission instead.
+                attempt["decision"] = "refused"
+                attempt["reasons"] = ["unresolved_intent_request_damaged"]
             else:
                 self._send(operation, operation.request(), attempt, "resumed", first_attempt=False)
             record = {

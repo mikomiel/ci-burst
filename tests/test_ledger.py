@@ -3,9 +3,11 @@ import shutil
 import sqlite3
 import tempfile
 import unittest
+from dataclasses import replace
 from unittest import mock
 from pathlib import Path
 
+from ci_burst.controller import _sha256
 from ci_burst.errors import StateRefusal
 from ci_burst.ledger import FLEET_RETENTION_SECONDS, NONTERMINAL, SCHEMA_VERSION, TERMINAL, Ledger, current_window
 
@@ -48,6 +50,21 @@ class SchemaTests(LedgerTestCase):
         self.assertEqual(operation.account, "111122223333")
         self.assertEqual(self.ledger.operation(operation.id).client_token, "ci-burst-op-0")
         self.assertEqual(self.ledger.operation_by_token("ci-burst-op-0").id, operation.id)
+
+    def test_a_written_request_has_its_hash_until_one_of_them_changes(self):
+        request = {"Placement": {"AvailabilityZone": "a"}, "LaunchTemplate": {"Version": "3"}, "Name": "\u017c"}
+        operation = self.add(request=request, request_sha256=_sha256(request))
+        self.assertTrue(operation.request_intact())
+        request["Placement"]["AvailabilityZone"] = "b"
+        with self.ledger.transaction():
+            self.ledger.advance_operation(
+                operation.id, request=request, request_sha256=_sha256(request), client_token="ci-burst-next"
+            )
+        advanced = self.ledger.operation(operation.id)
+        self.assertNotEqual(advanced.request_json, operation.request_json)
+        self.assertTrue(advanced.request_intact())
+        self.assertFalse(replace(advanced, request_json=operation.request_json).request_intact())
+        self.assertFalse(replace(advanced, request_sha256=operation.request_sha256).request_intact())
 
     def test_a_new_admission_stores_an_explicit_zero_backfill_flag(self):
         operation = self.add()
@@ -428,7 +445,9 @@ class MigrationTests(unittest.TestCase):
         )
         nonterminal = (
             "live-op", "ci-burst-live", "running", self.now - 300, self.now - 100, self.now + 3300,
-            170000, current_window(self.now, 86400), "eu-central-1", "111122223333", "{}", "0" * 64,
+            170000, current_window(self.now, 86400), "eu-central-1", "111122223333", "{}",
+            # The published SHA-256 of the text above, so a change of the hash or its encoding shows here.
+            "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
             "i-live", "",
         )
         if version == 1:
@@ -578,6 +597,15 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(reopened.version, SCHEMA_VERSION)
         self.assertEqual(reopened.operation("live-op").admitted_inputs_backfilled, 1)
         self.assertEqual(reopened.operation("old-op").admitted_inputs_backfilled, 0)
+
+    def test_a_row_of_every_earlier_schema_keeps_its_request_hash(self):
+        # Without this, an upgrade would report healthy rows as damaged (#238).
+        for version in (1, 2, 3, 4):
+            with self.subTest(version=version):
+                self._write(version)
+                for ledger in (Ledger(self.path).connect(create=False, read_only=True), self.writable()):
+                    self.assertTrue(ledger.operation("live-op").request_intact())
+                    ledger.close()
 
     def test_read_only_keeps_a_v2_database_unwritten(self):
         self._write(2)

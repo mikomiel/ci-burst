@@ -131,7 +131,7 @@ class CostModel:
         )
 
     def reservation_floor_micros(self, operation):
-        """The reservation kept for a row whose admitted inputs were backfilled.
+        """The reservation kept for a row whose admitted inputs are not reliable.
 
         The schema-3 upgrade persists ``admitted_inputs_backfilled`` on every
         non-terminal row it backfills, because their real inputs are unknown.
@@ -146,9 +146,11 @@ class CostModel:
         so no further bound applies: it cannot exceed what the row promised.
         Every normally admitted row carries a zero flag and therefore no floor,
         and its commitment may fall below the reservation as its minutes are
-        accepted under the ceiling.
+        accepted under the ceiling. The exception is a row whose stored request no
+        longer has its stored hash: its frozen ``MaxPrice`` is not evidence of what
+        admission committed, so the reservation is the floor there too.
         """
-        if not operation.admitted_inputs_backfilled:
+        if not operation.admitted_inputs_backfilled and operation.request_intact():
             return 0
         return operation.reservation_micros or 0
 
@@ -247,7 +249,7 @@ class CostModel:
         floor = self.reservation_floor_micros(operation)
         if floor:
             # The unaccrued part of the admitted worst case, less the buffer the
-            # caller adds back: a backfilled row keeps the commitment admission
+            # caller adds back: a floored row keeps the commitment admission
             # made even when the current configuration prices its remaining life
             # lower. A raised ceiling can only add to this, never subtract.
             remaining = max(

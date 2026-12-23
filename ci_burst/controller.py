@@ -392,10 +392,7 @@ class Controller:
             "remaining": format_money(self.config.budget.allowance - totals["committed"]),
             "launches": launches,
             "busy_instances": result["slot"]["instances"],
-            "hourly_ceiling": format_money(
-                (self.config.aws.max_spot_price + self.config.budget.incidental_per_hour)
-                * self.config.controller.max_instances
-            ),
+            "hourly_ceiling": format_money(self.config.hourly_ceiling),
         }
         try:
             instances = self.aws.owned_instances(self.config.deployment)

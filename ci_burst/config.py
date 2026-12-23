@@ -199,6 +199,11 @@ class Config:
     #: ``None`` when the ``[registration_cleanup]`` table is absent: no prune.
     registration_cleanup: RegistrationCleanupConfig | None = None
 
+    @property
+    def hourly_ceiling(self):
+        """The micros for one hour of all workers at the highest price."""
+        return (self.aws.max_spot_price + self.budget.incidental_per_hour) * self.controller.max_instances
+
     def require_worker_lifetime(self):
         """Refuse admission unless ``aws.max_lifetime_seconds`` is the lifetime the worker bootstrap arms.
 

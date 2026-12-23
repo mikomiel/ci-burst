@@ -1,19 +1,20 @@
 """Command line interface.
 
 Observation is the default: ``plan``, ``explain``, ``status``, ``export`` and
-``report`` perform no mutation. Only ``apply`` may launch, only ``reap --apply`` may terminate, only
+``report`` perform no mutation, and ``settings`` only previews a change. Only ``apply`` may launch, only ``reap --apply`` may terminate, only
 ``prune-registrations --apply`` may delete a runner registration, and
 ``close-intent --apply`` changes the ledger only.
 Output is one JSON document with stable reason codes and no credentials, tokens,
 user data or raw provider payloads; ``explain`` prints text unless ``--json`` and
-``report --format html`` prints a page.
+``report --format html`` prints a page. ``settings --render`` prints the new
+configuration file, and its preview on standard error.
 """
 
 import argparse
 import json
 import sys
 
-from . import __version__, registration_prune, report
+from . import __version__, registration_prune, report, settings
 from .config import load
 from .controller import Controller
 from .errors import Refusal
@@ -78,6 +79,14 @@ def build_parser():
     page.add_argument("--config", required=True, help="path to the deployment TOML file")
     page.add_argument("--format", choices=("json", "html"), default="json", help="default: json")
     page.add_argument("--output", default=None, help="file to replace atomically (default: standard output)")
+    change = commands.add_parser(
+        "settings", help="preview a change of an operator setting; never writes the file", allow_abbrev=False
+    )
+    change.add_argument("--config", required=True, help="path to the deployment TOML file")
+    change.add_argument("changes", nargs="+", metavar="SETTING=VALUE", help="for example controller.max_instances=4")
+    change.add_argument("--expect", action="append", default=[], metavar="SETTING=VALUE", help="refuse when the file has another value")
+    change.add_argument("--allow-raise", action="store_true", help="accept a higher allowance or hourly ceiling")
+    change.add_argument("--render", action="store_true", help="print the new file, and the preview on standard error")
     return parser
 
 
@@ -89,6 +98,8 @@ def main(argv=None):
         config = load(arguments.config)
         if arguments.command == "report":
             return _report(config, arguments)
+        if arguments.command == "settings":
+            return _settings(config, arguments)
         if arguments.command == "export":
             result = _export(config, arguments)
         elif arguments.command == "prune-registrations":
@@ -145,6 +156,16 @@ def _report(config, arguments):
         report.write_output(config, arguments.output, text)
         print(json.dumps({"decision": "reported", "output": arguments.output}))
     return 0
+
+
+def _settings(config, arguments):
+    """Print the preview; with ``--render``, print the new file for the host script instead."""
+    preview, text = settings.propose(config, arguments.changes, arguments.expect, arguments.allow_raise)
+    render = arguments.render and text is not None
+    print(json.dumps(preview, indent=2, sort_keys=True), file=sys.stderr if render else sys.stdout)
+    if render:
+        print(text, end="")
+    return 2 if text is None else 0
 
 
 def _export(config, arguments):

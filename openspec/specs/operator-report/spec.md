@@ -1,0 +1,79 @@
+# operator-report Specification
+
+## Purpose
+
+Defines the read-only report and page: what they show, where each value comes from, and why the page cannot act.
+
+## Requirements
+
+### Requirement: A report from local files only
+`report` MUST read only the deployment TOML, the ledger and the directory of `export` beside the ledger. It MUST NOT call a provider or the queue, need a credential, or change any of these files. It MUST work when all of them are on a read-only mount. It MUST refuse more than 100,000 launches in the reported 30 days, and the size of the history that it reads and of its output MUST be bounded.
+
+#### Scenario: No network and no credential
+- **WHEN** the command runs with no network, no token and no cloud profile
+- **THEN** it reports and exits 0
+
+#### Scenario: The state directory is read-only
+- **WHEN** the command cannot write the state directory
+- **THEN** it reports and exits 0
+
+### Requirement: Missing data is stated and unreadable data refuses
+The report MUST state that a ledger, a history or an export record is missing. A configuration or a ledger that cannot be read MUST refuse with exit code 2.
+
+#### Scenario: There is no ledger
+- **WHEN** the configured database does not exist
+- **THEN** the report says so, shows no cost and creates no file
+
+#### Scenario: A writer crashed and left its journal
+- **WHEN** the ledger needs a rollback
+- **THEN** the command refuses with `STATE_UNREADABLE` and changes no file
+
+### Requirement: The age of the data is visible
+The report MUST state when it was made and the number of workers in use out of the limit. It MUST warn when the last export or the last fleet snapshot is more than 15 minutes older than the report. The page MUST tell the reader how to see that the page itself is old.
+
+#### Scenario: The export stopped
+- **WHEN** the export record was last saved two hours ago
+- **THEN** the page shows a warning with that age
+
+### Requirement: Every cost is an estimate from the ledger
+The report MUST take costs only from the ledger and price them by the rule of the budget window. It MUST label them as estimates that are not the AWS bill. It MUST count as unsettled only an ended or failed row that has an instance and no settled cost.
+
+#### Scenario: A launch failed without an instance
+- **WHEN** a failed row has no instance
+- **THEN** it adds no cost, no worker and no unsettled row
+
+### Requirement: The history is untrusted input
+The report MUST show a history record only when each of its values validates, and MUST count the other lines. It MUST show at most 40 changes, newest first, and say when the history cannot be read or does not hold the current settings. For a setting that a record does not name, it MUST say only that it changed.
+
+#### Scenario: A value holds a shell command
+- **WHEN** a record is valid JSON and a value is `4; <command>`
+- **THEN** the line is counted as damaged and its value is not shown in the page or the JSON
+
+### Requirement: A restore command holds no text from the history
+A command that the report prints from the history MUST hold only values that the parser and formatter of `settings` wrote again, and MUST name the value that it expects to replace. The report MUST print one only for a change that is still in force.
+
+#### Scenario: A later change replaced the value
+- **WHEN** a later change of the same setting exists, or the new value of a change is not the current value
+- **THEN** the report prints no command for that change
+
+### Requirement: A page that cannot act
+The page MUST be one HTML file with no script, no form and no external resource, and with a content security policy that allows only inline style. It MUST escape every value. It MUST show the whole stop procedure of the container guide and not the timer command alone.
+
+#### Scenario: A value holds markup
+- **WHEN** a text value holds a script tag
+- **THEN** the page shows it as text
+
+### Requirement: The output file is replaced whole or not at all
+With `--output`, the command MUST write a temporary file in the same directory and rename it, with mode 0644. It MUST refuse a link, a target that is not a regular file, a missing directory, the configuration file and any path in the directory of the ledger or of `export`. A refusal or a failure MUST leave the old file.
+
+#### Scenario: The ledger cannot be read
+- **WHEN** the command refuses
+- **THEN** the old page stays as it was and no temporary file remains
+
+#### Scenario: The target is an input
+- **WHEN** `--output` names the ledger or the deployment TOML
+- **THEN** the command refuses with `OUTPUT_REFUSED` and the file keeps its bytes
+
+#### Scenario: The target is a link
+- **WHEN** `--output` names a symbolic link
+- **THEN** the command refuses with `OUTPUT_REFUSED` and does not change the link or its target

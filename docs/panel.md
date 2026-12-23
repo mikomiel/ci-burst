@@ -1,7 +1,7 @@
 # Operator panel
 
-`openspec/changes/operator-panel/` owns the plan. The configuration history and
-the report exist; there is no settings command yet.
+A read-only page shows the settings, their history and the estimated cost. A
+command on the controller host changes four of the settings.
 
 ## The report
 
@@ -17,9 +17,10 @@ network. The default format is JSON. The page shows, in this order:
    in use are the ledger rows that have not ended, unresolved launches included.
 2. The estimated cost of today, the budget window against the allowance, the last
    7 and 30 days, and each of the last 30 UTC days with its number of workers.
-3. The four settings that part 3 will change, the template version, the instance
+3. The four settings that [a command](#change-a-setting) changes, the template version, the instance
    types and the Region.
-4. The newest 40 changes of settings, as old value and new value.
+4. The newest 40 changes of settings, as old value and new value. A change of one of
+   the four that is still in force has the command that restores the old value.
 5. Where to change a setting, and the commands that stop new workers.
 
 Limits:
@@ -73,6 +74,49 @@ control. Do not serve `/var/lib/ci-burst`. A compromised container can leave a l
 in the page directory: configure the web server not to follow links there, and do
 not copy the page as root. To remove the page, disable the timer and delete the
 two units and the directory.
+
+## Change a setting
+
+The deployment TOML stays the only owner of every setting. One command changes
+`controller.max_instances`, `controller.min_queue_wait_seconds`, `budget.allowance`
+and `aws.max_spot_price`; edit every other setting by hand.
+
+Install it on the scaler host, from the checkout, after the image has the
+`settings` command. After an update, compare it by hand: the refresh does not.
+
+```sh
+install -m 0755 deploy/ci-burst-settings.sh /usr/local/sbin/ci-burst-settings
+```
+
+Run it there, as root. Without `--apply` it only shows the effect:
+
+```sh
+ci-burst-settings controller.max_instances=4
+ci-burst-settings controller.max_instances=4 --apply
+```
+
+1. Read the preview: the old and new values, the old and new hourly ceiling (all
+   workers at the highest price plus `budget.incidental_per_hour`) and the `undo`
+   command. Keep that command.
+2. A change that raises the allowance or the hourly ceiling is refused
+   (`RAISE_REFUSED`). Add `--allow-raise` only when the operator intends it.
+3. Run it again with `--apply`.
+4. Copy the changed file to the cleanup host. It has its own copy, and both must stay
+   [identical](deployment.md#5-write-the-deployment-toml).
+
+- `--expect SETTING=VALUE` refuses when the file has another value. The page and
+  `undo` print it.
+- The next `apply` pass uses the new value: normally after about a minute, and up
+  to about six minutes while a pass runs. A lower value ends no running worker. In
+  an urgent case, [stop new workers](container.md#rollback) first.
+- Only the value changes. Comments, owner and mode stay. A setting that is absent or
+  is not on one plain `name = value` line is refused (`SETTING_REFUSED`): edit it by
+  hand. The loader checks the new file before it is installed.
+- `--apply` takes the lock that `worker_image.py` takes. An image command holds it
+  until it ends, a build for up to hours. The command then changes nothing and
+  names the stop procedure.
+- A refused or failed run changes nothing. An editor does not take the lock: do not
+  edit the file by hand during `--apply`.
 
 ## Configuration history
 

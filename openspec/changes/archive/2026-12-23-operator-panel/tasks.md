@@ -19,10 +19,10 @@ add their requirements to this change before their code.
 
 ## 3. Settings command and host script
 
-- [ ] Add `settings`: a preview that validates a candidate file with the existing `load`.
-- [ ] Refuse a raise of the allowance or of the worst-case hourly rate without `--allow-raise`, and a value that differs from the expected one.
-- [ ] A command that the page prints from the history holds only values that pass the settings parser and formatter, and names the value it expects to replace.
-- [ ] Add the host script: lock the file, confirm that the path still names the locked file, record its checksum, then render, check the checksum again and rename.
-- [ ] On a held lock, say that an image command holds it and name the stop procedure. On a failed run, print its output to stderr and write nothing.
-- [ ] State when a change applies: the next pass, normally after about a minute and up to about six minutes while a pass runs.
-- [ ] Sync the delta into `openspec/specs/` and archive this change.
+- [x] Add `settings`: a preview that validates a candidate file with the existing `load`.
+- [x] Refuse a raise of the allowance or of the worst-case hourly rate without `--allow-raise`, and a value that differs from the expected one.
+- [x] A command that the page prints from the history holds only values that pass the settings parser and formatter, and names the value it expects to replace.
+- [x] Add the host script: lock the file, confirm that the path still names the locked file, record its checksum, then render, check the checksum again and rename.
+- [x] On a held lock, say that an image command holds it and name the stop procedure. On a failed run, print its output to stderr and write nothing.
+- [x] State when a change applies: the next pass, normally after about a minute and up to about six minutes while a pass runs.
+- [x] Sync the delta into `openspec/specs/` and archive this change.

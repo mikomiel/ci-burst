@@ -32,6 +32,7 @@ python -m ci_burst apply  --config deployment.toml   # may launch the configured
 python -m ci_burst status --config deployment.toml   # evidence, no mutation
 python -m ci_burst export --config deployment.toml --state-file PATH --events-file PATH --metrics-file PATH
 python -m ci_burst report --config deployment.toml [--format json|html] [--output PATH]  # settings, history, cost
+python -m ci_burst settings --config deployment.toml SETTING=VALUE [...]  # preview of a change; writes nothing
 python -m ci_burst reap   --config deployment.toml   # expired resources, no launch
 python -m ci_burst reap   --config deployment.toml --apply
 python -m ci_burst prune-registrations --config deployment.toml          # dry run
@@ -46,11 +47,12 @@ which includes a provider error that a command does not turn into a decision;
 `prune_failed` decision and for an unexpected error. A refusal is not proof that
 nothing changed: `apply` records what it reconciles before it can refuse.
 Every command prints one JSON document with stable reason codes; `explain` prints
-text unless `--json`, and `report --format html` prints [a page](panel.md).
+text unless `--json`, and `report --format html` prints [a page](panel.md). `settings --render`
+prints the new TOML and puts the JSON document on standard error.
 `explain` evaluates exactly what `plan` does and exits `2` when the
 decision is `refused`. `ci_burst/explain.py` owns the meaning and next step of
 each reason code in a plan result. `plan`, `explain`,
-`status`, `export` and `report` perform no cloud mutation and no ledger write; `apply` is
+`status`, `export`, `report` and `settings` perform no cloud mutation and no ledger write; `apply` is
 the only launch path; `reap` never needs Forgejo or the scaling ledger;
 `prune-registrations --apply` is the only path that deletes a runner registration;
 `close-intent --apply` changes one ledger row and nothing at the provider

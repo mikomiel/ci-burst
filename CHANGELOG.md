@@ -9,6 +9,18 @@ The version, this file and the release tag are maintained by
 conventional commits on `main`; [CONTRIBUTING.md](CONTRIBUTING.md#releases)
 owns the release boundary. Do not edit a released section by hand.
 
+## [0.19.0](https://github.com/mikomiel/ci-burst/compare/v0.18.0...v0.19.0) (2026-12-23)
+
+
+### Added
+
+* **settings:** preview and apply a change of four operator settings ([#317](https://github.com/mikomiel/ci-burst/issues/317)) ([ce79f55](https://github.com/mikomiel/ci-burst/commit/ce79f55b000d31c0b797d3b98b6d12d8df9c4634))
+
+
+### Fixed
+
+* **budget:** refuse a damaged launch request and keep its reservation ([#319](https://github.com/mikomiel/ci-burst/issues/319)) ([71cfeef](https://github.com/mikomiel/ci-burst/commit/71cfeef1d517ed00663e9f94e4d7ed0c1c75749d)), refs [#238](https://github.com/mikomiel/ci-burst/issues/238)
+
 ## [0.18.0](https://github.com/mikomiel/ci-burst/compare/v0.17.0...v0.18.0) (2026-12-23)
 
 

@@ -108,10 +108,13 @@ class FakeEc2:
     def on_terminate_instances(self, InstanceIds):
         self.builders.update(dict.fromkeys(InstanceIds, "terminated"))
 
-    def on_create_image(self, **kwargs):
+    def on_create_image(self, Name, TagSpecifications, **kwargs):
+        image = {"ImageId": "ami-new", "RootDeviceName": "/dev/xvda", "State": "available"}
+        self.images.append({**image, "Name": Name, "CreationDate": "2027", "Tags": TagSpecifications[0]["Tags"]})
         return {"ImageId": "ami-new"}
 
-    def on_create_launch_template_version(self, **kwargs):
+    def on_create_launch_template_version(self, LaunchTemplateData, **kwargs):
+        self.versions[5] = LaunchTemplateData["ImageId"]
         return {"LaunchTemplateVersion": {"VersionNumber": 5}}
 
     def on_deregister_image(self, ImageId, DeleteAssociatedSnapshots):
@@ -268,6 +271,83 @@ class BuildTests(ScriptCase):
             self.assertEqual(self.run_script("prune", "--apply"), 1)
             self.assertEqual(self.run_script("promote", "4"), 1)
         self.assertEqual(self.ec2.calls, [])
+
+
+class RefreshTests(ScriptCase):
+    ENV = {**WARM_ENV, "WARM_CANARY_COMMAND": "canary"}
+    NETWORK = BuildTests.NETWORK
+
+    def setUp(self):
+        super().setUp()
+        self.before = self.path.read_bytes()
+        image = {"RootDeviceName": "/dev/xvda", "State": "available", "Tags": [OWNER]}
+        self.ec2.images = [
+            {**image, "ImageId": name, "Name": name, "CreationDate": created}
+            for name, created in (("ami-old", "2024"), ("ami-pinned", "2025"), ("ami-next", "2026"))
+        ]
+
+    def refresh(self, *extra, environ=ENV):
+        return self.run_script("refresh", *self.NETWORK, *extra, environ=environ)
+
+    def launches(self):
+        return [kwargs for name, kwargs in self.ec2.calls if name == "run_instances"]
+
+    def test_a_tested_image_is_pinned_and_the_images_from_before_the_build_stay(self):
+        self.assertEqual(self.refresh(), 0, self.out.getvalue())
+        builder, canary = self.launches()
+        self.assertEqual((builder["ImageId"], canary["ImageId"]), ("ami-pinned", "ami-new"))
+        script = gzip.decompress(canary["UserData"]).decode()
+        self.assertIn("export WARM_COMMANDS=true\nexport WARM_GATE_COMMAND=canary\n", script)
+        self.assertEqual(self.ec2.builders, {"i-new": "terminated"})
+        self.assertIn(b"# worker_image.py promoted 3 to 5\nlaunch_template_version = 5", self.path.read_bytes())
+        self.assertEqual({image["ImageId"] for image in self.ec2.images}, {"ami-pinned", "ami-next", "ami-new"})
+        # A caller can work on a copy, so nothing may go after the build started.
+        self.assertLess(self.ec2.names().index("deregister_image"), self.ec2.names().index("run_instances"))
+
+        self.ec2.calls.clear()
+        presigned_again = {**self.ENV, "WARM_SRC_URL": "https://source.invalid/a.tar.gz?token=other"}
+        self.assertEqual(self.refresh(environ=presigned_again), 0, self.out.getvalue())
+        self.assertIn("nothing to do", self.out.getvalue())
+        self.assertEqual(self.launches(), [])
+        for name in ("WARM_SRC_SHA256", "WARM_COMMANDS", "WARM_GATE_COMMAND", "WARM_SRC_STRIP_COMPONENTS"):
+            changed = {**self.ENV, name: "other"}
+            self.assertNotEqual(worker_image.inputs_digest(changed), worker_image.inputs_digest(self.ENV), name)
+        for option in (("--base-image", "ami-pinned"), ("--volume-gib", "60")):
+            self.ec2.calls.clear()
+            self.refresh(*option)
+            self.assertTrue(self.launches(), option)
+
+    def test_a_failed_canary_removes_the_image_and_keeps_the_pin(self):
+        self.ec2.consoles = [WARM_READY, ["warm exiting rc=1; no image"]]
+        self.assertEqual(self.refresh(), 1)
+        self.assertEqual(len(self.launches()), 2)
+        self.assertEqual(self.path.read_bytes(), self.before)
+        self.assertEqual({image["ImageId"] for image in self.ec2.images}, {"ami-pinned", "ami-next"})
+        self.assertEqual(self.ec2.builders, {"i-new": "terminated"})
+
+    def test_a_snapshot_that_stays_fails_the_command_and_not_the_refresh(self):
+        self.ec2.snapshot_result = "client-error"
+        self.assertEqual(self.refresh(), 1)
+        self.assertIn(b"launch_template_version = 5", self.path.read_bytes())
+        self.assertIn("ami-new", {image["ImageId"] for image in self.ec2.images})
+
+    def test_the_network_comes_from_the_configuration_unless_it_is_named(self):
+        self.ec2.template_data = {3: {"SecurityGroupIds": ["sg-template"], "InstanceType": "m7g.xlarge"}}
+        self.assertEqual(self.run_script("refresh", "--subnet-id", "subnet-1", environ=self.ENV), 1)
+        # The new version of the fake has no security group, so the promotion refuses it.
+        self.assertIn("SecurityGroupIds", self.out.getvalue())
+        launch = self.launches()[0]
+        self.assertEqual((launch["InstanceType"], launch["SecurityGroupIds"]), ("m7g.xlarge", ["sg-template"]))
+
+    def test_an_input_that_cannot_end_in_a_promotion_refuses_before_a_launch(self):
+        self.assertEqual(self.refresh(environ=WARM_ENV), 1)
+        self.assertIn("WARM_CANARY_COMMAND", self.out.getvalue())
+        self.assertEqual(self.run_script("refresh", environ=self.ENV), 1)
+        self.assertIn("use the options", self.out.getvalue())
+        self.path = write_config(self.path.parent, config=PruneTests.config)
+        self.assertEqual(self.refresh(), 1)
+        self.assertIn("a zone has its own", self.out.getvalue())
+        self.assertEqual(self.launches(), [])
 
 
 class PruneTests(ScriptCase):

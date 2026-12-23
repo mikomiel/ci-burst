@@ -152,6 +152,53 @@ line separator can start a console line of its own. Trust a line that is exactly
 Every identifier below is a placeholder. Replace `<...>` with your own value.
 Never commit a real identifier, and never commit or log a presigned URL.
 
+Steps 1 and 2 supply the archive. After that, [`refresh`](#refresh-in-one-command)
+does the rest in one command. Steps 3 and later describe each part, for a first image,
+a new base image or a deployment with a pin for each zone.
+
+### Refresh in one command
+
+`refresh` is the repeatable way to keep a warm image current. It needs the same
+variables as `build warm`, and one more:
+
+- `WARM_CANARY_COMMAND`: one command that tests the finished image. It runs on a new
+  machine that starts from that image, in the same account and environment as a job. Make
+  it fail when the image does not serve the job, for example with the tool's offline
+  switch.
+
+```sh
+export WARM_CANARY_COMMAND='UV_OFFLINE=1 uv sync --frozen'
+uv run python deploy/runner/image/worker_image.py \
+  --config <deployment.toml> --profile <your-profile> refresh
+```
+
+1. It compares the inputs with the tag `warm-inputs-sha256` of the pinned image. The tag
+   covers the archive digest, the commands and `warm-cache.sh`. When they are equal, it
+   makes no change and ends with 0, so you can run it after every lockfile change or on
+   a schedule.
+2. It deletes old images (`prune --keep 1 --apply`). The pinned image, the one before it
+   and the newest one stay.
+3. It builds a new image and a launch-template version ([step 3](#3-build-the-image)).
+4. It starts one machine from the new image and runs the canary command. When this fails,
+   it deletes the image and leaves the pin unchanged.
+5. It moves the pin (`promote`) and prints the command to go back.
+
+The instance type, the subnet and the security groups come from the deployment TOML and
+the pinned template version; the options of `build` override them.
+
+- The canary proves that the image starts and that the command passes. It does not run
+  the worker bootstrap or a job, so look at the first jobs on the new version.
+- After a rollback, a new `refresh` builds and pins the same inputs again. Correct the
+  cause first.
+- The base layer does not change. For a new operating system or toolchain, run
+  `build base`, then `refresh --base-image <new-image>`. This option and `--volume-gib`
+  always build.
+- The canary fetches the archive again. A presigned URL must stay valid for the whole
+  run, for example three hours.
+- The command changes the local TOML. When the controller runs on another host, work on a
+  fresh copy and copy it back, but only if the file on that host did not change in the
+  meantime. Copy it also when the command exits with 1 after it printed that the pin moved.
+
 ### 1. Make the source archive and its digest
 
 Archive what the warm commands read: the lockfiles, the manifests and whatever
@@ -234,9 +281,10 @@ The script allows one command at a time for one configuration file, with a
 lock on that file. The lock works on one host only, and a `build` terminates every
 builder of its deployment, so do not build for one deployment from two hosts.
 
-The image and its snapshot carry two tags. `ci-burst:image-deployment` marks the owner
+The image and its snapshot carry three tags. `ci-burst:image-deployment` marks the owner
 for [cleanup](#remove-old-images). `warm-source-sha256` names the archive, and so the
-lockfiles, that the layer was built from.
+lockfiles, that the layer was built from. `warm-inputs-sha256` names all inputs of the
+layer, for [`refresh`](#refresh-in-one-command).
 
 EC2 limits user data to 16 KB. The script travels compressed, about 6 KB, and a
 presigned URL is often 1.5 to 2.5 KB. When the limit is exceeded the command refuses
@@ -245,6 +293,8 @@ the digest covers them, and keep the inputs to one line each, for example
 `WARM_COMMANDS='bash warm.sh'`.
 
 ### Canary and cutover
+
+This section is for a `promote` by hand; `refresh` runs its canary command instead.
 
 Before the move, run a canary: it is an operator obligation. The controller does not
 enforce it or check for its evidence, and `promote` does not either: the image rights
@@ -430,8 +480,9 @@ first read on each new worker.
 ## Rebuild when a lockfile changes
 
 Rebuild the layer when a lockfile that the warm commands read changes, and when
-the base image changes, because the layer is added to one base image. Repeat the
-runbook with a new archive. The new digest identifies the new image.
+the base image changes, because the layer is added to one base image. Make a new
+archive and run [`refresh`](#refresh-in-one-command). The new digest identifies the
+new image.
 
 An older warm image does not break a job. For a content-addressed package or
 download cache (uv, npm, pip, browser downloads) a stale entry costs only time:

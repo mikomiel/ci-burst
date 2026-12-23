@@ -72,7 +72,8 @@ When something is wrong, run `ci-burst explain` and open
 | [observation.md](observation.md) | worker evidence, events, metrics, the fleet snapshot and the registration prune |
 | [troubleshooting.md](troubleshooting.md) | symptoms, status and cleanup results, unresolved launches, the futile launch hold |
 
-[deployment.md](deployment.md) sequences an installation.
+[deployment.md](deployment.md) sequences an installation, and
+[region-move.md](region-move.md) a move to another AWS Region.
 
 ## Supported limits
 

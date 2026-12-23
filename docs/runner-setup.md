@@ -134,7 +134,8 @@ Generate a new token on the Forgejo side, then update the same parameter name
 with `aws ssm put-parameter --overwrite` (or a new console version). Updating
 the parameter does not invalidate the old Forgejo token; revoke or regenerate
 it on the Forgejo side and verify that an old token no longer registers a
-runner before you rely on the rotation.
+runner before you rely on the rotation. A parameter belongs to one Region: to move the
+workers, see [Move the workers to another Region](region-move.md).
 
 ### Alternative: pre-registered runner credentials
 

@@ -221,12 +221,11 @@ The deadline MUST NOT be passed into `_send`, `RunInstances` or `TerminateInstan
 ### Requirement: Cleanup outcome and evidence
 
 An applied cleanup pass that refused any owned resource MUST report
-`cleanup_degraded` and exit nonzero; `termination_requested` MUST mean none was
-refused. `cleanup_failed` stays the provider refusal. Malformed ownership MUST
-NEVER authorize termination. The result MUST carry one `cleanup` object from the
-same read with verification, clocks and observed, skipped, terminated,
-terminating, expired, requested, refused, denied and unresolved counts. A
-request MUST NOT count as a confirmed removal.
+`cleanup_degraded` and exit nonzero. Otherwise it MUST report
+`termination_requested` when it sent a request and `nothing_to_terminate` when it
+had none to send. `cleanup_failed` stays the provider refusal. Malformed
+ownership MUST NEVER authorize termination. A request MUST NOT count as a
+confirmed removal. The result MUST carry one `cleanup` object from the same read.
 
 #### Scenario: Every candidate is refused
 
@@ -248,9 +247,15 @@ request MUST NOT count as a confirmed removal.
 #### Scenario: Inventory is verified empty
 
 - **WHEN** the complete owned-instance read returns no records
-- **THEN** the decision is `termination_requested` with an empty request list
+- **THEN** the decision is `nothing_to_terminate` with an empty request list
 - **AND** the cleanup block reports `inventory_verified: true` and zero counts
 - **AND** the run does not claim a confirmed removal
+
+#### Scenario: Cleanup evidence is complete
+
+- **WHEN** an applied pass reports its `cleanup` object
+- **THEN** it holds verification, clocks and the observed, skipped, terminated,
+  terminating, expired, requested, refused, denied and unresolved counts
 
 #### Scenario: Malformed ownership or expiry
 
@@ -862,3 +867,15 @@ Every decision that admission computes, whether it launches, waits or refuses fo
 - **WHEN** the operator runs `plan` while a recent launch exists and the ledger matches the provider inventory
 - **THEN** the plan reports the same `recent_launches`, `launch_count` and reason that an `apply` would use
 - **AND** no launch intent, reservation or instance is created
+
+### Requirement: Explanation of the plan decision
+`explain` MUST evaluate what `plan` evaluates, MUST NOT mutate anything that `plan` does not, and MUST state the decision, and for each reason code in the result its meaning and next step. A code with no recorded meaning MUST still be printed.
+
+#### Scenario: A refused evaluation
+- **WHEN** the evaluation refuses, also before it returns a plan result
+- **THEN** the output names the reason code with a next step
+- **AND** the command exits `2`
+
+#### Scenario: A code with no recorded meaning
+- **WHEN** the result carries a code that the table does not hold
+- **THEN** the output still names that code

@@ -184,6 +184,7 @@ standard-library tests run without the SDK, a token or a cloud account.
 
 ```sh
 python -m ci_burst plan   --config deployment.toml   # observation only
+python -m ci_burst explain --config deployment.toml [--json]  # plan in plain words
 python -m ci_burst apply  --config deployment.toml   # may launch the configured fleet
 python -m ci_burst status --config deployment.toml   # evidence, no mutation
 python -m ci_burst export --config deployment.toml --state-file PATH --events-file PATH --metrics-file PATH
@@ -201,7 +202,10 @@ which includes a provider error that a command does not turn into a decision;
 `prune_failed` decision and for an unexpected error. A refusal is not proof that
 nothing changed: `apply` records what it reconciles before it can refuse. A
 cleanup pass that refused at least one owned resource is `cleanup_degraded`.
-Every command prints one JSON document with stable reason codes. `plan`,
+Every command prints one JSON document with stable reason codes; `explain` prints
+text unless `--json`. It evaluates exactly what `plan` does and exits `2` when the
+decision is `refused`. `ci_burst/explain.py` owns the meaning and next step of
+each reason code. `plan`, `explain`,
 `status` and `export` perform no cloud mutation and no ledger write; `apply` is
 the only launch path; `reap` never needs Forgejo or the scaling ledger;
 `prune-registrations --apply` is the only path that deletes a runner registration;
@@ -1766,7 +1770,8 @@ The decision names the outcome of that run:
 | decision | exit | meaning |
 |---|---|---|
 | `planned` | 0 | dry run; nothing was requested |
-| `termination_requested` | 0 | applied pass with no refusal; a request is not confirmed removal |
+| `termination_requested` | 0 | applied pass with no refusal that sent a request; a request is not confirmed removal |
+| `nothing_to_terminate` | 0 | applied pass with no refusal and no expired instance to request |
 | `cleanup_degraded` | 1 | applied pass that refused at least one owned resource |
 | `cleanup_failed` | 1 | the provider refused the termination call |
 | `refused` / error document | 2 | the inventory could not be read; nothing was mutated |

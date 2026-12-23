@@ -57,6 +57,7 @@ script tests are skipped.
 
 ```sh
 python -m ci_burst plan   --config deployment.toml
+python -m ci_burst explain --config deployment.toml [--json]
 python -m ci_burst apply  --config deployment.toml
 python -m ci_burst status --config deployment.toml
 python -m ci_burst export --config deployment.toml --state-file observed.json --events-file worker-events.ndjson --metrics-file ci-burst.prom

@@ -417,9 +417,10 @@ class Controller:
         """Select expired owned instances without Forgejo or the scaling ledger.
 
         ``planned`` is a dry run. With ``apply``, ``termination_requested`` is a
-        clean pass -- including a verified empty inventory -- ``cleanup_degraded``
-        when at least one owned resource was refused, and ``cleanup_failed``
-        when the provider refused the termination call. A refusal never
+        clean pass that sent a request, ``nothing_to_terminate`` a clean pass
+        that had none to send -- including a verified empty inventory --
+        ``cleanup_degraded`` when at least one owned resource was refused, and
+        ``cleanup_failed`` when the provider refused the termination call. A refusal never
         authorises termination; only an expired, well-formed ownership record
         does, and a mixed inventory still terminates the proven targets.
 
@@ -500,7 +501,7 @@ class Controller:
         if refused:
             result["decision"] = "cleanup_degraded"
         else:
-            result["decision"] = "termination_requested"
+            result["decision"] = "termination_requested" if identifiers else "nothing_to_terminate"
         if identifiers:
             result["confirmation"] = (
                 "a termination request is not confirmed removal; re-run status or reap to observe terminal state"

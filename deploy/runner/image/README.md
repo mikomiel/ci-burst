@@ -7,7 +7,7 @@ old launch-template version.
 | File | Purpose |
 |---|---|
 | [`provision.sh`](provision.sh) | The build recipe: OS packages, the pinned toolchain, the unprivileged runner account and a post-install inventory check. Run it as root on a fresh Debian 13 arm64 builder. |
-| [`worker_image.py`](worker_image.py) | The command a person runs from a checkout: `build base` and `build warm` make an image and a launch-template version from the two recipes, `promote` moves the pin of the deployment TOML to a version that differs only in the image, and back, and `prune` deletes old images. |
+| [`worker_image.py`](worker_image.py) | The command a person runs from a checkout: `build base` and `build warm` make an image and a launch-template version from the two recipes, `promote` moves the pin of the deployment TOML to a version that differs only in the image, and back, `prune` deletes old images, and `refresh` does all of it for the warm layer. |
 | [`warm-cache.sh`](warm-cache.sh) | Optional warm-cache layer, run as the user data of a builder launched from the current worker image. It warms the job account's cache from a consumer's source archive and commands and prints `IMAGE_READY`. [`docs/warm-image.md`](../../../docs/warm-image.md) owns the runbook and the examples. |
 | [`../cache-env.sh`](../cache-env.sh) | The one definition of the job-account cache environment. `provision.sh` installs a byte-identical copy at `/etc/ci-burst/cache-env.sh`, and a test fails when `bootstrap.sh`, `provision.sh` or `warm-cache.sh` differs from it. |
 | [`../bootstrap.sh`](../bootstrap.sh) | The recorded deployment's captured runtime user data, published as its launch-template version. It installs nothing; it reads the registration token, registers one ephemeral runner, runs one job and terminates. |
@@ -213,6 +213,9 @@ examples, and this section only places it in the build flow above.
   fresh Debian instance, and the recipe needs no `RUFF_VERSION` or other pin.
   It runs consumer commands, so it never prints their output unframed; only the
   recipe prints `IMAGE_READY`.
+- **One command.** [`refresh`](../../../docs/warm-image.md#refresh-in-one-command) builds,
+  tests and promotes this layer when its inputs changed. The next item is for a
+  promotion by hand.
 - **Same rollout.** Follow [Build](#build) step 3. Canary the new image
   from a separate test launch template before changing the deployment pin.
   Do not launch the production template version for the canary.

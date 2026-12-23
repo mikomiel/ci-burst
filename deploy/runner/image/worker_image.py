@@ -1,25 +1,30 @@
 #!/usr/bin/env python3
-"""Build, promote and prune worker images. Run it from a checkout, never from a timer.
+"""Build, promote, prune and refresh worker images. Run it from a checkout.
 
     uv run python deploy/runner/image/worker_image.py --config deployment.toml build warm ...
     uv run python deploy/runner/image/worker_image.py --config deployment.toml promote 7
     uv run python deploy/runner/image/worker_image.py --config deployment.toml prune
+    uv run python deploy/runner/image/worker_image.py --config deployment.toml refresh
 
 ``build`` launches one builder, runs ``provision.sh`` (``base``) or
 ``warm-cache.sh`` (``warm``) on it, and turns a builder that passed its gate into
 an image and a launch-template version that no deployment uses yet. The numeric
 pin in the deployment TOML decides what workers launch. ``promote`` moves it to a
 version that differs only in the image, and ``promote N --rollback`` moves it back.
-``prune`` deletes images that this script built and that no pin needs.
+``prune`` deletes images that this script built and that no pin needs. ``refresh`` does
+all of it for the warm layer, with a test of the new image before the pin moves, and
+does nothing when the pinned image has the current inputs.
 
 docs/warm-image.md is the runbook and deploy/iam/image-build-policy.json the
 example policy. The controller and the worker never run this script.
 """
 
 import argparse
+import contextlib
 import dataclasses
 import fcntl
 import gzip
+import hashlib
 import os
 import re
 import shlex
@@ -41,6 +46,7 @@ from ci_burst.errors import Refusal  # noqa: E402
 #: controller's tags: the controller counts and terminates instances that carry those.
 OWNER_TAG = "ci-burst:image-deployment"
 SOURCE_TAG = "warm-source-sha256"
+INPUTS_TAG = "warm-inputs-sha256"
 USER_DATA_LIMIT = 16384
 POLL_SECONDS = 30
 #: What ``promote`` may change in the deployment TOML: the pin, and its own comment above it.
@@ -85,6 +91,13 @@ def render_user_data(recipe, environ):
     return data
 
 
+def inputs_digest(environ):
+    """Name what decides the warm layer. The URL can be presigned, and a lifetime changes no image."""
+    names = ("WARM_SRC_SHA256", "WARM_SRC_STRIP_COMPONENTS", "WARM_COMMANDS", "WARM_GATE_COMMAND")
+    recipe = (IMAGE_DIR / RECIPES["warm"][0]).read_text(encoding="utf-8")
+    return hashlib.sha256("\0".join([recipe, *(environ.get(name, "") for name in names)]).encode()).hexdigest()
+
+
 def template_versions(ec2, config, versions):
     """Map each version number of the worker template to its data, or refuse."""
     response = ec2.describe_launch_template_versions(
@@ -125,7 +138,7 @@ def remove_image(ec2, image_id):
 
 
 def wait_until_ready(ec2, builder, expected, deadline):
-    """Return when the console shows every expected line; raise when the build failed."""
+    """Return when the console shows every expected line; raise when the recipe failed."""
     while True:
         reservations = ec2.describe_instances(InstanceIds=[builder])["Reservations"]
         state = reservations[0]["Instances"][0]["State"]["Name"]
@@ -143,28 +156,19 @@ def wait_until_ready(ec2, builder, expected, deadline):
         time.sleep(POLL_SECONDS)
 
 
-def build(ec2, config, args, environ):
-    recipe = args.recipe
+@contextlib.contextmanager
+def ready_builder(ec2, config, args, recipe, environ, base_image, tags):
+    """Yield a builder on which the recipe passed, and terminate it in every case."""
     user_data = render_user_data(recipe, environ)
-    pin = config.aws.launch_template_version
-    base_image = args.base_image
-    if base_image is None:
-        if recipe == "base":
-            raise ImageError("build base needs --base-image, a Debian 13 arm64 image")
-        base_image = template_versions(ec2, config, [pin])[pin]["ImageId"]
     images = ec2.describe_images(ImageIds=[base_image])["Images"]
     if not images:
         raise ImageError(f"base image {base_image} does not exist")
     volume = {"DeleteOnTermination": True, "VolumeType": "gp3"}
     if args.volume_gib:
         volume["VolumeSize"] = args.volume_gib
-
-    tags = [{"Key": OWNER_TAG, "Value": config.deployment}]
     expected = ["IMAGE_READY", RECIPES[recipe][3]]
     if recipe == "warm":
-        digest = environ["WARM_SRC_SHA256"].lower()
-        tags.append({"Key": SOURCE_TAG, "Value": digest})
-        expected.append(f"WARM_SOURCE_SHA256 {re.escape(digest)}")
+        expected.append(f"WARM_SOURCE_SHA256 {re.escape(environ['WARM_SRC_SHA256'].lower())}")
     # The recipe's own timer ends the builder earlier; this bounds one that never armed it.
     lifetime = environ.get("WARM_LIFETIME_SECONDS") or "5400"
     if not re.fullmatch(r"[0-9]{3,5}", lifetime):
@@ -173,7 +177,7 @@ def build(ec2, config, args, environ):
 
     # A killed run cannot clean up after itself, so the next one does.
     terminate_builders(ec2, config)
-    launched, image_id = [], None
+    launched = []
     try:
         response = ec2.run_instances(
             ImageId=base_image,
@@ -192,15 +196,36 @@ def build(ec2, config, args, environ):
         print(f"builder {launched[0]} started from {base_image}")
         ec2.get_waiter("instance_running").wait(InstanceIds=launched)
         wait_until_ready(ec2, launched[0], expected, deadline)
-        image_id = ec2.create_image(
-            InstanceId=launched[0],
-            Name=f"ci-burst-worker-{config.deployment}-{recipe}-{datetime.now(UTC):%Y%m%d-%H%M%S}",
-            Description=f"ci-burst worker: {recipe} recipe on {base_image}",
-            NoReboot=True,
-            TagSpecifications=[{"ResourceType": kind, "Tags": tags} for kind in ("image", "snapshot")],
-        )["ImageId"]
-        print(f"image {image_id} is being created")
-        ec2.get_waiter("image_available").wait(ImageIds=[image_id], WaiterConfig={"Delay": 15, "MaxAttempts": 240})
+        yield launched[0]
+    finally:
+        terminate_builders(ec2, config, launched)
+
+
+def build(ec2, config, args, environ, recipe):
+    """Make an image and a launch-template version that no worker uses yet; return both."""
+    render_user_data(recipe, environ)  # refuse a bad input before any request
+    pin = config.aws.launch_template_version
+    base_image = args.base_image
+    if base_image is None:
+        if recipe == "base":
+            raise ImageError("build base needs --base-image, a Debian 13 arm64 image")
+        base_image = template_versions(ec2, config, [pin])[pin]["ImageId"]
+    tags = [{"Key": OWNER_TAG, "Value": config.deployment}]
+    if recipe == "warm":
+        tags.append({"Key": SOURCE_TAG, "Value": environ["WARM_SRC_SHA256"].lower()})
+        tags.append({"Key": INPUTS_TAG, "Value": inputs_digest(environ)})
+    image_id = None
+    try:
+        with ready_builder(ec2, config, args, recipe, environ, base_image, tags) as builder:
+            image_id = ec2.create_image(
+                InstanceId=builder,
+                Name=f"ci-burst-worker-{config.deployment}-{recipe}-{datetime.now(UTC):%Y%m%d-%H%M%S}",
+                Description=f"ci-burst worker: {recipe} recipe on {base_image}",
+                NoReboot=True,
+                TagSpecifications=[{"ResourceType": kind, "Tags": tags} for kind in ("image", "snapshot")],
+            )["ImageId"]
+            print(f"image {image_id} is being created")
+            ec2.get_waiter("image_available").wait(ImageIds=[image_id], WaiterConfig={"Delay": 15, "MaxAttempts": 240})
         version = ec2.create_launch_template_version(
             LaunchTemplateName=config.aws.launch_template_name,
             SourceVersion=str(pin),
@@ -211,10 +236,49 @@ def build(ec2, config, args, environ):
         if image_id:
             remove_image(ec2, image_id)
         raise
-    finally:
-        terminate_builders(ec2, config, launched)
     print(f"launch-template version {version} has image {image_id}; workers still use version {pin}")
-    return 0
+    return version, image_id
+
+
+def refresh(ec2, path, config, args, environ):
+    """Delete old images, build the warm image, test it on a new machine and promote it."""
+    canary = {**environ, "WARM_COMMANDS": "true", "WARM_GATE_COMMAND": environ.get("WARM_CANARY_COMMAND")}
+    if not canary["WARM_GATE_COMMAND"]:
+        raise ImageError("set in the environment: WARM_CANARY_COMMAND")
+    for inputs in (environ, canary):
+        render_user_data("warm", inputs)  # refuse a bad input before old images go
+    aws = config.aws
+    pin = aws.launch_template_version
+    write_pin(path, config, pin + 1, dry_run=True)
+    template = template_versions(ec2, config, [pin])[pin]
+    current = {"Key": INPUTS_TAG, "Value": inputs_digest(environ)}
+    base_image = args.base_image or template["ImageId"]
+    images = ec2.describe_images(ImageIds=[base_image])["Images"]
+    if not images:
+        raise ImageError(f"base image {base_image} does not exist")
+    if not (args.base_image or args.volume_gib) and current in images[0].get("Tags", []):
+        print(f"{template['ImageId']} was built from the current inputs; nothing to do")
+        return 0
+    args.instance_type = args.instance_type or next(iter(aws.instance_types), template.get("InstanceType"))
+    args.subnet_id = args.subnet_id or aws.zones[0].subnet_id
+    args.security_group_id = args.security_group_id or template.get("SecurityGroupIds")
+    if not (args.instance_type and args.subnet_id and args.security_group_id):
+        raise ImageError("no instance type, subnet or security group in the configuration: use the options")
+
+    # Now, and not after the promotion: the file can be a copy, and the controller's own file
+    # can go back to the version before while the build runs.
+    left = prune(ec2, path, config, argparse.Namespace(keep=1, pin=[], apply=True), base_image)
+    version, image_id = build(ec2, config, args, environ, "warm")
+    try:
+        tags = [{"Key": OWNER_TAG, "Value": config.deployment}]
+        with ready_builder(ec2, config, args, "warm", canary, image_id, tags):
+            print(f"canary passed on {image_id}")
+    except BaseException:
+        remove_image(ec2, image_id)
+        raise
+    # From here the pin can name the image, so a failure must leave it.
+    promote(ec2, path, config, version)
+    return left
 
 
 def version_before(path, pin):
@@ -224,8 +288,8 @@ def version_before(path, pin):
     return int(line[1]) if line else None
 
 
-def write_pin(path, config, version, record=b""):
-    """Move the pin of the TOML and put the record above it, in place of the last one."""
+def write_pin(path, config, version, record=b"", dry_run=False):
+    """Move the pin of the TOML and put the record above it, in place of the last one, or only check that it can."""
     pin = config.aws.launch_template_version
     text, count = PIN_LINE.subn(rb"%s\g<1>%d" % (record, version), path.read_bytes())
     zones = tuple(dataclasses.replace(zone, launch_template_version=version) for zone in config.aws.zones)
@@ -243,6 +307,8 @@ def write_pin(path, config, version, record=b""):
         own = any(zone.launch_template_version != pin for zone in config.aws.zones)
         if own or count != 1 or load(staged).aws != expected:
             raise ImageError("the pin is not one plain line, or a zone has its own launch_template_version: edit by hand")
+        if dry_run:
+            return
         os.replace(staged, path)
     print(f"{path}: launch_template_version moved from {pin} to {version}")
 
@@ -277,13 +343,13 @@ def promote(ec2, path, config, version):
     return 0
 
 
-def prune(ec2, path, config, args):
+def prune(ec2, path, config, args, base_image=None):
     pins = {config.aws.launch_template_version, *args.pin}
     pins.update(zone.launch_template_version for zone in config.aws.zones)
     before = version_before(path, config.aws.launch_template_version)
     if before:
         pins.add(before)
-    pinned = {data["ImageId"] for data in template_versions(ec2, config, sorted(pins)).values()}
+    pinned = {data["ImageId"] for data in template_versions(ec2, config, sorted(pins)).values()} | {base_image}
     owned = ec2.describe_images(
         Owners=["self"], Filters=[{"Name": f"tag:{OWNER_TAG}", "Values": [config.deployment]}]
     )["Images"]
@@ -313,13 +379,18 @@ def parse(argv):
     parser.add_argument("--config", required=True, help="the deployment TOML that the controller uses")
     parser.add_argument("--profile", help="your AWS profile; the controller's profile in the TOML is not used")
     commands = parser.add_subparsers(dest="command", required=True)
-    command = commands.add_parser("build", help="build an image and a launch-template version")
-    command.add_argument("recipe", choices=sorted(RECIPES))
-    command.add_argument("--base-image", help="default for warm: the image of the pinned version")
-    command.add_argument("--instance-type", required=True)
-    command.add_argument("--subnet-id", required=True)
-    command.add_argument("--security-group-id", required=True, action="append")
-    command.add_argument("--volume-gib", type=positive, help="root volume size; default: the base image's")
+    build_command = commands.add_parser("build", help="build an image and a launch-template version")
+    build_command.add_argument("recipe", choices=sorted(RECIPES))
+    refresh_command = commands.add_parser(
+        "refresh", help="prune, build, test and promote the warm image when its inputs changed"
+    )
+    for command in (build_command, refresh_command):
+        by_hand = command is build_command
+        command.add_argument("--base-image", help="default for warm: the image of the pinned version")
+        command.add_argument("--instance-type", required=by_hand)
+        command.add_argument("--subnet-id", required=by_hand)
+        command.add_argument("--security-group-id", required=by_hand, action="append")
+        command.add_argument("--volume-gib", type=positive, help="root volume size; default: the base image's")
     command = commands.add_parser("promote", help="pin a version that differs only in the image")
     command.add_argument("version", type=positive)
     command.add_argument("--rollback", action="store_true", help="go back to the version before the last promotion")
@@ -332,9 +403,15 @@ def parse(argv):
 
 def main(argv=None, ec2=None, environ=os.environ):
     args = parse(argv)
-    # Without this, SIGTERM and SIGHUP would skip the clean-up of the builder.
+    # Without this, SIGTERM and SIGHUP would skip the clean-up of the builder. `uv run` passes on
+    # a signal that the process group also gets, so a second one must not end the clean-up.
+    def stop(*_):
+        for number in (signal.SIGTERM, signal.SIGHUP):
+            signal.signal(number, signal.SIG_IGN)
+        sys.exit(1)
+
     for number in (signal.SIGTERM, signal.SIGHUP):
-        signal.signal(number, lambda *_: sys.exit(1))
+        signal.signal(number, stop)
     aws_errors = ()
     # A rollback makes no cloud request, so it must not need the SDK either.
     if not (args.command == "promote" and args.rollback):
@@ -357,7 +434,10 @@ def main(argv=None, ec2=None, environ=os.environ):
                 return rollback(path, config, args.version)
             ec2 = ec2 or boto3.Session(profile_name=args.profile, region_name=config.aws.region).client("ec2")
             if args.command == "build":
-                return build(ec2, config, args, environ)
+                build(ec2, config, args, environ, args.recipe)
+                return 0
+            if args.command == "refresh":
+                return refresh(ec2, path, config, args, environ)
             if args.command == "promote":
                 return promote(ec2, path, config, args.version)
             return prune(ec2, path, config, args)

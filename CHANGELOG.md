@@ -9,6 +9,19 @@ The version, this file and the release tag are maintained by
 conventional commits on `main`; [CONTRIBUTING.md](CONTRIBUTING.md#releases)
 owns the release boundary. Do not edit a released section by hand.
 
+## [0.17.0](https://github.com/mikomiel/ci-burst/compare/v0.16.0...v0.17.0) (2026-12-23)
+
+
+### Added
+
+* **image:** promote a version that differs only in the image ([#292](https://github.com/mikomiel/ci-burst/issues/292)) ([0da9d99](https://github.com/mikomiel/ci-burst/commit/0da9d999d388059c730ee61f50d2361e1189697e))
+* **refresh:** run a pinned release image instead of a build of main ([#294](https://github.com/mikomiel/ci-burst/issues/294)) ([956e1b3](https://github.com/mikomiel/ci-burst/commit/956e1b3f9944c578007819a3004205d1febe5991))
+
+
+### Fixed
+
+* **iam:** grant the Spot request read that close-intent needs ([#290](https://github.com/mikomiel/ci-burst/issues/290)) ([4d5b0b4](https://github.com/mikomiel/ci-burst/commit/4d5b0b46cfd8b0bb63f8f5c03d19c83817063235))
+
 ## [0.16.0](https://github.com/mikomiel/ci-burst/compare/v0.15.1...v0.16.0) (2026-12-22)
 
 

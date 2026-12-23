@@ -1,21 +1,22 @@
 """Command line interface.
 
-Observation is the default: ``plan``, ``status`` and ``export`` perform no
-mutation. Only ``apply`` may launch, only ``reap --apply`` may terminate, only
+Observation is the default: ``plan``, ``explain``, ``status`` and ``export``
+perform no mutation. Only ``apply`` may launch, only ``reap --apply`` may terminate, only
 ``prune-registrations --apply`` may delete a runner registration, and
 ``close-intent --apply`` changes the ledger only.
 Output is one JSON document with stable reason codes and no credentials, tokens,
-user data or raw provider payloads.
+user data or raw provider payloads; ``explain`` prints text unless ``--json``.
 """
 
 import argparse
 import json
 import sys
 
-from . import registration_prune
+from . import __version__, registration_prune
 from .config import load
 from .controller import Controller
 from .errors import Refusal
+from .explain import explain, render
 from .export import Exporter, default_record_path
 
 FAILED_DECISIONS = ("launch_failed", "cleanup_failed", "cleanup_degraded", "uncertain", "prune_failed")
@@ -26,10 +27,19 @@ def build_parser():
         prog="ci-burst",
         description="Bounded AWS Spot runner capacity for one Forgejo repository queue.",
     )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("plan", "apply", "status"):
-        command = commands.add_parser(name)
+    for name, summary in (
+        ("plan", "report what apply would decide; never mutates"),
+        ("apply", "reconcile, then launch or expire workers"),
+        ("status", "report known state and evidence gaps; never mutates"),
+        ("explain", "say in plain words what plan decides, why and what to do next"),
+    ):
+        command = commands.add_parser(name, help=summary)
         command.add_argument("--config", required=True, help="path to the deployment TOML file")
+    commands.choices["explain"].add_argument(
+        "--json", action="store_true", help="print the explanation as one JSON document"
+    )
     # These three take a flag that mutates: `--app` must be a usage error, never read as `--apply`.
     reap = commands.add_parser("reap", help="independent expiry cleanup; never launches", allow_abbrev=False)
     reap.add_argument("--config", required=True, help="path to the deployment TOML file")
@@ -67,6 +77,8 @@ def build_parser():
 def main(argv=None):
     arguments = build_parser().parse_args(argv)
     try:
+        if arguments.command == "explain":
+            return _explain(arguments)
         config = load(arguments.config)
         if arguments.command == "export":
             result = _export(config, arguments)
@@ -96,6 +108,17 @@ def main(argv=None):
     if result.get("decision") in FAILED_DECISIONS:
         return 1
     return 0
+
+
+def _explain(arguments):
+    """Read ``plan`` in plain words; a refusal that ``plan`` raises is explained too."""
+    try:
+        result = Controller(load(arguments.config)).plan()
+    except Refusal as refusal:
+        result = {"decision": "refused", "refusal": refusal.as_dict()}
+    report = explain(result)
+    print(json.dumps(report, indent=2, sort_keys=True) if arguments.json else render(report))
+    return 2 if result["decision"] == "refused" else 0
 
 
 def _export(config, arguments):

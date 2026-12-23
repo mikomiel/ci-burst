@@ -4635,7 +4635,7 @@ class ReapTests(ControllerCase):
         controller = self.build()
         self.aws.instances_result = []
         result = controller.reap(apply=True)
-        self.assertEqual(result["decision"], "termination_requested")
+        self.assertEqual(result["decision"], "nothing_to_terminate")
         self.assertEqual(result["termination_requested"], [])
         self.assertNotIn("confirmation", result)
         self.assertTrue(result["cleanup"]["inventory_verified"])
@@ -4690,7 +4690,7 @@ class ReapTests(ControllerCase):
             instance(instance_id="i-expired", operation="a", state="terminated", expires_at=self.clock.now - 5)
         ]
         terminated = controller.reap(apply=True)
-        self.assertEqual(terminated["decision"], "termination_requested")
+        self.assertEqual(terminated["decision"], "nothing_to_terminate")
         self.assertEqual(terminated["cleanup"]["skipped"], 1)
         self.assertEqual(terminated["cleanup"]["terminating"], 0)
         self.assertEqual(terminated["cleanup"]["terminated"], 1)

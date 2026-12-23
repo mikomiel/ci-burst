@@ -377,8 +377,8 @@ full because the CLI writes it when the run ends. Find it by its top-level
 counts:
 
 - `decision: planned` with exit `0` is a dry run.
-- `decision: termination_requested` with exit `0` means the pass refused
-  nothing. Read its `cleanup` block: `requested` is not `terminated`,
+- `decision: termination_requested` or `nothing_to_terminate` with exit `0`
+  means the pass refused nothing; only the first sent a request. Read its `cleanup` block: `requested` is not `terminated`,
   `inventory_verified: true` with zero counts means one complete read returned
   no owned records, and neither is a zero AWS bill.
 - `decision: cleanup_degraded`, exit `1`, means at least one owned instance was

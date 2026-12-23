@@ -1,3 +1,4 @@
+import argparse
 import io
 import json
 import sys
@@ -7,6 +8,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+from ci_burst import __version__
 from ci_burst.cli import build_parser, main
 from ci_burst.controller import Controller
 from ci_burst.errors import ObservationRefusal, ProviderRefusal
@@ -106,6 +108,17 @@ class CliTests(unittest.TestCase):
             with self.assertRaises(SystemExit) as raised:
                 main(["unknown"])
         self.assertEqual(raised.exception.code, 2)
+
+    def test_version_prints_the_package_version(self):
+        buffer = io.StringIO()
+        with redirect_stdout(buffer), self.assertRaises(SystemExit) as raised:
+            main(["--version"])
+        self.assertEqual((raised.exception.code, buffer.getvalue()), (0, f"ci-burst {__version__}\n"))
+
+    def test_every_subcommand_has_a_help_line(self):
+        commands = next(a for a in build_parser()._actions if isinstance(a, argparse._SubParsersAction))
+        described = {choice.dest for choice in commands._choices_actions if choice.help}
+        self.assertEqual(described, set(commands.choices))
 
     def test_the_removed_image_group_is_a_usage_error(self):
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:

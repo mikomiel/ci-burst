@@ -95,7 +95,8 @@ podman tag ghcr.io/mikomiel/ci-burst:X.Y.Z localhost/ci-burst:latest
 
 Or build it from a checkout of this repository. A host with the
 [refresh timer](#keep-the-image-current) builds it on its own, and replaces
-an image that you tagged by hand when `main` changes:
+an image that you tagged by hand when `main` changes. Such a host can also
+[run a release](#run-a-release-instead-of-main):
 
 ```sh
 podman build --network=host --tag localhost/ci-burst:latest .
@@ -445,7 +446,39 @@ stops the service under the refresh lock before retagging, so an in-flight run
 cannot promote over the rollback. Write the hold before restarting the timer.
 Removing the hold later rebuilds the channel image because the serving revision
 label no longer matches the channel, rather than silently reporting the old
-`deployed-sha` as current.
+`deployed-sha` as current. A host with a
+[pinned release](#run-a-release-instead-of-main) gets that release again.
+
+### Run a release instead of main
+
+To run a published release and not the current `main`, write its version and the
+digest of its image to `/var/lib/ci-burst-image/release`:
+
+```sh
+version=X.Y.Z
+podman pull ghcr.io/mikomiel/ci-burst:$version
+digest=$(podman image inspect --format '{{.Digest}}' ghcr.io/mikomiel/ci-burst:$version)
+echo "$version@$digest" > /var/lib/ci-burst-image/release
+systemctl start ci-burst-refresh.service
+podman rmi ghcr.io/mikomiel/ci-burst:$version   # this name would keep the image on disk
+```
+
+That digest is for the architecture of this host. The digest of the image index
+in the registry also works, and is the same for every architecture.
+
+The refresh then fetches the tag `vX.Y.Z` and pulls the image by that digest. It
+refuses an image whose revision label is not the commit of the tag. The smoke
+run, the rollback handle, the unit drift report and the retention are the same
+as for a build. The build record has the inputs of the image too, but its podman
+version and time are those of the pull on this host. The state document reports
+`mode: pinned` and `channel: release`.
+
+The version changes only when you change the file. To go back to an earlier
+release, write that release to the file. To follow `main` again, delete the file.
+A file that does not hold one `X.Y.Z@sha256:<digest>` line fails the run: the
+refresh never builds `main` instead. A hold also stops a pinned release.
+
+### The refresh on a cleanup-only host
 
 A cleanup-only host runs the same unit and script with a drop-in, because its
 scheduled operation is `reap` rather than `apply`:
@@ -516,8 +549,9 @@ What a promotion does and does not do:
   unparsable state document, or a corrupted `deployed-sha`, removes nothing. The
   step runs only where a run has proven the serving image is the promoted one:
   the promote path, or the already-current path so a refused cleanup is retried.
-  The prune is scoped by the deployment's own `org.ci-burst.build=refresh` label,
-  not by the standard OCI revision label, and it runs on every such pass so a
+  The prune is scoped by the deployment's own `org.ci-burst.build=refresh` label
+  and, for a replaced release, by the source label of this repository, not by
+  the standard OCI revision label. It runs on every such pass so a
   refused prune is retried rather than waiting for the next eviction. The step
   logs `retention: removed <n> build tags, pruned owned dangling images`,
   `retention_kept: <tag> cannot be inspected` or `retention: kept <n> tags
@@ -576,8 +610,9 @@ What a promotion does and does not do:
   networking where the reap unit needs the versioned override — so the gate
   exercises exactly the networking that unit uses;
 - a fetch, archive, build or smoke failure keeps the previous image in place and
-  logs one line with a reason code (`fetch_failed`, `archive_failed`,
-  `unpack_failed`, `build_failed`, `build_inputs_failed`, `smoke_failed`,
+  logs one line with a reason code (`release_invalid`, `fetch_failed`,
+  `archive_failed`, `unpack_failed`, `build_failed`, `pull_failed`,
+  `release_mismatch`, `build_inputs_failed`, `smoke_failed`,
   `tag_failed`, `inspect_failed`, `exists_failed`, `previous_tag_failed`,
   `promote_failed`, plus the informational `units_drift`,
   `units_not_installed`, `units_current` and `build_inputs_kept`) in

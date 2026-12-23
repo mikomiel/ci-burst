@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import inspect
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -59,6 +60,21 @@ class DeploymentStateTests(unittest.TestCase):
         self.assertTrue(document["pinned"])
         self.assertTrue(document["behind"])
         self.assertEqual(document["result"], "current")
+
+    def test_a_pinned_release_names_its_mode_and_channel(self):
+        main, release = _document(), _document(release=True)
+        self.assertEqual((main["mode"], main["channel"]), ("refresh", "main"))
+        self.assertEqual((release["mode"], release["channel"]), ("pinned", "release"))
+        self.assertEqual({**release, "mode": "refresh", "channel": "main"}, main)
+
+    def test_the_release_file_selects_the_mode(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "state.json"
+            arguments = ["--state-dir", directory, "--output", str(output), "--now", "20"]
+            for expected in ("refresh", "pinned"):
+                self.assertEqual(state.main(arguments), 0)
+                self.assertEqual(json.loads(output.read_text())["mode"], expected)
+                (Path(directory) / "release").write_text("")
 
     def test_a_failed_attempt_keeps_last_success(self):
         document = _document(service_result="exit-code", last_success=10)

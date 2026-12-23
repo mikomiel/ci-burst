@@ -10,6 +10,7 @@ import gzip
 import importlib.util
 import io
 import random
+import shlex
 import tempfile
 import unittest
 from datetime import datetime
@@ -41,6 +42,7 @@ class FakeEc2:
     def __init__(self):
         self.calls = []
         self.versions = {3: "ami-pinned", 4: "ami-next"}
+        self.template_data = {}
         self.images = [{"ImageId": "ami-pinned", "RootDeviceName": "/dev/xvda", "Tags": []}]
         self.builders = {}
         self.consoles = [WARM_READY]
@@ -74,7 +76,7 @@ class FakeEc2:
     def on_describe_launch_template_versions(self, LaunchTemplateName, Versions):
         return {
             "LaunchTemplateVersions": [
-                {"VersionNumber": number, "LaunchTemplateData": {"ImageId": image}}
+                {"VersionNumber": number, "LaunchTemplateData": {"ImageId": image, **self.template_data.get(number, {})}}
                 for number, image in self.versions.items()
                 if str(number) in Versions
             ]
@@ -263,6 +265,7 @@ class BuildTests(ScriptCase):
             fcntl.flock(other, fcntl.LOCK_EX)
             self.assertEqual(self.build(), 1)
             self.assertEqual(self.run_script("prune", "--apply"), 1)
+            self.assertEqual(self.run_script("promote", "4"), 1)
         self.assertEqual(self.ec2.calls, [])
 
 
@@ -322,6 +325,120 @@ class PruneTests(ScriptCase):
         self.ec2.snapshot_result = "client-error"
         self.assertEqual(self.run_script("prune", "--keep", "2", "--apply"), 1)
         self.assertIn("SNAPSHOTS NOT DELETED: snap-1", self.out.getvalue())
+
+    def test_the_version_before_the_last_promotion_is_kept(self):
+        text = self.path.read_text()
+        self.path.write_text(text.replace("launch_template_v", "# worker_image.py promoted 2 to 3\nlaunch_template_v", 1))
+        self.assertEqual(self.run_script("prune", "--keep", "2", "--apply"), 0, self.out.getvalue())
+        self.assertIn("ami-rollback", self.left())
+
+
+class PromoteTests(ScriptCase):
+    PIN = "launch_template_version = 3"
+
+    def setUp(self):
+        super().setUp()
+        text = self.path.read_text().replace(self.PIN, f"  {self.PIN}  # the worker pin")
+        self.path.write_text(f"# kept\r\n{text}", newline="")
+        self.path.chmod(0o640)
+        self.before = self.path.read_bytes()
+        self.ec2.template_data = {number: {"UserData": "c2VjcmV0", "EbsOptimized": True} for number in (3, 4)}
+        self.ec2.images = [{"ImageId": "ami-next", "State": "available", "Tags": [OWNER]}]
+
+    def pinned(self, version, previous=None):
+        record = f"# worker_image.py promoted {previous} to {version}\n" if previous else ""
+        return self.before.replace(f"  {self.PIN}".encode(), f"{record}  launch_template_version = {version}".encode())
+
+    def assertRefused(self, reason, *argv):
+        before = self.path.read_bytes()
+        self.assertEqual(self.run_script("promote", *argv), 1, self.out.getvalue())
+        self.assertIn(reason, self.out.getvalue())
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual([path.name for path in self.path.parent.iterdir()], [self.path.name])
+
+    def test_only_the_pin_changes_and_the_printed_command_goes_back(self):
+        link = self.path.with_name("link.toml")
+        link.symlink_to(self.path)
+        with mock.patch.object(self, "path", link):
+            self.assertEqual(self.run_script("promote", "4"), 0, self.out.getvalue())
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(self.path.read_bytes(), self.pinned(4, previous=3))
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o640)
+        self.assertEqual({p.name for p in self.path.parent.iterdir()}, {self.path.name, link.name})
+        self.assertIn("from 3 to 4", self.out.getvalue())
+        command = shlex.split(self.out.getvalue().splitlines()[-1])
+        self.assertEqual(command[1:], [str(SCRIPT), "--config", str(self.path.resolve()), "promote", "3", "--rollback"])
+
+        # The way back must not depend on AWS or on a working profile.
+        self.ec2.calls.clear()
+        with contextlib.redirect_stdout(io.StringIO()), mock.patch("boto3.Session", side_effect=AssertionError):
+            self.assertEqual(worker_image.main(command[2:]), 0)
+        self.assertEqual(self.path.read_bytes(), self.before)
+        self.assertEqual(self.ec2.calls, [])
+
+    def test_another_difference_is_named_without_its_value(self):
+        self.ec2.template_data[4] = {"UserData": "b3RoZXI=", "IamInstanceProfile": {"Name": "other"}}
+        self.assertRefused("EbsOptimized, IamInstanceProfile, UserData", "4")
+        for value in ("c2VjcmV0", "b3RoZXI="):
+            self.assertNotIn(value, self.out.getvalue())
+
+    def test_a_version_without_a_new_image_is_refused(self):
+        self.ec2.versions[4] = "ami-pinned"
+        self.assertRefused("the same image", "4")
+        self.assertRefused("the same image", "3")
+        self.assertRefused("version 9 is missing", "9")
+
+    def test_an_image_that_is_not_ready_or_not_ours_is_refused(self):
+        other = {**OWNER, "Value": "another-deployment"}
+        for change in ({"State": "pending"}, {"Tags": []}, {"Tags": [other]}, {"ImageId": "ami-gone"}):
+            with self.subTest(change):
+                self.ec2.images = [{"ImageId": "ami-next", "State": "available", "Tags": [OWNER], **change}]
+                self.assertRefused("ami-next is not an available image of test-deployment", "4")
+
+    def test_a_zone_with_its_own_pin_is_refused(self):
+        for version in (3, 2):
+            with self.subTest(version):
+                zone = {"zone": "eu-central-1b", "subnet_id": "subnet-0123456789abcdef1"}
+                write_config(
+                    self.path.parent,
+                    config={"aws": {"availability_zones": [{**zone, "launch_template_version": version}]}},
+                )
+                self.assertRefused("a zone has its own", "4")
+        # A zone that already has version 4 would let the promotion pass and then block the way back.
+        for version in (2, 3, 4):
+            with self.subTest("an inline table", version=version):
+                text = self.before.decode().replace(
+                    'availability_zone = "eu-central-1a"',
+                    'availability_zones = [{zone = "eu-central-1a", subnet_id = "subnet-0123456789abcdef1", '
+                    f"launch_template_version = {version}}}]",
+                )
+                self.path.write_text(text)
+                self.assertRefused("a zone has its own", "4")
+
+    def test_a_rollback_accepts_only_what_the_last_promotion_recorded(self):
+        self.assertRefused("no promotion", "3", "--rollback")
+        self.assertEqual(self.run_script("promote", "4"), 0, self.out.getvalue())
+        self.assertRefused("no promotion", "2", "--rollback")
+        # Someone moved the pin after the promotion: going back would undo that too.
+        self.path.write_bytes(self.path.read_bytes().replace(b"version = 4", b"version = 5"))
+        self.assertRefused("no promotion", "3", "--rollback")
+
+    def test_only_the_last_promotion_can_be_undone(self):
+        self.path.write_bytes(self.pinned(3, previous=2))
+        self.assertEqual(self.run_script("promote", "4"), 0, self.out.getvalue())
+        self.assertEqual(self.path.read_bytes(), self.pinned(4, previous=3))
+        self.assertRefused("no promotion", "2", "--rollback")
+        self.assertEqual(self.run_script("promote", "3", "--rollback"), 0, self.out.getvalue())
+        # prune may have deleted the image of version 2 while version 4 was pinned.
+        self.assertRefused("no promotion", "2", "--rollback")
+
+    def test_a_failed_write_keeps_the_pin_and_the_way_back(self):
+        self.path.write_bytes(self.pinned(3, previous=2))
+        for step in ("os.fchown", "os.replace"):
+            with self.subTest(step), mock.patch(step, side_effect=PermissionError("synthetic")):
+                self.assertRefused("synthetic", "4")
+        self.assertEqual(self.run_script("promote", "2", "--rollback"), 0, self.out.getvalue())
+        self.assertEqual(self.path.read_bytes(), self.pinned(2))
 
 
 if __name__ == "__main__":

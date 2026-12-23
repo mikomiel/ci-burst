@@ -230,7 +230,7 @@ the builder stops or the wait times out before the result is complete. Fix the c
 and run the command again: it starts from nothing. If the script itself is killed, the lifetime timer ends the builder, and the
 next run terminates it at once.
 
-The script allows one `build` or `prune` at a time for one configuration file, with a
+The script allows one command at a time for one configuration file, with a
 lock on that file. The lock works on one host only, and a `build` terminates every
 builder of its deployment, so do not build for one deployment from two hosts.
 
@@ -246,8 +246,10 @@ the digest covers them, and keep the inputs to one line each, for example
 
 ### Canary and cutover
 
-Before the move, run a canary: it is an operator obligation, and the controller
-does not enforce it or check for its evidence.
+Before the move, run a canary: it is an operator obligation. The controller does not
+enforce it or check for its evidence, and `promote` does not either: the image rights
+can show that an instance existed, not that it ran a job. Write the evidence of steps
+2 and 3 into the note about the promotion.
 
 1. Launch the image of the new version from a separate test launch template, with a test-only bootstrap, instance profile, registration scope and labels that no production job targets, and run a job from a test
    repository through it. Do not launch the new version itself for the
@@ -259,28 +261,54 @@ does not enforce it or check for its evidence.
    [pilot toolchain checks](pilot-checklist.md#1-image-and-template) as the job
    user in the isolated canary.
 3. Compare job duration for the same jobs on the cold and the warm version, and
-   record it. Only then move the pin: set the deployment configuration's
-   `launch_template_version` to the new version, as the rollout in the image README
-   describes.
+   record it. Only then move the pin, on the host where the controller reads the TOML:
+
+   ```sh
+   uv run python deploy/runner/image/worker_image.py \
+     --config <deployment.toml> --profile <your-profile> \
+     promote <new-version>
+   ```
+
+   The next controller pass uses the new version. If a tool generates the TOML,
+   make the same change in its source, or the tool moves the pin back.
 4. After cutover, repeat the toolchain checks as the job user on a newly
    launched worker ([Build](../deploy/runner/image/README.md#build) step 3).
 
-Moving the version back is the rollback. Note the old version first: the pin in the
-TOML is the only record of what workers launch, so the old number is not kept
-anywhere else.
+`promote` refuses when:
+
+- the launch-template data of the new version differs from the pinned version in
+  anything except the image. It names the fields and never prints a value;
+- the image is not available or has no tag `ci-burst:image-deployment=<deployment>`;
+- a zone candidate has its own `launch_template_version`. Such a deployment needs one
+  new version for each pin: check and move the pins by hand.
+
+It changes only the number in the `launch_template_version` line, and records the old
+and the new number in one comment line above it, `# worker_image.py promoted <old> to
+<new>`. It replaces the file in one step, with its owner and mode kept, so the pin and
+the way back always agree. It prints the command to go back:
+
+```sh
+uv run python deploy/runner/image/worker_image.py \
+  --config <deployment.toml> promote <previous-version> --rollback
+```
+
+The rollback makes no AWS request and removes the comment. It undoes only the last promotion, and it refuses
+when someone moved the pin after that promotion. Workers that already run keep their
+image until they end.
 
 ### Remove old images
 
 Each image has a snapshot whose storage is billed and which ci-burst does not track.
 The retention rule is: keep the image of every version that the deployment TOML pins
 (`aws.launch_template_version` and each zone's own `launch_template_version`), keep
-the image you would roll back to, and keep the newest few.
+the image you would roll back to, and keep the newest few. The command keeps the image
+from before the last `promote` by itself.
 
 ```sh
-# List what would go. Name the rollback version with --pin; repeat it for more.
+# List what would go. Name one more version to keep with --pin; repeat it for more.
 uv run python deploy/runner/image/worker_image.py \
   --config <deployment.toml> --profile <your-profile> \
-  prune --keep 3 --pin <rollback-version>
+  prune --keep 3 --pin <version>
 # The same with --apply deletes the listed images and their snapshots.
 ```
 

@@ -1,27 +1,32 @@
 #!/usr/bin/env python3
-"""Build worker images and prune old ones. A person runs this from a checkout.
+"""Build, promote and prune worker images. Run it from a checkout, never from a timer.
 
     uv run python deploy/runner/image/worker_image.py --config deployment.toml build warm ...
+    uv run python deploy/runner/image/worker_image.py --config deployment.toml promote 7
     uv run python deploy/runner/image/worker_image.py --config deployment.toml prune
 
 ``build`` launches one builder, runs ``provision.sh`` (``base``) or
 ``warm-cache.sh`` (``warm``) on it, and turns a builder that passed its gate into
-an image and a launch-template version that no deployment uses yet. ``prune``
-deletes images that this script built and that no pin needs. The numeric pin in
-the deployment TOML decides what workers launch, and this script never writes it.
+an image and a launch-template version that no deployment uses yet. The numeric
+pin in the deployment TOML decides what workers launch. ``promote`` moves it to a
+version that differs only in the image, and ``promote N --rollback`` moves it back.
+``prune`` deletes images that this script built and that no pin needs.
 
 docs/warm-image.md is the runbook and deploy/iam/image-build-policy.json the
 example policy. The controller and the worker never run this script.
 """
 
 import argparse
+import dataclasses
 import fcntl
 import gzip
 import os
 import re
 import shlex
 import signal
+import stat
 import sys
+import tempfile
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -38,6 +43,9 @@ OWNER_TAG = "ci-burst:image-deployment"
 SOURCE_TAG = "warm-source-sha256"
 USER_DATA_LIMIT = 16384
 POLL_SECONDS = 30
+#: What ``promote`` may change in the deployment TOML: the pin, and its own comment above it.
+#: Pin and way back are in one file, so one rename moves both or neither.
+PIN_LINE = re.compile(rb"^(?:# worker_image\.py promoted [0-9]+ to [0-9]+\n)?([ \t]*launch_template_version[ \t]*=[ \t]*)[0-9]+(?=[ \t\r]*(?:#.*)?$)", re.MULTILINE)
 LIVE_STATES = ["pending", "running", "stopping", "stopped"]
 
 #: What the kernel log and cloud-init may put in front of a line of the recipe.
@@ -77,19 +85,16 @@ def render_user_data(recipe, environ):
     return data
 
 
-def template_images(ec2, config, versions):
-    """Map each version number of the worker template to its image id, or refuse."""
+def template_versions(ec2, config, versions):
+    """Map each version number of the worker template to its data, or refuse."""
     response = ec2.describe_launch_template_versions(
         LaunchTemplateName=config.aws.launch_template_name, Versions=[str(version) for version in versions]
     )
-    images = {
-        entry["VersionNumber"]: entry["LaunchTemplateData"].get("ImageId", "")
-        for entry in response["LaunchTemplateVersions"]
-    }
+    found = {entry["VersionNumber"]: entry["LaunchTemplateData"] for entry in response["LaunchTemplateVersions"]}
     for version in versions:
-        if not images.get(version, "").startswith("ami-"):
+        if not found.get(version, {}).get("ImageId", "").startswith("ami-"):
             raise ImageError(f"launch-template version {version} is missing or names no literal image")
-    return images
+    return found
 
 
 def terminate_builders(ec2, config, launched=()):
@@ -146,7 +151,7 @@ def build(ec2, config, args, environ):
     if base_image is None:
         if recipe == "base":
             raise ImageError("build base needs --base-image, a Debian 13 arm64 image")
-        base_image = template_images(ec2, config, [pin])[pin]
+        base_image = template_versions(ec2, config, [pin])[pin]["ImageId"]
     images = ec2.describe_images(ImageIds=[base_image])["Images"]
     if not images:
         raise ImageError(f"base image {base_image} does not exist")
@@ -212,10 +217,72 @@ def build(ec2, config, args, environ):
     return 0
 
 
-def prune(ec2, config, args):
+def version_before(path, pin):
+    """The version that the promotion to ``pin`` replaced, or None without a record of it."""
+    line = re.search(rb"^# worker_image\.py promoted ([0-9]+) to %d$" % pin, path.read_bytes(), re.MULTILINE)
+    return int(line[1]) if line else None
+
+
+def write_pin(path, config, version, record=b""):
+    """Move the pin of the TOML and put the record above it, in place of the last one."""
+    pin = config.aws.launch_template_version
+    text, count = PIN_LINE.subn(rb"%s\g<1>%d" % (record, version), path.read_bytes())
+    zones = tuple(dataclasses.replace(zone, launch_template_version=version) for zone in config.aws.zones)
+    expected = dataclasses.replace(config.aws, launch_template_version=version, zones=zones)
+    like = path.stat()
+    # A rename inside one file system is atomic, so the controller never reads half a file.
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix=".worker-image-") as directory:
+        staged = Path(directory, path.name)
+        with open(staged, "wb") as output:
+            output.write(text)
+            os.fchown(output.fileno(), like.st_uid, like.st_gid)
+            os.fchmod(output.fileno(), stat.S_IMODE(like.st_mode))
+            output.flush()
+            os.fsync(output.fileno())
+        own = any(zone.launch_template_version != pin for zone in config.aws.zones)
+        if own or count != 1 or load(staged).aws != expected:
+            raise ImageError("the pin is not one plain line, or a zone has its own launch_template_version: edit by hand")
+        os.replace(staged, path)
+    print(f"{path}: launch_template_version moved from {pin} to {version}")
+
+
+def rollback(path, config, version):
+    """Undo the last promotion. It makes no cloud request, so it works when AWS does not."""
+    pin = config.aws.launch_template_version
+    if version_before(path, pin) != version:
+        raise ImageError(f"no promotion from version {version} to the current version {pin} is recorded")
+    write_pin(path, config, version)
+    return 0
+
+
+def promote(ec2, path, config, version):
+    pin = config.aws.launch_template_version
+    found = template_versions(ec2, config, sorted({pin, version}))
+    old, new = found[pin], found[version]
+    fields = sorted(name for name in {*old, *new} if name != "ImageId" and old.get(name) != new.get(name))
+    if fields:
+        # Names only: a value can be user data.
+        raise ImageError(f"version {version} differs from version {pin} in more than the image: {', '.join(fields)}")
+    image_id = new["ImageId"]
+    if image_id == old["ImageId"]:
+        raise ImageError(f"version {version} has the same image as the pinned version {pin}")
+    images = ec2.describe_images(ImageIds=[image_id], Owners=["self"])["Images"]
+    owner = {"Key": OWNER_TAG, "Value": config.deployment}
+    if not any(image["State"] == "available" and owner in image.get("Tags", []) for image in images):
+        raise ImageError(f"{image_id} is not an available image of {config.deployment}")
+    write_pin(path, config, version, record=b"# worker_image.py promoted %d to %d\n" % (pin, version))
+    command = [sys.executable, str(Path(__file__).resolve()), "--config", str(path), "promote", str(pin), "--rollback"]
+    print(f"new workers use {image_id}. To go back:\n{shlex.join(command)}")
+    return 0
+
+
+def prune(ec2, path, config, args):
     pins = {config.aws.launch_template_version, *args.pin}
     pins.update(zone.launch_template_version for zone in config.aws.zones)
-    pinned = set(template_images(ec2, config, sorted(pins)).values())
+    before = version_before(path, config.aws.launch_template_version)
+    if before:
+        pins.add(before)
+    pinned = {data["ImageId"] for data in template_versions(ec2, config, sorted(pins)).values()}
     owned = ec2.describe_images(
         Owners=["self"], Filters=[{"Name": f"tag:{OWNER_TAG}", "Values": [config.deployment]}]
     )["Images"]
@@ -252,6 +319,9 @@ def parse(argv):
     command.add_argument("--subnet-id", required=True)
     command.add_argument("--security-group-id", required=True, action="append")
     command.add_argument("--volume-gib", type=positive, help="root volume size; default: the base image's")
+    command = commands.add_parser("promote", help="pin a version that differs only in the image")
+    command.add_argument("version", type=positive)
+    command.add_argument("--rollback", action="store_true", help="go back to the version before the last promotion")
     command = commands.add_parser("prune", help="delete old images and their snapshots")
     command.add_argument("--keep", type=positive, default=3, help="newest images to keep beside the pins")
     command.add_argument("--pin", type=positive, action="append", default=[], help="one more version to keep")
@@ -270,17 +340,23 @@ def main(argv=None, ec2=None, environ=os.environ):
     except ImportError:
         sys.exit("boto3 is missing: run this script with `uv run python`")
     try:
-        config = load(args.config)
-        with open(args.config, "rb") as lock:
+        path = Path(args.config).resolve()
+        with open(path, "rb") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                raise ImageError("another build or prune holds the lock on this configuration") from None
+                raise ImageError("another run holds the lock on this configuration") from None
+            # A promotion replaces the file, so read the pin only under the lock.
+            config = load(path)
+            if args.command == "promote" and args.rollback:
+                return rollback(path, config, args.version)
             ec2 = ec2 or boto3.Session(profile_name=args.profile, region_name=config.aws.region).client("ec2")
             if args.command == "build":
                 return build(ec2, config, args, environ)
-            return prune(ec2, config, args)
-    except (ImageError, Refusal, BotoCoreError, ClientError) as error:
+            if args.command == "promote":
+                return promote(ec2, path, config, args.version)
+            return prune(ec2, path, config, args)
+    except (ImageError, Refusal, OSError, BotoCoreError, ClientError) as error:
         print(f"error: {error} {getattr(error, 'detail', '')}".rstrip(), file=sys.stderr)
         return 1
 

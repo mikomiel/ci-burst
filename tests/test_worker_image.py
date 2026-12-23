@@ -312,10 +312,11 @@ class RefreshTests(ScriptCase):
         for name in ("WARM_SRC_SHA256", "WARM_COMMANDS", "WARM_GATE_COMMAND", "WARM_SRC_STRIP_COMPONENTS"):
             changed = {**self.ENV, name: "other"}
             self.assertNotEqual(worker_image.inputs_digest(changed), worker_image.inputs_digest(self.ENV), name)
-        for option in (("--base-image", "ami-pinned"), ("--volume-gib", "60")):
+        for option in (("--base-image", "ami-next"), ("--volume-gib", "60")):
             self.ec2.calls.clear()
             self.refresh(*option)
-            self.assertTrue(self.launches(), option)
+            # ami-next is neither pinned nor the newest, and the clean-up must leave it for the build.
+            self.assertEqual(self.launches()[0]["ImageId"], "ami-next" if "ami-next" in option else "ami-new")
 
     def test_a_failed_canary_removes_the_image_and_keeps_the_pin(self):
         self.ec2.consoles = [WARM_READY, ["warm exiting rc=1; no image"]]
@@ -344,10 +345,16 @@ class RefreshTests(ScriptCase):
         self.assertIn("WARM_CANARY_COMMAND", self.out.getvalue())
         self.assertEqual(self.run_script("refresh", environ=self.ENV), 1)
         self.assertIn("use the options", self.out.getvalue())
-        self.path = write_config(self.path.parent, config=PruneTests.config)
-        self.assertEqual(self.refresh(), 1)
-        self.assertIn("a zone has its own", self.out.getvalue())
+        self.assertEqual(self.refresh("--base-image", "ami-unknown"), 1)
+        self.assertIn("ami-unknown does not exist", self.out.getvalue())
+        for zone_version in (3, 4):  # 3 repeats the pin, and a promotion refuses that too
+            zone = {"zone": "eu-central-1a", "subnet_id": "subnet-0123456789abcdef0"}
+            zones = [{**zone, "launch_template_version": zone_version}]
+            self.path = write_config(self.path.parent, config={"aws": {"availability_zones": zones}})
+            self.assertEqual(self.refresh(), 1)
+            self.assertIn("a zone has its own", self.out.getvalue())
         self.assertEqual(self.launches(), [])
+        self.assertNotIn("deregister_image", self.ec2.names())
 
 
 class PruneTests(ScriptCase):

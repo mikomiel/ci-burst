@@ -173,11 +173,11 @@ uv run python deploy/runner/image/worker_image.py \
 ```
 
 1. It compares the inputs with the tag `warm-inputs-sha256` of the pinned image. The tag
-   covers the archive digest, the commands and `warm-cache.sh`. When they are equal, it
-   makes no change and ends with 0, so you can run it after every lockfile change or on
-   a schedule.
-2. It deletes old images (`prune --keep 1 --apply`). The pinned image, the one before it
-   and the newest one stay.
+   covers the archive digest, the strip option, the warm and the gate commands and
+   `warm-cache.sh`, but not the URL. When they are equal, it makes no change and ends
+   with 0, so you can run it after every lockfile change or on a schedule.
+2. It checks that the pin can move, then deletes old images (`prune --keep 1 --apply`).
+   The pinned image, the one before it, the newest one and a named base image stay.
 3. It builds a new image and a launch-template version ([step 3](#3-build-the-image)).
 4. It starts one machine from the new image and runs the canary command. When this fails,
    it deletes the image and leaves the pin unchanged.

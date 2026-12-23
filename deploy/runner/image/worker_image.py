@@ -249,12 +249,14 @@ def refresh(ec2, path, config, args, environ):
         render_user_data("warm", inputs)  # refuse a bad input before old images go
     aws = config.aws
     pin = aws.launch_template_version
-    if any(zone.launch_template_version != pin for zone in aws.zones):
-        raise ImageError("a zone has its own launch_template_version: build and promote by hand")
+    write_pin(path, config, pin + 1, dry_run=True)
     template = template_versions(ec2, config, [pin])[pin]
     current = {"Key": INPUTS_TAG, "Value": inputs_digest(environ)}
-    pinned = ec2.describe_images(ImageIds=[template["ImageId"]])["Images"]
-    if not (args.base_image or args.volume_gib) and any(current in image.get("Tags", []) for image in pinned):
+    base_image = args.base_image or template["ImageId"]
+    images = ec2.describe_images(ImageIds=[base_image])["Images"]
+    if not images:
+        raise ImageError(f"base image {base_image} does not exist")
+    if not (args.base_image or args.volume_gib) and current in images[0].get("Tags", []):
         print(f"{template['ImageId']} was built from the current inputs; nothing to do")
         return 0
     args.instance_type = args.instance_type or next(iter(aws.instance_types), template.get("InstanceType"))
@@ -265,7 +267,7 @@ def refresh(ec2, path, config, args, environ):
 
     # Now, and not after the promotion: the file can be a copy, and the controller's own file
     # can go back to the version before while the build runs.
-    left = prune(ec2, path, config, argparse.Namespace(keep=1, pin=[], apply=True))
+    left = prune(ec2, path, config, argparse.Namespace(keep=1, pin=[], apply=True), base_image)
     version, image_id = build(ec2, config, args, environ, "warm")
     try:
         tags = [{"Key": OWNER_TAG, "Value": config.deployment}]
@@ -286,8 +288,8 @@ def version_before(path, pin):
     return int(line[1]) if line else None
 
 
-def write_pin(path, config, version, record=b""):
-    """Move the pin of the TOML and put the record above it, in place of the last one."""
+def write_pin(path, config, version, record=b"", dry_run=False):
+    """Move the pin of the TOML and put the record above it, in place of the last one, or only check that it can."""
     pin = config.aws.launch_template_version
     text, count = PIN_LINE.subn(rb"%s\g<1>%d" % (record, version), path.read_bytes())
     zones = tuple(dataclasses.replace(zone, launch_template_version=version) for zone in config.aws.zones)
@@ -305,6 +307,8 @@ def write_pin(path, config, version, record=b""):
         own = any(zone.launch_template_version != pin for zone in config.aws.zones)
         if own or count != 1 or load(staged).aws != expected:
             raise ImageError("the pin is not one plain line, or a zone has its own launch_template_version: edit by hand")
+        if dry_run:
+            return
         os.replace(staged, path)
     print(f"{path}: launch_template_version moved from {pin} to {version}")
 
@@ -339,13 +343,13 @@ def promote(ec2, path, config, version):
     return 0
 
 
-def prune(ec2, path, config, args):
+def prune(ec2, path, config, args, base_image=None):
     pins = {config.aws.launch_template_version, *args.pin}
     pins.update(zone.launch_template_version for zone in config.aws.zones)
     before = version_before(path, config.aws.launch_template_version)
     if before:
         pins.add(before)
-    pinned = {data["ImageId"] for data in template_versions(ec2, config, sorted(pins)).values()}
+    pinned = {data["ImageId"] for data in template_versions(ec2, config, sorted(pins)).values()} | {base_image}
     owned = ec2.describe_images(
         Owners=["self"], Filters=[{"Name": f"tag:{OWNER_TAG}", "Values": [config.deployment]}]
     )["Images"]

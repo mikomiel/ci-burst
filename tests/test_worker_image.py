@@ -200,6 +200,11 @@ class BuildTests(ScriptCase):
         self.ec2.consoles = [None, [f"[  279.87] cloud-init[671]: {line}" for line in WARM_READY]]
         self.assertEqual(self.build(), 0, self.out.getvalue())
 
+    def test_a_marker_after_the_login_prompt_or_a_terminal_query_is_accepted(self):
+        gate, source, ready = (f"[   46.011205] cloud-init[639]: {line}" for line in WARM_READY)
+        self.ec2.consoles = [[f"ip-10-0-0-1 login: {gate}", f"\x1b[6n\x1b[32766;32766H{source}", ready]]
+        self.assertEqual(self.build(), 0, self.out.getvalue())
+
     def test_a_console_without_every_proof_makes_no_image(self):
         framed = [f"  | {line}" for line in WARM_READY]
         cases = {
@@ -207,6 +212,7 @@ class BuildTests(ScriptCase):
             "another source": [WARM_READY[0], f"WARM_SOURCE_SHA256 {'cd' * 32}", "IMAGE_READY"],
             "framed consumer output": framed,
             "prefixed consumer output": [f"cloud-init[1]: {line}" for line in framed],
+            "consumer output with a prefix of its own": [f"  | [ 1.0] cloud-init[1]: {line}" for line in WARM_READY],
             "a failure after the marker": [*WARM_READY, "warm exiting rc=1; no image"],
         }
         for label, console in cases.items():
@@ -263,6 +269,27 @@ class BuildTests(ScriptCase):
         self.assertIn("--base-image", self.out.getvalue())
         self.assertEqual(self.build("base", "--base-image", "ami-pinned", environ=environ), 0, self.out.getvalue())
         self.assertNotIn("warm-source-sha256", str(self.ec2.calls))
+
+    def test_a_429_of_a_proxy_is_asked_for_again(self):
+        from botocore.awsrequest import AWSResponse
+
+        answers = [
+            (429, b'{"error":"too_many_requests"}'),
+            (200, b"<DescribeInstancesResponse><reservationSet/></DescribeInstancesResponse>"),
+        ]
+        credentials = {"AWS_ACCESS_KEY_ID": "x", "AWS_SECRET_ACCESS_KEY": "x", "AWS_CONFIG_FILE": "/dev/null"}
+        with mock.patch.dict("os.environ", credentials):
+            ec2 = worker_image.ec2_client(None, "eu-central-1")
+
+        def send(request, **_):
+            status, body = answers.pop(0)
+            response = AWSResponse(request.url, status, {}, None)
+            response._content = body
+            return response
+
+        ec2.meta.events.register("before-send.ec2", send)
+        self.assertEqual(ec2.describe_instances()["Reservations"], [])
+        self.assertEqual(answers, [])
 
     def test_only_one_run_holds_the_configuration(self):
         with open(self.path, "rb") as other:

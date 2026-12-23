@@ -3166,7 +3166,10 @@ class RecordCadenceTests(ExportCase):
         self.assertEqual(os.stat(self.state_file).st_mtime, old)
         # The failed replacement leaves no temporary file behind.
         self.assertEqual(os.listdir(self.metrics.parent), [self.metrics.name])
-        self.assertEqual(sorted(os.listdir(self.state_file.parent)), ["observed.json", "worker-events.ndjson"])
+        self.assertEqual(
+            sorted(os.listdir(self.state_file.parent)),
+            ["config-history.ndjson", "observed.json", "worker-events.ndjson"],
+        )
 
     def test_the_events_of_a_run_that_failed_are_not_emitted_again(self):
         # A run publishes its events before it saves the record, and a run that
@@ -3603,7 +3606,7 @@ class PublishedCounterTests(ExportCase):
         self.run_export(self.exporter(later=False))
         self.assertEqual(
             sorted(os.listdir(self.state_file.parent)),
-            ["observed.json", "observed.json.lock", "worker-events.ndjson"],
+            ["config-history.ndjson", "observed.json", "observed.json.lock", "worker-events.ndjson"],
         )
         self.assertEqual(os.listdir(leftover), [])
         self.assertEqual(os.listdir(self.metrics.parent), [self.metrics.name])
@@ -3717,7 +3720,7 @@ class PublishedCounterTests(ExportCase):
         self.assertEqual(os.stat(self.state_file).st_mtime_ns, 0)
         evidence = read_launch_evidence(self.state_file, time.time(), ledger_holding(self.state_file))
         self.assertEqual(evidence.state, "stale")
-        self.assertEqual(sorted(os.listdir(self.state_file.parent)), sorted([self.events.name, "observed.json"]))
+        self.assertEqual(sorted(os.listdir(self.state_file.parent)), sorted([self.events.name, "config-history.ndjson", "observed.json"]))
 
 
 class FirstReadTests(ExportCase):
@@ -3821,6 +3824,130 @@ class ConsoleReadTests(unittest.TestCase):
         for value in ("", None, b"bytes-not-a-string"):
             with self.subTest(value=value):
                 self.assertEqual(Aws(self.config, client=Client(value)).console_output(["i-0123456789abcdef9"]), {"i-0123456789abcdef9": ""})
+
+
+class ConfigHistoryTests(ExportCase):
+    """``export`` records each configuration that differs from the last one it recorded."""
+
+    KEPT = {
+        "ts",
+        "controller.max_instances",
+        "controller.min_queue_wait_seconds",
+        "budget.allowance",
+        "aws.max_spot_price",
+        "aws.launch_template_version",
+        "aws.instance_types",
+        "other_settings_sha256",
+    }
+
+    def setUp(self):
+        super().setUp()
+        self.history = self.state_file.parent / "config-history.ndjson"
+
+    def exporter(self, **overrides):
+        config = {"state": {"database": str(self.root / "state" / "state.sqlite3")}} | overrides
+        return Exporter(load(write_config(self.root, config=config)), aws=FakeAws(), clock=lambda: NOW)
+
+    def export(self, **overrides):
+        return self.run_export(self.exporter(**overrides))
+
+    def records(self):
+        return [json.loads(line) for line in self.history.read_text().splitlines()]
+
+    def test_a_record_is_appended_only_when_a_setting_changes(self):
+        types = {"instance_types": ["m8g.xlarge", "r8g.xlarge"]}
+        self.export(aws=types)
+        self.export(aws=types | {"max_spot_price": "0.04"})
+        self.assertEqual(len(self.records()), 1)
+        self.export(aws=types, controller={"max_instances": 4})
+        first, second = self.records()
+        self.assertEqual(set(second), self.KEPT)
+        self.assertEqual((first["controller.max_instances"], second["controller.max_instances"]), (1, 4))
+        self.assertEqual(second["aws.max_spot_price"], "0.040000")
+        self.assertEqual(second["aws.instance_types"], types["instance_types"])
+        self.assertEqual(first["other_settings_sha256"], second["other_settings_sha256"])
+
+    def test_another_setting_reaches_the_history_as_a_digest_only(self):
+        self.export()
+        self.export(forgejo={"base_url": "https://other-forge.example", "repository": "other-owner/other-repo"})
+        first, second = self.records()
+        self.assertEqual(set(second), self.KEPT)
+        self.assertNotEqual(first["other_settings_sha256"], second["other_settings_sha256"])
+        for value in ("forge.example", "forgejo.example", "other-owner", "owner/repo"):
+            self.assertNotIn(value, self.history.read_text())
+
+    def test_only_a_zones_own_template_version_changes_the_digest(self):
+        def zones(**own):
+            first = {"zone": "eu-central-1a", "subnet_id": "subnet-0123abcd"}
+            return [first, {"zone": "eu-central-1b", "subnet_id": "subnet-4567abcd"} | own]
+
+        self.export(aws={"availability_zones": zones()})
+        self.export(aws={"availability_zones": zones(), "launch_template_version": 4})
+        self.export(aws={"availability_zones": zones(launch_template_version=9), "launch_template_version": 4})
+        first, moved, own = self.records()
+        self.assertEqual(moved["aws.launch_template_version"], 4)
+        self.assertEqual(first["other_settings_sha256"], moved["other_settings_sha256"])
+        self.assertNotEqual(moved["other_settings_sha256"], own["other_settings_sha256"])
+
+    def test_the_record_follows_the_state_file_under_its_lock_before_the_first_provider_read(self):
+        self.state_file = self.root / "manual" / "observed.json"
+        exporter = self.exporter()
+        seen = []
+
+        def provider_read():
+            descriptor = os.open(self.state_file.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                os.close(descriptor)
+            seen.append((self.root / "manual" / "config-history.ndjson").exists())
+
+        exporter.aws.on_owned_instances = provider_read
+        self.run_export(exporter)
+        self.assertEqual(seen, [True])
+        self.assertFalse(self.history.exists())
+
+    def test_an_unusable_history_is_noted_and_never_stops_the_run(self):
+        target = self.root / "target"
+        target.write_text("untouched")
+        self.history.parent.mkdir(parents=True)
+        for name, create in (
+            ("fifo", lambda: os.mkfifo(self.history)),
+            ("link", lambda: self.history.symlink_to(target)),
+            ("directory", self.history.mkdir),
+            ("oversized", lambda: self.history.write_bytes(bytes(export_module.MAX_CONFIG_HISTORY_BYTES + 1))),
+        ):
+            with self.subTest(name):
+                create()
+                with contextlib.redirect_stderr(io.StringIO()):
+                    result = self.export()
+                self.assertEqual(result["decision"], "reported")
+                self.assertIn("config_history_failed", result["notes"])
+                self.assertTrue(self.metrics.exists())
+                if name == "directory":
+                    self.history.rmdir()
+                else:
+                    self.history.unlink()
+        self.assertEqual(target.read_text(), "untouched")
+        self.assertNotIn("config_history_failed", self.export()["notes"])
+
+    def test_a_half_written_line_does_not_damage_the_next_record(self):
+        self.history.parent.mkdir(parents=True)
+        self.history.write_text('{"ts": "2027-01-15T08:00:00Z", "control')
+        self.assertNotIn("config_history_failed", self.export()["notes"])
+        lines = self.history.read_text().splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(set(json.loads(lines[1])), self.KEPT)
+
+    def test_the_history_keeps_the_newest_whole_records_within_its_bound(self):
+        with mock.patch.object(export_module, "MAX_CONFIG_HISTORY_BYTES", 1000):
+            for instances in range(1, 7):
+                self.export(controller={"max_instances": instances})
+        self.assertLessEqual(self.history.stat().st_size, 1000)
+        kept = [record["controller.max_instances"] for record in self.records()]
+        self.assertGreater(len(kept), 1)
+        self.assertEqual(kept, list(range(7 - len(kept), 7)))
 
 
 class ExportCliTests(unittest.TestCase):

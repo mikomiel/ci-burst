@@ -26,6 +26,8 @@ concurrency:
 
 jobs:
   publish-review:
+    # The switch between the two gates. Unset means this one.
+    if: vars.MERGE_GUARD_ACTIVE != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

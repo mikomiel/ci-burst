@@ -29,8 +29,8 @@ CI build; neither needs a credential.
   (`cleanup_degraded`) is a cleanup failure and exits `1`. The exit code is the
   only completion signal.
 - The units run it with a read-only root filesystem and a tmpfs for `/tmp`.
-  Every durable write belongs in the mounted state directory; the tmpfs covers
-  transient files.
+  Every durable write belongs in the mounted state directory, except the operator
+  page, which has its own; the tmpfs covers transient files.
 - Each unit names its container (`ci-burst-apply`, `ci-burst-reap`) and
   force-removes it in `ExecStopPost`. The image starts the CLI directly and the
   CLI has no signal handler, so without an init it would run as container PID 1
@@ -122,6 +122,7 @@ cleanup credentials.
 | --- | --- | --- | --- |
 | `/etc/ci-burst/deployment.toml` | both | read-only file | deployment TOML |
 | `/var/lib/ci-burst` | scaler | writable directory | SQLite ledger, `.lock`, rollback journal |
+| `/var/lib/ci-burst-page` | scaler, optional | writable directory | the operator page ([panel.md](panel.md)) |
 | `/etc/ci-burst/aws-scaling` | scaler | read-only directory | scaling credentials, launch-capable profile |
 | `/etc/ci-burst/aws-cleanup` | cleanup | read-only directory | cleanup credentials, describe/terminate only |
 | `/etc/ci-burst/forgejo.env` | scaler | podman env-file, not mounted | Forgejo token |

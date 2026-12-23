@@ -53,10 +53,15 @@ record is saved under the time of the file that the run read, or under the epoch
 when it read none, so a run that fails does not advance the modification time
 and the record ages. The record never authorizes a launch and never influences
 termination.
+
+A run also keeps the configuration history beside its record
+(``_record_config``). Nothing in the controller reads it, and its failure never
+stops a run.
 """
 
 import contextlib
 import fcntl
+import hashlib
 import json
 import math
 import os
@@ -66,7 +71,7 @@ import sys
 import tempfile
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from .aws import Aws
@@ -74,6 +79,7 @@ from .config import INSTANCE_TYPE_PATTERN, MAX_INSTANCE_TYPE_LENGTH
 from .cost import CostModel
 from .errors import ProviderRefusal, Refusal
 from .ledger import NONTERMINAL, TERMINAL, Ledger, current_window
+from .money import format_money
 
 #: One run reads at most this many consoles. The budget is spent on records that
 #: can still carry new evidence, live workers first; a run with more candidates
@@ -113,6 +119,8 @@ CONSOLE_RESULTS = ("read", "empty", "failed")
 
 MAX_ERROR_KINDS = 3
 MAX_EVENTS_BYTES = 4 * 1024 * 1024
+CONFIG_HISTORY_FILE = "config-history.ndjson"
+MAX_CONFIG_HISTORY_BYTES = 256 * 1024
 STATE_RETENTION_SECONDS = 7 * 86400
 STATE_VERSION = 2
 
@@ -884,6 +892,11 @@ class Exporter:
         started = self.clock()
         current = self.clock() if now is None else now
         summary = RunSummary(deployment=self.config.deployment)
+        try:
+            _record_config(Path(state_file).parent / CONFIG_HISTORY_FILE, self.config, current)
+        except Exception as error:  # noqa: BLE001 - auxiliary record, never the run
+            print(f"export: configuration history failed: {type(error).__name__}", file=sys.stderr)
+            summary.notes.append("config_history_failed")
 
         instances = self.aws.owned_instances(self.config.deployment)
         instances = [item for item in instances if _match(INSTANCE_PATTERN, item.instance_id) is not None]
@@ -1306,7 +1319,67 @@ def _events_for(instance, record, now, deployment):
     return events
 
 
-def _read_event_file(path):
+def _config_snapshot(config):
+    """Return what one record of the configuration history holds.
+
+    Only the values named here are stored. Every other setting reaches the file
+    as one digest, so a record never holds an address or a repository name. A
+    zone candidate that follows the top-level template version adds no version
+    to the digest, so moving that version does not also change the digest.
+    """
+    rest = asdict(config)
+    del rest["path"]
+    version = rest["aws"].pop("launch_template_version")
+    for zone in rest["aws"]["zones"]:
+        if zone["launch_template_version"] == version:
+            zone["launch_template_version"] = None
+    snapshot = {
+        "controller.max_instances": rest["controller"].pop("max_instances"),
+        "controller.min_queue_wait_seconds": rest["controller"].pop("min_queue_wait_seconds"),
+        "budget.allowance": format_money(rest["budget"].pop("allowance")),
+        "aws.max_spot_price": format_money(rest["aws"].pop("max_spot_price")),
+        "aws.launch_template_version": version,
+        "aws.instance_types": list(rest["aws"].pop("instance_types")),
+    }
+    others = json.dumps(rest, sort_keys=True, default=str).encode("utf-8")
+    snapshot["other_settings_sha256"] = hashlib.sha256(others).hexdigest()
+    return snapshot
+
+
+def _record_config(path, config, now):
+    """Append the configuration to its history when it differs from the last record.
+
+    Only the last line is compared, and one that does not decode counts as
+    different. A line without its newline is closed first, so it never joins the
+    new record.
+    """
+    content = _read_event_file(path, MAX_CONFIG_HISTORY_BYTES) or b""
+    snapshot = _config_snapshot(config)
+    lines = content.splitlines()
+    try:
+        last = json.loads(lines[-1]) if lines else None
+    except (ValueError, RecursionError):
+        last = None
+    if isinstance(last, dict):
+        last.pop("ts", None)
+        if last == snapshot:
+            return
+    if content and not content.endswith(b"\n"):
+        content += b"\n"
+    record = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)), **snapshot}
+    content += (json.dumps(record, sort_keys=True) + "\n").encode("utf-8")
+    _write_atomic(path, _newest_lines(content, MAX_CONFIG_HISTORY_BYTES))
+
+
+def _newest_lines(content, limit):
+    """Return ``content``, or its newest whole lines when it is above ``limit`` bytes."""
+    if len(content) <= limit:
+        return content
+    tail = content[-limit:]
+    return tail[tail.find(b"\n") + 1 :]
+
+
+def _read_event_file(path, limit=None):
     """Return the bytes of the event file at ``path``, or ``None`` when there is none.
 
     The file is opened as the record is (``_open_for_reading``): without blocking,
@@ -1314,7 +1387,8 @@ def _read_event_file(path):
     following a link. Only an open that raises ``FileNotFoundError`` is an
     absent file. A link, a directory, a FIFO, another entry that is not a regular
     file and any other error, an error after the open included, raise ``OSError``,
-    and so does a read that would block: it returns no part of the file.
+    and so does a read that would block: it returns no part of the file. A file
+    above ``limit`` bytes raises ``OSError`` before any of it is read.
     """
     try:
         stream = open(path, "rb", buffering=0, opener=_open_for_reading)
@@ -1322,8 +1396,11 @@ def _read_event_file(path):
         return None
     with stream:
         descriptor = stream.fileno()
-        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode):
             raise OSError(f"the event path is not a regular file: {path}")
+        if limit is not None and info.st_size > limit:
+            raise OSError(f"the file is above its bound: {path}")
         return _read_to_end(descriptor)
 
 
@@ -1348,20 +1425,18 @@ def _append_events(path, events):
         return
     lines = "".join(json.dumps(event, sort_keys=True) + "\n" for event in events)
     content = (content or b"") + lines.encode("utf-8")
-    if len(content) > MAX_EVENTS_BYTES:
-        tail = content[-MAX_EVENTS_BYTES:]
-        content = tail[tail.find(b"\n") + 1 :]
-    _write_atomic(path, content)
+    _write_atomic(path, _newest_lines(content, MAX_EVENTS_BYTES))
 
 
-def _write_atomic(path, content, *, times=None):
+def _write_atomic(path, content, *, times=None, mode=0o600):
     """Replace a file atomically, in its own directory.
 
     A collector may read the file at any moment; a partial write would be a torn
     sample, so the content (text, or bytes that are written as they are) is
     written beside it and renamed into place. ``times``, an access time and a
     modification time in nanoseconds, is set on the new file before the rename,
-    so that the file is never seen under another time. The rename is synced to its
+    so that the file is never seen under another time; ``mode`` is set in the same
+    way. The rename is synced to its
     directory before the function returns, so a later write cannot become durable
     ahead of it.
     """
@@ -1372,6 +1447,7 @@ def _write_atomic(path, content, *, times=None):
         with os.fdopen(handle, "wb") as stream:
             stream.write(content if isinstance(content, bytes) else content.encode("utf-8"))
             stream.flush()
+            os.fchmod(stream.fileno(), mode)
             os.fsync(stream.fileno())
         if times is not None:
             os.utime(temporary, ns=times)

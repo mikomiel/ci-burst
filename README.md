@@ -61,6 +61,7 @@ python -m ci_burst explain --config deployment.toml [--json]
 python -m ci_burst apply  --config deployment.toml
 python -m ci_burst status --config deployment.toml
 python -m ci_burst export --config deployment.toml --state-file observed.json --events-file worker-events.ndjson --metrics-file ci-burst.prom
+python -m ci_burst report --config deployment.toml [--format json|html] [--output PATH]
 python -m ci_burst reap   --config deployment.toml [--apply]
 python -m ci_burst prune-registrations --config deployment.toml [--apply]
 python -m ci_burst close-intent --config deployment.toml --operation ID [--apply]
@@ -77,7 +78,8 @@ Once those exist, the
 identities, hosts, configuration, scheduling and live qualification. The
 [pilot checklist](docs/pilot-checklist.md) is a preparation record, not
 authorization. Running the controller from a container beside Forgejo, driven
-by systemd timers, is described in [docs/container.md](docs/container.md). A worker subnet with no internet
+by systemd timers, is described in [docs/container.md](docs/container.md); an optional
+read-only page with settings and estimated cost is in [docs/panel.md](docs/panel.md). A worker subnet with no internet
 path of its own needs the optional in-VPC router in [docs/router.md](docs/router.md).
 
 ## Project stage
@@ -112,17 +114,16 @@ npm run check:spec
 Python source tests, four modules at once, and the workflow-policy tests.
 Validation CI is read-only and uses no cloud credentials or billable
 operations; it does not prove a live Forgejo/AWS integration. Separate
-trusted-default-branch workflows can publish the Gandalf-backed `review`
-status and merge eligible ordinary PRs after maintainer-controlled activation.
-They never execute PR-head code with a write token. See
-[review, merge and activation](CONTRIBUTING.md#review-and-merge).
+trusted-default-branch workflows publish the Gandalf-backed `review` status and
+merge eligible ordinary PRs. They never execute PR-head code with a write token.
+See [review, merge and activation](CONTRIBUTING.md#review-and-merge).
 
 ## Contributing and security
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md) and
 [SECURITY.md](SECURITY.md). GitHub is the sole source/PR surface. Changes use
-protected-main pull requests; controlled automated merging is not active merely
-because this policy exists.
+protected-main pull requests. A person merges every change outside the ordinary
+paths.
 
 License: [GPL-3.0-only](LICENSE). Copyright (C) 2026 ci-burst contributors.
 No affiliation with Forgejo or Amazon Web Services is implied.

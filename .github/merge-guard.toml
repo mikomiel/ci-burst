@@ -1,0 +1,38 @@
+# The merge policy of this repository, read by merge-guard from the default branch.
+# This file is a sensitive path: a person merges every change to it.
+
+[repository]
+name = "mikomiel/ci-burst"
+base_branch = "main"
+forge = "github"
+
+[review]
+# The numeric id is the identity. A login can be renamed.
+reviewer_id = 351676210
+reviewer_login = "ecomwizards-gandalf[bot]"
+reviewer_type = "Bot"
+# A verified maintainer can also approve, for a merge by a person. That approval
+# needs the `Reviewed-Head:` line too. An unattended merge always needs the
+# configured reviewer.
+require_app_approval = false
+required_checks = ["planning", "public-content", "dependency-review"]
+gate_context = "review"
+review_workflow = "merge-guard-review.yml"
+merge_workflow = "merge-guard-merge.yml"
+# The default is true. An approval counts only for the commit it names: the last
+# line of each approval must be `Reviewed-Head: <full head SHA>`.
+carry_unchanged_diff = false
+require_reviewed_head = true
+
+[paths]
+# An allowlist. A person merges everything else.
+ordinary = [
+  "README.md",
+  "CHANGELOG.md",
+  "openspec/changes/*/proposal.md",
+  "openspec/changes/*/design.md",
+  "openspec/changes/*/tasks.md",
+  "openspec/changes/*/.openspec.yaml",
+  "openspec/changes/*/specs/*/spec.md",
+]
+dependency_update_exemption = false

@@ -302,7 +302,9 @@ Each image has a snapshot whose storage is billed and which ci-burst does not tr
 The retention rule is: keep the image of every version that the deployment TOML pins
 (`aws.launch_template_version` and each zone's own `launch_template_version`), keep
 the image you would roll back to, and keep the newest few. The command keeps the image
-from before the last `promote` by itself.
+from before the last `promote` by itself. It finds that image from
+the comment that `promote` writes directly above the pin line, so leave the comment
+there.
 
 ```sh
 # List what would go. Name one more version to keep with --pin; repeat it for more.

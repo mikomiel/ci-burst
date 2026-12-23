@@ -188,6 +188,7 @@ python -m ci_burst explain --config deployment.toml [--json]  # plan in plain wo
 python -m ci_burst apply  --config deployment.toml   # may launch the configured fleet
 python -m ci_burst status --config deployment.toml   # evidence, no mutation
 python -m ci_burst export --config deployment.toml --state-file PATH --events-file PATH --metrics-file PATH
+python -m ci_burst report --config deployment.toml [--format json|html] [--output PATH]  # settings, history, cost
 python -m ci_burst reap   --config deployment.toml   # expired resources, no launch
 python -m ci_burst reap   --config deployment.toml --apply
 python -m ci_burst prune-registrations --config deployment.toml          # dry run
@@ -203,10 +204,11 @@ which includes a provider error that a command does not turn into a decision;
 nothing changed: `apply` records what it reconciles before it can refuse. A
 cleanup pass that refused at least one owned resource is `cleanup_degraded`.
 Every command prints one JSON document with stable reason codes; `explain` prints
-text unless `--json`. It evaluates exactly what `plan` does and exits `2` when the
+text unless `--json`, and `report --format html` prints [a page](panel.md).
+`explain` evaluates exactly what `plan` does and exits `2` when the
 decision is `refused`. `ci_burst/explain.py` owns the meaning and next step of
 each reason code. `plan`, `explain`,
-`status` and `export` perform no cloud mutation and no ledger write; `apply` is
+`status`, `export` and `report` perform no cloud mutation and no ledger write; `apply` is
 the only launch path; `reap` never needs Forgejo or the scaling ledger;
 `prune-registrations --apply` is the only path that deletes a runner registration;
 `close-intent --apply` changes one ledger row and nothing at the provider
@@ -225,14 +227,16 @@ python -m ci_burst export --config deployment.toml --state-file PATH \
 
 `--state-file` and `--events-file` default to `observed.json` and
 `worker-events.ndjson` in `<ledger directory>/export/`: the unit's files.
+A run also keeps the [configuration history](panel.md) beside the state file.
 
-**One writer.** A set of export files (the record, the event file, the metrics
-textfile and the collector file that the unit publishes it to) has one writer:
+**One writer.** A set of export files (the record, the configuration history, the
+event file, the metrics textfile and the collector file that the unit publishes it to) has one writer:
 the shipped unit `ci-burst-export.service`. For a manual export of that set, run
 `systemctl start ci-burst-export.service`; systemd runs one instance of the unit
 at a time, its publication step included. When you run `ci-burst export`
 outside the unit, pass your own `--state-file`, `--events-file` and
-`--metrics-file`, and do not write the unit's collector file. The command does
+`--metrics-file`, put the state file in a directory of its own (the history is
+per directory), and do not write the unit's collector file. The command does
 not check this: only `--metrics-file` is required, so a run without the other two
 writes the unit's record and event file. Any other sharing is unsupported, and
 the guarantees of this section do not hold for it.

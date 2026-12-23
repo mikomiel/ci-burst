@@ -196,12 +196,15 @@ class Ledger:
         observing between promotion and the first writable run; the rows they
         report then carry cost defaults and are estimated conservatively.
         """
+        connection = None
         try:
             uri = Path(self.path).resolve().as_uri() + "?mode=ro"
             connection = sqlite3.connect(uri, uri=True, timeout=5)
             connection.row_factory = sqlite3.Row
             version = connection.execute("PRAGMA user_version").fetchone()[0]
         except sqlite3.DatabaseError as error:
+            if connection is not None:
+                connection.close()
             raise StateRefusal("STATE_UNREADABLE", type(error).__name__) from None
         if version == 0:
             connection.close()
@@ -505,6 +508,13 @@ class Ledger:
     def operations(self):
         connection = self._require()
         rows = connection.execute("SELECT * FROM operations ORDER BY created_at, id").fetchall()
+        return [_operation(row) for row in rows]
+
+    def recent_operations(self, since, limit):
+        """At most ``limit`` operations that were admitted at ``since`` or later."""
+        rows = self._require().execute(
+            "SELECT * FROM operations WHERE created_at >= ? ORDER BY created_at, id LIMIT ?", (since, limit)
+        ).fetchall()
         return [_operation(row) for row in rows]
 
     def nonterminal_operations(self):

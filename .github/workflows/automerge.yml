@@ -29,6 +29,8 @@ concurrency:
 
 jobs:
   merge:
+    # The switch between the two merge automations. Unset means this one.
+    if: vars.MERGE_GUARD_ACTIVE != 'true'
     # The only fact the release workflow needs. A sweep or a gate pass that
     # merges nothing leaves it "false", so it costs no release run.
     outputs:

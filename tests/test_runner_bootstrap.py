@@ -34,12 +34,12 @@ BOOTSTRAP = ROOT / "deploy" / "runner" / "bootstrap.sh"
 SETUP_GUIDE = ROOT / "docs" / "runner-setup.md"
 DEPLOYMENT_DOC = ROOT / "docs" / "deployment.md"
 
-#: sha256 of the user data that ``ci-burst-runner`` version 6 carries. The
+#: sha256 of the user data that ``ci-burst-runner`` version 7 carries. The
 #: deployment TOML's ``launch_template_version`` sets that version. Update only
 #: together with a published template version and that setting.
-PUBLISHED_TEMPLATE_VERSION = 6
+PUBLISHED_TEMPLATE_VERSION = 7
 PUBLISHED_TEMPLATE_SHA256 = (
-    "e6fcd87280c1c5680d8f80bf90e2c0e375314345309c5d06f1265af0b3245155"
+    "c38efc6eca0d6368bedb50f70ffd9cde6644c07d5ad10f8ebb833a96057d798c"
 )
 
 #: The publication a change prepares but does not perform. While a pending
@@ -52,10 +52,8 @@ PUBLISHED_TEMPLATE_SHA256 = (
 #: that changes only the image and a version that a later one supersedes each
 #: consume a number. Only one publication may be outstanding at a time, so each
 #: later bootstrap change joins the pending one.
-PENDING_TEMPLATE_VERSION = 7
-PENDING_TEMPLATE_SHA256 = (
-    "c38efc6eca0d6368bedb50f70ffd9cde6644c07d5ad10f8ebb833a96057d798c"
-)
+PENDING_TEMPLATE_VERSION = None
+PENDING_TEMPLATE_SHA256 = None
 
 
 def _end_one_job_snippet():

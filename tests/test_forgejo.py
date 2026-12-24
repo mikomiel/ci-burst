@@ -298,15 +298,15 @@ class ObserverTests(unittest.TestCase):
         self.assertEqual(observation.notes, ())
 
     def test_the_shared_pool_label_makes_fleet_jobs_demand(self):
-        # The deployment advertises its routing label, the heavy pool's label and
-        # the architecture: a strong-ci job is demand for cloud capacity, and so
-        # is one that also names the architecture.
+        # The deployment advertises the cloud, provider, pool and architecture
+        # labels: a strong-ci job is demand for cloud capacity, and so is one that
+        # also names the architecture.
         config = load(
             write_config(
                 self.root,
                 config={
                     "worker": {
-                        "labels": ["cloud-ci:host", "strong-ci:host", "linux-arm64:host"]
+                        "labels": ["cloud-ci:host", "aws:host", "strong-ci:host", "linux-arm64:host"]
                     }
                 },
             )

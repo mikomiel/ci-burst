@@ -24,7 +24,7 @@ Placeholders use `example` values. Replace every one with your own.
 | `eu-central-1` / `eu-central-1a` | your Region and availability zone |
 | `forgejo.example.com` | your Forgejo hostname |
 | `owner/repository` | the repository whose jobs the runner may take |
-| `cloud-ci` | the deployment-specific routing label in the bootstrap's `--labels` and `[worker].labels` |
+| `cloud-ci` | the label of any cloud worker, in the bootstrap's `--labels` and `[worker].labels` |
 | `vpc-...`, `subnet-...`, `sg-...`, `ami-...` | your network and image ids |
 
 ## Threat model
@@ -580,10 +580,9 @@ terminated instance before it replaces the pin.
 
 ### Labels choose an executor
 
-The bootstrap is the single owner of the advertised label set. It advertises a
-deployment-specific routing label, the heavy pool's label when the burst shares
-that pool, and the architecture label of the image, each in the runner's
-`name:executor` form:
+The bootstrap is the single owner of the advertised label set.
+[contracts.md § The routing decision](contracts.md#the-routing-decision) gives
+the meaning of each label. Each one has the runner's `name:executor` form:
 
 - the part before `:` is the label the controller matches;
 - the part after `:` names the executor. A bare label silently means the

@@ -194,15 +194,22 @@ must qualify that label against the image and machine before relying on it.
 
 ### The routing decision
 
-The worker advertises the heavy pool's label as well as its own: `strong-ci` and
-`cloud-ci`, plus the image's architecture label (`linux-arm64`). Cloud capacity
-is therefore extra capacity for the pool that actually backs up, not a separate
-island — a `runs-on: strong-ci` job can be picked up by the burst worker, which
-is the point of bursting. `cloud-ci` remains the explicit route: a workflow that
-asks for it is asking for cloud capacity specifically, which is what a manual
-dispatch uses to qualify a deployment without adding work to the pool. It is not
-a guarantee that the qualification job is the one the worker runs — a shared
-label means the worker takes whichever matching job Forgejo assigns next.
+The worker advertises four labels. Each one has one meaning:
+
+- `cloud-ci`: any cloud worker;
+- `aws`: the provider. A worker of another provider would carry its own provider
+  label instead;
+- `strong-ci`: the shared heavy pool;
+- `linux-arm64`: the architecture of the image.
+
+Because of the pool label, cloud capacity is extra capacity for the pool that
+actually backs up, not a separate island - a `runs-on: strong-ci` job can be
+picked up by the burst worker, which is the point of bursting. `cloud-ci`
+remains the explicit route: a workflow that asks for it is asking for cloud
+capacity specifically, which is what a manual dispatch uses to qualify a
+deployment without adding work to the pool. It is not a guarantee that the
+qualification job is the one the worker runs — a shared label means the worker
+takes whichever matching job Forgejo assigns next.
 
 Both pools see `strong-ci` demand, and that is intended. It has consequences an
 operator must budget for:
@@ -246,11 +253,12 @@ Accepted risk, stated plainly:
 - a worker that dies mid-job takes that job down with it. That is a failed run,
   not a wrong result, and it is why the burst label stays available for
   workloads that should only ever run on cloud capacity;
-- removing a label is a coordinated change, not one edit. Taking `cloud-ci` out
-  of `[worker].labels` alone still lets Forgejo assign a cloud-only job to a
-  worker launched for pool congestion, because the worker keeps registering the
-  label; taking it out of the bootstrap alone leaves the controller counting
-  cloud-only demand and committing cost to a worker that cannot take those
-  jobs. Both sets change together, with the new template version this repository
-  requires for any bootstrap change, and this section and the deployment example
-  are the owners that record it.
+- a label change on a running deployment is a coordinated change, not one edit.
+  A label that the controller counts and a worker does not register commits cost
+  to a job that the worker cannot take. To add a label, publish a template
+  version with the new bootstrap and canary it. The operator then moves
+  every configured pin by hand, also a pin of one zone, because
+  [`promote`](warm-image.md#canary-and-cutover) refuses a bootstrap change. Then add the label to `[worker].labels`. Only then use it in
+  `runs-on`. To remove a label, first stop its use in `runs-on`, then remove it
+  from `[worker].labels`, then publish, canary and pin a bootstrap without it.
+  This section and the deployment example record the set.

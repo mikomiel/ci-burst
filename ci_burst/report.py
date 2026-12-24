@@ -12,6 +12,7 @@ file is a statement in the report; a ledger that cannot be read refuses the repo
 """
 
 import json
+import math
 import os
 import re
 import sqlite3
@@ -40,6 +41,9 @@ from .settings import AMOUNTS, COUNTS, command
 
 DAY_SECONDS = 86400
 DAYS = 30
+#: The time chart: one day in quarters of an hour, the current one included.
+SLOT_SECONDS = 900
+SLOTS = 96
 HISTORY_ROWS = 40
 #: More launches than this in the reported days refuse the report, so that one read stays bounded.
 MAX_OPERATIONS = 100_000
@@ -98,6 +102,7 @@ def build(config, now=None):
         "workers": ledger and ledger["workers"],
         "max_instances": config.controller.max_instances,
         "warnings": warnings,
+        "running": ledger and ledger["running"],
         "costs": ledger and ledger["costs"],
         "settings": {key: snapshot.get(key, config.aws.region) for key in SETTINGS},
         "history": _history(record.parent / CONFIG_HISTORY_FILE, snapshot),
@@ -141,6 +146,7 @@ def _read_ledger(config, now):
         return {
             "workers": len(ledger.nonterminal_operations()),
             "observed": fleet and int(fleet["observed_at"]),
+            "running": _running(rows, now),
             "costs": _costs(rows, cost, now, today) | {
                 "window": {
                     "start": _utc(window),
@@ -155,6 +161,38 @@ def _read_ledger(config, now):
         raise StateRefusal("STATE_UNREADABLE", type(error).__name__) from None
     finally:
         ledger.close()
+
+
+def _running(rows, now):
+    """The most workers at the same time in each slot, oldest slot first.
+
+    A worker counts as on the first line of the page: from its admission until the ledger saw its end.
+    """
+    first = int(now // SLOT_SECONDS) - SLOTS + 1
+    edges = []
+    for row in rows:
+        ended = row.state in TERMINAL_STATES
+        if ended and row.instance_id is None:
+            continue
+        # A clock that stepped back leaves rows in the future; they count as now.
+        start = min(row.created_at, now)
+        edges.append((start, 1))
+        if ended:
+            edges.append((max(start, min(row.updated_at, now)), -1))
+    # At one moment an end sorts before a start, so a replacement is not two workers.
+    edges.sort()
+    peaks, count, position = [], 0, 0
+    while position < len(edges) and edges[position][0] < first * SLOT_SECONDS:
+        count += edges[position][1]
+        position += 1
+    for slot in range(first, first + SLOTS):
+        peak = count
+        while position < len(edges) and edges[position][0] < (slot + 1) * SLOT_SECONDS:
+            count += edges[position][1]
+            peak = max(peak, count)
+            position += 1
+        peaks.append({"start": _utc(slot * SLOT_SECONDS), "workers": peak})
+    return peaks
 
 
 def _costs(rows, cost, now, today):
@@ -267,16 +305,31 @@ def write_output(config, path, text):
 
 
 STYLE = """
-:root{color-scheme:light dark}
-body{font:16px/1.5 system-ui,sans-serif;max-width:46rem;margin:0 auto;padding:1rem}
-h1{font-size:1.5rem;margin:0}h2{font-size:1.2rem;margin:2rem 0 .5rem}
+:root{color-scheme:light dark;--page:#f5f5f4;--card:#fff;--text:#191919;--soft:#666;--line:#e4e4e2;--mark:#257de0}
+@media (prefers-color-scheme:dark){:root{--page:#111;--card:#191919;--text:#efefef;--soft:#9c9c9c;--line:#333;--mark:#338ced}}
+body{font:16px/1.5 system-ui,sans-serif;max-width:60rem;margin:0 auto;padding:1rem;background:var(--page);color:var(--text)}
+h1{font-size:2rem;line-height:1.2;margin:.5rem 0}h2{font-size:1.2rem;margin:2rem 0 .5rem}h3{font-size:1rem;margin:0}
+a{color:inherit}p{max-width:46rem}.soft{color:var(--soft);font-size:.875rem;margin:.25rem 0}
 .warn{border-left:.3rem solid #c60;padding:.4rem .8rem;font-weight:600}
+.tiles,.charts{display:grid;gap:.75rem;grid-template-columns:repeat(auto-fit,minmax(9.5rem,1fr))}
+.charts{grid-template-columns:repeat(auto-fit,minmax(min(20rem,100%),1fr));margin-top:.75rem}
+.card{background:var(--card);border:1px solid var(--line);border-radius:.5rem;padding:.75rem 1rem;min-width:0}
+.tiles strong{display:block;font-size:1.25rem;line-height:1.4}
+.plot{position:relative;height:10rem;margin:2rem 0 1.5rem 2.5rem;font-size:.75rem;color:var(--soft)}
+.grid{position:absolute;left:0;right:0;border-top:1px solid var(--line)}.grid span{position:absolute;right:100%;margin-right:.4rem;transform:translateY(-50%)}
+.limit{position:absolute;left:0;right:0;border-top:1.5px dashed var(--soft)}
+.limit span{position:absolute;right:0;bottom:0;padding:0 .2rem;background:var(--card)}
+.cols{position:absolute;inset:0;display:flex}.cols>span{flex:1;display:flex;align-items:flex-end;justify-content:center;padding:0 1px}
+.cols.thin>span{padding:0 .5px 0 0}.cols span span{width:100%;max-width:24px;background:var(--mark);border-radius:3px 3px 0 0}.thin span span{border-radius:1px 1px 0 0}
+.cols>span:hover{background:var(--line)}
+.cols>span:hover::after{content:attr(data-value);position:absolute;top:-1.75rem;left:0;color:var(--text);white-space:nowrap}
+.at{position:absolute;top:100%;margin-top:.25rem;white-space:nowrap}
 .scroll{overflow-x:auto}table{border-collapse:collapse;width:100%}
-code{overflow-wrap:anywhere}th,td{text-align:left;padding:.25rem .5rem .25rem 0;border-bottom:1px solid #8884;vertical-align:top}
-.n{text-align:right;font-variant-numeric:tabular-nums}.bar{width:35%}.day{white-space:nowrap}
-.bar span{display:block;height:.8rem;margin-top:.35rem;background:#37c}
-dt{font-weight:600;margin-top:.7rem}dd{margin:0;overflow-wrap:anywhere}
-pre{overflow-x:auto;padding:.6rem;border:1px solid #8886}
+code{overflow-wrap:anywhere}th,td{text-align:left;padding:.25rem .5rem .25rem 0;border-bottom:1px solid var(--line);vertical-align:top}
+.n{text-align:right;font-variant-numeric:tabular-nums}
+summary{cursor:pointer;margin-top:.75rem}
+dt{font-weight:600;overflow-wrap:anywhere}dd{margin:0;overflow-wrap:anywhere}
+pre{overflow-x:auto;padding:.6rem;border:1px solid var(--line);background:var(--card)}
 """
 
 
@@ -305,6 +358,54 @@ def _table(names, rows):
     return f'<div class="scroll"><table><thead><tr>{head}</tr></thead><tbody>\n{"".join(rows)}</tbody></table></div>\n'
 
 
+def _axis(top, whole):
+    """At most five round steps from zero that reach ``top``; a count has only whole steps."""
+    top = top or 1
+    step = next(
+        unit * 10**power for power in range(0 if whole else -2, 20) for unit in (1, 2, 5) if unit * 10**power * 5 >= top
+    )
+    return [step * index for index in range(math.ceil(top / step) + 1)]
+
+
+def _chart(title, note, columns, labels, limit=None):
+    """One column chart in plain markup. ``columns`` holds pairs of a number and its text."""
+    values = [value for value, _ in columns]
+    ticks = _axis(max(*values, limit or 0), isinstance(values[0], int))
+    top = ticks[-1]
+    grid = "".join(f'<div class="grid" style="bottom:{100 * tick / top:.4g}%"><span>{tick:,.6g}</span></div>' for tick in ticks)
+    if limit is not None:
+        grid += f'<div class="limit" style="bottom:{100 * limit / top:.4g}%"><span>limit now {limit}</span></div>'
+    bars = "".join(
+        f'<span data-value="{escape(text)}">' + (f'<span style="height:{100 * value / top:.4g}%"></span>' if value else "") + "</span>"
+        for value, text in columns
+    )
+    marks = "".join(
+        f'<div class="at" style="{"right:0" if index == len(columns) - 1 else f"left:{100 * index / len(columns):.4g}%"}">{escape(text)}</div>'
+        for index, text in labels
+    )
+    highest = columns[values.index(max(values))][1]
+    thin = " thin" if len(columns) > 31 else ""
+    return (
+        f'<div class="card"><h3>{escape(title)}</h3>\n<p class="soft">{escape(note)}</p>\n'
+        f'<div class="plot" role="img" aria-label="{escape(f"{title}. Highest: {highest}.")}">{grid}'
+        f'<div class="cols{thin}">{bars}</div>{marks}</div></div>\n'
+    )
+
+
+def _running_html(slots, limit):
+    columns = [
+        (slot["workers"], f"{slot['start'][5:10]} {slot['start'][11:16]} UTC: at most {slot['workers']} workers") for slot in slots
+    ]
+    # Six-hour marks, without one that would touch the last label.
+    labels = [
+        (index, slot["start"][11:16]) for index, slot in enumerate(slots[:-10]) if slot["start"][11:16] in ("00:00", "06:00", "12:00", "18:00")
+    ]
+    return _chart(
+        "Workers in use, last 24 hours", "The most at the same time in each 15 minutes, by UTC time.",
+        columns, [*labels, (len(slots) - 1, "now")], limit,
+    )
+
+
 def _cost_html(costs):
     if costs is None:
         return "<p>There is no ledger, so there is no cost to show.</p>\n"
@@ -312,27 +413,32 @@ def _cost_html(costs):
     totals = (
         ("Today (UTC)", _amount(costs["today"])),
         ("Current budget window", f"{_amount(window['spend'])} of {_amount(window['allowance'])}"),
-        ("The same, with what running workers can still cost",
+        ("The same, with running workers to their end",
          f"{_amount(window['committed'])} of {_amount(window['allowance'])}"),
         ("Last 7 days", _amount(costs["last_7_days"])),
         ("Last 30 days", _amount(costs["last_30_days"])),
     )
+    tiles = "".join(f'<div class="card"><span class="soft">{escape(n)}</span><strong>{escape(v)}</strong></div>\n' for n, v in totals)
     notes = [costs["note"], f"The budget window has {window['seconds'] / 3600:g} hours and began at {window['start']}."]
     if costs["unsettled"]:
         notes.append(f"{costs['unsettled']} ended workers have no settled cost; their estimate comes from their run time.")
-    amounts = [float(day["cost"]) for day in costs["days"]]
-    top = max(amounts) or 1
+    days = costs["days"][::-1]
+    labels = [(index, days[index]["day"][5:]) for index in range(len(days) - 8, -1, -7)] + [(len(days) - 1, "today")]
     rows = (
-        f'<tr><td class="day">{escape(day["day"])}</td><td class="n">{day["workers"]}</td>'
-        f'<td class="n">{escape(_amount(day["cost"]))}</td>'
-        f'<td class="bar"><span style="width:{100 * amount / top:.0f}%"></span></td></tr>\n'
-        for day, amount in zip(costs["days"], amounts)
+        f'<tr><td>{escape(day["day"])}</td><td class="n">{day["workers"]}</td>'
+        f'<td class="n">{escape(_amount(day["cost"]))}</td></tr>\n'
+        for day in costs["days"]
     )
     return (
-        _table(("Period", "ESTIMATE"), (f"<tr><td>{escape(n)}</td><td>{escape(v)}</td></tr>\n" for n, v in totals))
-        + _paragraphs(notes)
-        + "<h2>Estimated cost per day</h2>\n<p>A worker counts on the UTC day on which it was requested.</p>\n"
-        + _table(("Day", "Workers", "ESTIMATE", ""), rows)
+        f'<div class="tiles">\n{tiles}</div>\n'
+        + _paragraphs(notes, ' class="soft"')
+        + '<h2>Each day</h2>\n<p class="soft">A worker counts on the UTC day on which it was requested.</p>\n<div class="charts">\n'
+        + _chart("Workers per day", "Workers that started, last 30 days.",
+                 [(day["workers"], f"{day['day']}: {day['workers']} workers") for day in days], labels)
+        + _chart("Estimated cost per day", "ESTIMATE, last 30 days.",
+                 [(float(day["cost"]), f"{day['day']}: {_amount(day['cost'])}") for day in days], labels)
+        + "</div>\n<details><summary>The numbers of each day</summary>\n"
+        + _table(("Day", "Workers", "ESTIMATE"), rows) + "</details>\n"
     )
 
 
@@ -366,9 +472,10 @@ def render_html(report):
     workers, limit = report["workers"], report["max_instances"]
     state = f"Workers unknown, limit {limit}" if workers is None else f"{workers} of {limit} workers in use"
     settings = "".join(
-        f"<dt>{escape(key)}</dt><dd><strong>{_value(value)}</strong> <br>{escape(SETTINGS[key])}</dd>\n"
+        f'<div class="card"><dt>{escape(key)}</dt><dd><strong>{_value(value)}</strong></dd><dd class="soft">{escape(SETTINGS[key])}</dd></div>\n'
         for key, value in report["settings"].items()
     )
+    running = "" if report["running"] is None else _running_html(report["running"], limit)
     stop = "\n".join(STOP_COMMANDS)
     return f"""<!doctype html>
 <html lang="en">
@@ -386,10 +493,10 @@ def render_html(report):
 <p>Deployment {escape(report["deployment"])}. Page made at <strong>{made}</strong>. This page does not update itself.
 If that time is more than 15 minutes ago, load the page again. If the time stays, the page is old: do not trust it.</p>
 {_paragraphs(report["warnings"], ' class="warn"')}
-<h2>Estimated cost</h2>
+{running}<h2>Estimated cost</h2>
 {_cost_html(report["costs"])}
 <h2>Current settings</h2>
-<dl>
+<dl class="charts">
 {settings}</dl>
 <h2>Changes of settings</h2>
 {_history_html(report["history"])}

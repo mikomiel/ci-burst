@@ -35,6 +35,9 @@ SUPPORTED_CONTRACTS = {
 
 QUALIFICATIONS = ("fixtures-only", "live-verified")
 
+#: The largest ``controller.max_instances``. ``report`` holds its history records to the same bound.
+MAX_INSTANCES = 16
+
 _DEPLOYMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
 _REPOSITORY = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 _REGION = re.compile(r"^[a-z]{2}(-[a-z]+)+-\d$")
@@ -460,7 +463,7 @@ def load(path):
         ("max_instances", "pass_deadline_seconds", "claim_grace_seconds", "min_queue_wait_seconds"),
     )
     max_instances = _integer(
-        controller_table, "max_instances", "controller", minimum=1, maximum=12, required=False
+        controller_table, "max_instances", "controller", minimum=1, maximum=MAX_INSTANCES, required=False
     )
     pass_deadline_seconds = _integer(
         controller_table,

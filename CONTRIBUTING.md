@@ -25,6 +25,23 @@ maintainer decision. Keep that boundary intact; a green check alone is not
 permission to change it. No release, tag, package, image or cloud deployment
 is authorized by a source PR.
 
+## One owner for each fact
+
+Write a fact in one place. Every other place links to it and does not repeat it.
+
+| Fact | Owner |
+|---|---|
+| Requirement | the capability specification in `openspec/specs/` |
+| Setting, its range and its default | `docs/configuration.md`, or the topic page that it links for that setting |
+| Behaviour and procedure | the topic page in `docs/` |
+| Commands, exit codes and the map of the pages | `docs/operations.md` |
+| Reason code of the controller or an adapter | the table in `ci_burst/explain.py`. The codes of `close-intent` are in `docs/troubleshooting.md` |
+| Reason code of `export`, `settings`, `report` or `prune-registrations` | the topic page of that command |
+
+- A pull request that changes a fact edits its owner and removes each copy that it finds.
+- When the code and a page disagree, the pull request corrects the wrong one. It does not add a third text.
+- A documentation-only pull request gets at most two rounds of fixes. After that, split it or close it.
+
 ## Review and merge
 
 After maintainer-controlled activation, main requires the exact-head

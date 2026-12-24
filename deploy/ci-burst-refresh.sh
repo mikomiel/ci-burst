@@ -12,10 +12,9 @@
 # deployed under a clean commit's name), smoke-tests the candidate, and only
 # then moves the tag the scheduled units resolve.
 #
-# A run that has proven the serving image is the promoted one also reconciles
-# this host's build tags: one sha-<12> tag per merged commit accumulates at about
-# 150 MB each, which is how a 7.8 GB host ran out of disk. The retained set and
-# the deletion order are documented at the retention step below.
+# A run that has proven the serving image is the promoted one also removes the
+# older images, at about 150 MB each. Only the images of latest and previous
+# stay; see the retention step below.
 #
 # The smoke run is one execution from the candidate against this host's own
 # configuration and its own credentials, and it must complete with a decision
@@ -29,12 +28,11 @@
 # configuration keeps a green timer while expiry cleanup has stopped, which is
 # precisely the failure this smoke exists to catch.
 #
-# Rollback handles are created before the serving tag moves, so a failure never
-# leaves the host with no working image and no way back:
-#   * localhost/ci-burst:sha-<12>  the promoted commit, immutable;
-#   * localhost/ci-burst:previous  whatever `latest` pointed at before this
-#                                 promotion, including the hand-built image a
-#                                 fresh install starts with.
+# The way back is localhost/ci-burst:previous: whatever `latest` pointed at before
+# this promotion, including the hand-built image a fresh install starts with. It
+# is written before the serving tag moves, so a failure never leaves the host
+# with no working image and no way back. localhost/ci-burst:sha-<12> names the
+# commit of a build.
 #
 # No credential is stored by or passed to this script: the clone is a public
 # HTTPS clone and the published image is public. Host python3 is required to
@@ -87,19 +85,6 @@ OWNERSHIP_LABEL=org.ci-burst.build
 # A published image has no build label of this host. Its source label names this
 # product, so retention prunes a replaced release by that label.
 SOURCE_LABEL=org.opencontainers.image.source=https://github.com/mikomiel/ci-burst
-# How many of the most recent sha-<12> builds to keep, in addition to every tag a
-# rollback or the deployment-state document can still name. The number is a host
-# property, so it is an explicit variable rather than a tuned constant: 0 keeps
-# only the named tags, and a value outside 0-99 is a configuration error that
-# refuses before anything is built, not one that silently keeps everything.
-RETAIN_BUILDS=${CI_BURST_RETAIN_BUILDS:-3}
-case "$RETAIN_BUILDS" in
-    0|[1-9]|[1-9][0-9]) ;;
-    *)
-        log "retained_builds_invalid: ${RETAIN_BUILDS}"
-        exit 2
-        ;;
-esac
 
 # podman renders `.Id` with and without the `sha256:` prefix depending on the
 # engine build, so normalise it once, before it becomes a path component, a
@@ -142,270 +127,73 @@ case "$SMOKE_COMMAND" in
 esac
 
 
-# --- image tag retention -----------------------------------------------------
-# Every merged commit leaves one more localhost/ci-burst:sha-<12> tag, at about
-# 150 MB. Nothing removed them until this step existed, and a host with a 7.8 GB
-# root disk filled after about forty-five builds. Deleting a build is the only
-# irreversible act in this script, so the step is deliberately narrow:
-#
-#   * it runs only when this run has proven the serving image is the promoted
-#     one - the promote path, or the already-current path - never before the
-#     serving tag has moved;
-#   * the retained set is latest, previous (the only rollback handle), the
-#     sha-<12> of the deployed ref recorded on this host, the sha-<12> of every
-#     40-hex ref the deployment-state document names, and the newest
-#     RETAIN_BUILDS builds overall;
-#   * it removes one name at a time, and only names this deployment created. A
-#     build that shares its image with another tag keeps that other tag: an
-#     untag removes the named tag, never the image;
-#   * a tag whose image cannot be inspected is kept and reported;
-#   * a retained ref that cannot be read fails closed: a present document that
-#     does not parse, or a corrupted deployed ref, removes nothing;
-#   * a refusal changes neither the exit status nor the promotion, because the
-#     serving image is already correct. The log line is the durable signal.
+# --- image retention ---------------------------------------------------------
+# After the serving image is proven, untag each sha-<12> tag of this product
+# whose image is neither the image of latest nor the image of previous. Then
+# prune the dangling images of this product. This is the only irreversible act
+# in this script, so an ID that cannot be read removes nothing. A refusal is
+# logged and changes neither the exit status nor the promotion.
 
-retained_tag_suffixes() {
-    printf '%s\n' latest previous || return 1
-    if [ -e "$STATE/deployed-sha" ] || [ -L "$STATE/deployed-sha" ]; then
-        # A FIFO or a device would block the read instead of failing.
-        [ -f "$STATE/deployed-sha" ] || return 1
-        deployed=$(cat "$STATE/deployed-sha" 2>/dev/null || true)
-        case "$deployed" in
-            *[!0-9a-f]*|"") return 1 ;;
-        esac
-        [ "${#deployed}" -eq 40 ] || return 1
-        printf 'sha-%.12s\n' "$deployed" || return 1
-    fi
-    state_document=$STATE/deployment-state.json
-    # Only a genuinely absent path is an absent protection list. A directory, a
-    # device or a dangling symlink at that path exists and cannot be read, so it
-    # fails this function rather than silently authorising deletion.
-    if [ ! -e "$state_document" ] && [ ! -L "$state_document" ]; then
-        return 0
-    fi
-    [ -f "$state_document" ] || return 1
-    # The document names commits, never tags, and its shape is owned elsewhere.
-    # Only a full 40-hex string is read as a ref. A document that exists but
-    # cannot be read fails here rather than returning an empty set: an unreadable
-    # protection list must not authorise deletions.
-    # Strict JSON only: a repeated member or a non-finite number is unreadable,
-    # because the default decoder would keep one value and hide another ref.
-    python3 - "$state_document" <<'PY'
-import json
-import re
-import sys
+retention_failed() { warn "retention_failed: $1"; }
 
-def unique(pairs):
-    keys = [key for key, _ in pairs]
-    if len(keys) != len(set(keys)):
-        raise ValueError("repeated member")
-    return dict(pairs)
-
-
-def finite(constant):
-    raise ValueError(constant)
-
-
-try:
-    with open(sys.argv[1], encoding="utf-8") as handle:
-        document = json.load(
-            handle, object_pairs_hook=unique, parse_constant=finite
-        )
-except (OSError, ValueError):
-    raise SystemExit(1)
-
-
-def strings(value):
-    if isinstance(value, dict):
-        for item in value.values():
-            yield from strings(item)
-    elif isinstance(value, list):
-        for item in value:
-            yield from strings(item)
-    elif isinstance(value, str):
-        yield value
-
-
-for value in strings(document):
-    if re.fullmatch(r"[0-9a-f]{40}", value):
-        print(f"sha-{value[:12]}")
-PY
-}
-
-
-# The refusal line names the reason and the number of tags still on the host,
-# so an operator reading the journal sees the size of the backlog and not just
-# that something failed.
-retention_failed() {
-    remaining=unknown
-    if [ -n "${retention_work:-}" ] \
-        && podman images --format '{{.Tag}}' "$IMAGE" >"$retention_work/current" 2>/dev/null; then
-        # Counted now, not from the listing taken before the removals: a warning
-        # that overstates the backlog is worse than one with no number.
-        remaining=$(wc -l <"$retention_work/current" 2>/dev/null || printf 'unknown')
-    fi
-    warn "retention_failed: $1; ${remaining} tags left"
-}
-
+# A subshell, so no variable of the caller changes.
 reconcile_image_tags() (
-    # A subshell: this function must not write to any variable the caller still
-    # uses, in particular $work, which the EXIT trap removes after the run.
-    retention_work=""
-    if ! retention_work=$(mktemp -d 2>/dev/null) || [ -z "$retention_work" ]; then
-        retention_work=""
-        retention_failed 'cannot create a work directory'
+    latest=$(podman image inspect --format '{{.Id}}' "$IMAGE:latest" 2>/dev/null) || latest=
+    latest=${latest#sha256:}
+    if [ -z "$latest" ]; then
+        retention_failed 'cannot read latest, removing nothing'
         exit 0
     fi
-    # List the tags first: a refusal below reports how many are still on the
-    # host, and a retention failure is only useful with the size of the backlog.
-    : >"$retention_work/tags"
-    if ! : >"$retention_work/tags" \
-        || ! podman images --format '{{.Tag}}' "$IMAGE" >"$retention_work/tags" 2>/dev/null; then
-        retention_failed 'cannot list the image tags, removing nothing'
-        rm -rf "$retention_work"
+    # This listing fails when it cannot read an image, so a previous that it does
+    # not show is absent, as on a new host. `podman image exists` cannot replace
+    # it: that command reports a damaged image as absent.
+    if ! rows=$(podman images --no-trunc --format '{{.ID}}|{{.Repository}}:{{.Tag}}' \
+        "$IMAGE" 2>/dev/null); then
+        retention_failed 'cannot list the images, removing nothing'
         exit 0
     fi
-    if ! retained_tag_suffixes >"$retention_work/kept" 2>/dev/null; then
-        retention_failed 'cannot read the retained refs, removing nothing'
-        rm -rf "$retention_work"
-        exit 0
-    fi
-    if ! : >"$retention_work/ranked"; then
-        retention_failed 'cannot write a scratch file, removing nothing'
-        rm -rf "$retention_work"
-        exit 0
-    fi
-
-    # Rank every inspectable build, named or not, by creation time. The window is
-    # computed independently as the newest RETAIN_BUILDS of that whole set, then
-    # united with the named refs.
-    unverified=0
-    : >"$retention_work/ranked"
-    while IFS= read -r tag; do
-        # Only this deployment's immutable build tags are candidates. The shape
-        # check also keeps a malformed tag out of a podman argument.
-        case "$tag" in
-            sha-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
-            *) continue ;;
-        esac
-        created=$(podman image inspect --format '{{.Created}}' "$IMAGE:$tag" 2>/dev/null) || created=
-        if [ -z "$created" ]; then
-            log "retention_kept: $tag cannot be inspected"
-            unverified=$((unverified + 1))
-            continue
+    previous=
+    for row in $rows; do
+        if [ "${row#*|}" = "$IMAGE:previous" ]; then
+            previous=${row%%|*}
+            previous=${previous#sha256:}
         fi
-        if ! printf '%s|%s\n' "$created" "$tag" >>"$retention_work/ranked"; then
-            retention_failed 'cannot write a scratch file, removing nothing'
-            rm -rf "$retention_work"
-            exit 0
-        fi
-    done <"$retention_work/tags"
-
-    if ! : >"$retention_work/window"; then
-        retention_failed 'cannot write a scratch file, removing nothing'
-        rm -rf "$retention_work"
-        exit 0
-    fi
-    if [ "$RETAIN_BUILDS" -gt 0 ] && [ -s "$retention_work/ranked" ]; then
-        # Each stage is checked on its own. A pipeline reports only its last
-        # command's status, so a failed `sort` would leave an empty window and
-        # the deletion step would remove the newest builds the window protects.
-        if ! sort -r "$retention_work/ranked" >"$retention_work/ranked.sorted"; then
-            retention_failed 'cannot order the builds, removing nothing'
-            rm -rf "$retention_work"
-            exit 0
-        fi
-        if ! head -n "$RETAIN_BUILDS" "$retention_work/ranked.sorted" \
-            >"$retention_work/window.rows"; then
-            retention_failed 'cannot select the newest builds, removing nothing'
-            rm -rf "$retention_work"
-            exit 0
-        fi
-        if ! cut -d'|' -f2 "$retention_work/window.rows" >"$retention_work/window"; then
-            retention_failed 'cannot write the retained window, removing nothing'
-            rm -rf "$retention_work"
-            exit 0
-        fi
-        if [ ! -s "$retention_work/window" ]; then
-            retention_failed 'the retained window is empty, removing nothing'
-            rm -rf "$retention_work"
-            exit 0
-        fi
-    fi
-
-    # Build the eviction plan before removing anything. A membership lookup that
-    # fails for a reason other than "not present" must not authorise deletion:
-    # grep exits 1 for no match and 2 for a read error, and only 1 may continue.
-    if ! : >"$retention_work/plan"; then
-        retention_failed 'cannot write the eviction plan, removing nothing'
-        rm -rf "$retention_work"
-        exit 0
-    fi
-    while IFS='|' read -r created tag; do
-        [ -n "$tag" ] || continue
-        protected=0
-        for list in kept window; do
-            if grep -Fqx -- "$tag" "$retention_work/$list" 2>/dev/null; then
-                protected=1
-                break
-            else
-                grep_status=$?
-            fi
-            if [ "$grep_status" -ne 1 ]; then
-                retention_failed "cannot read the $list set, removing nothing"
-                rm -rf "$retention_work"
-                exit 0
-            fi
-        done
-        if [ "$protected" -eq 1 ]; then
-            continue
-        fi
-        if ! printf '%s\n' "$tag" >>"$retention_work/plan"; then
-            retention_failed 'cannot write the eviction plan, removing nothing'
-            rm -rf "$retention_work"
-            exit 0
-        fi
-    done <"$retention_work/ranked"
+    done
 
     untagged=0
-    refused=0
-    while IFS= read -r tag; do
-        [ -n "$tag" ] || continue
-        # `podman untag` takes an image selector and then the names to remove;
-        # with no name it removes every name on the image. Pass the full
-        # reference twice - selector and name - so only this build's tag goes
-        # and an image shared with latest or previous keeps those names. Short
-        # names are expanded with localhost/ and :latest, so the name operand is
-        # always the full reference.
-        if podman untag "$IMAGE:$tag" "$IMAGE:$tag" >/dev/null 2>&1; then
+    for row in $rows; do
+        # The listing also shows the names that another product gave to the same
+        # image, so the pattern includes the repository.
+        name=${row#*|}
+        case "$name" in
+            "$IMAGE":sha-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+            *) continue ;;
+        esac
+        id=${row%%|*}
+        id=${id#sha256:}
+        if [ "$id" = "$latest" ] || [ "$id" = "$previous" ]; then
+            continue
+        fi
+        # An image selector, then the one name to remove. Without a name,
+        # `podman untag` removes every name of the image.
+        if podman untag "$name" "$name" >/dev/null 2>&1; then
             untagged=$((untagged + 1))
         else
-            log "retention_kept: $tag could not be removed"
-            refused=$((refused + 1))
+            retention_failed "cannot untag $name"
         fi
-    done <"$retention_work/plan"
+    done
 
-    # Prune on every run, not only when this run removed a name: a prune that was
-    # refused must be retried on the next run, or the dangling images stay. The
-    # filters are this deployment's own build label and this product's source
-    # label, so an image another product built - even one carrying the standard
-    # OCI revision label - is never a candidate, and images built before the
-    # label existed are left alone.
+    # The prune runs also when this pass removed no tag, so a refused prune is
+    # retried. The labels are the build label of this deployment and the source
+    # label of this product, so the image of another product is never pruned.
     if podman image prune -f --filter "label=$OWNERSHIP_LABEL=refresh" >/dev/null 2>&1 \
         && podman image prune -f --filter "label=$SOURCE_LABEL" >/dev/null 2>&1; then
         log "retention: removed $untagged build tags, pruned owned dangling images"
     else
         retention_failed "prune refused after $untagged build tags were removed"
     fi
-    if [ "$refused" -gt 0 ]; then
-        retention_failed "$refused build tags could not be removed"
-    fi
-    if [ "$unverified" -gt 0 ]; then
-        log "retention: kept $unverified tags unverified"
-    fi
-    rm -rf "$retention_work"
 )
-# --- end image tag retention -------------------------------------------------
+# --- end image retention -----------------------------------------------------
 
 
 # The pinned release and the ID of the image that serves it, on one line.

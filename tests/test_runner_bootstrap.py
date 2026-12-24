@@ -57,8 +57,10 @@ PUBLISHED_FILE_SHA256 = (
 #: that changes only the image and a version that a later one supersedes each
 #: consume a number. Only one publication may be outstanding at a time, so each
 #: later bootstrap change joins the pending one.
-PENDING_TEMPLATE_VERSION = None
-PENDING_FILE_SHA256 = None
+PENDING_TEMPLATE_VERSION = 12
+PENDING_FILE_SHA256 = (
+    "fa02818069b4b7ae785a98351e796a032ab70b2f23a5dcc0f354a90df1a42bd9"
+)
 
 
 def _end_one_job_snippet():
@@ -612,7 +614,8 @@ class RunnerBootstrapTests(unittest.TestCase):
         watcher = self.script[self.script.index("end_one_job()") :]
         self.assertIn("stat -c '%U'", watcher)
         self.assertIn("= runner ]", watcher)
-        self.assertIn("grep -qa 'forgejo-runner'", watcher)
+        self.assertIn('[ "$program" = /usr/local/bin/forgejo-runner ]', watcher)
+        self.assertIn('[ "$mode" = one-job ]', watcher)
         self.assertIn('kill -TERM "$pid"', watcher)
         self.assertNotIn("kill -9", self.script)
         self.assertNotIn("forgejo-runner daemon", self.script)
@@ -1827,6 +1830,233 @@ spot_watch
                 "flag-then-signal",
             ],
         )
+
+
+@unittest.skipUnless(shutil.which("bash") and shutil.which("jq"), "the watcher needs bash and jq")
+class SpotRunnerSignalTests(unittest.TestCase):
+    """Run the shipped signal and report functions against a fake process table.
+
+    Each pause takes one second of the fake ``SECONDS`` clock and no real time.
+    """
+
+    WORK = "/var/lib/forgejo-runner/.cache/act/0123456789abcdef"
+    RUNNER = ("runner", "/usr/local/bin/forgejo-runner", "one-job", "-c", "/etc/forgejo-runner/config.yml")
+    WATCH = "spot_watch && report_runner_end"
+    EXIT = """cleanup_token() { :; }; remove_registration() { :; }; cleanup_capture() { :; }
+sync() { :; }; shutdown() { echo shutdown; }
+trap on_exit EXIT
+"""
+    UIDS = {"root": 0, "runner": 995, "other": 1001}
+    #: Processes whose command line contains the name of the runner or its directory.
+    OTHERS = {
+        10: ("root", "timeout", "600", "runuser", "-u", "runner", "--", *RUNNER[1:]),
+        11: ("root", "runuser", "-u", "runner", "--", *RUNNER[1:]),
+        12: ("runner", "env", "HOME=/var/lib/forgejo-runner", *RUNNER[1:]),
+        13: ("runner", "bash", "-e", f"{WORK}/act/workflow/0.sh"),
+        14: ("runner", f"{WORK}/hostexecutor/tool", "one-job"),
+        15: ("runner", "/usr/local/bin/forgejo-runner", "validate"),
+        17: ("other", *RUNNER[1:]),
+    }
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.proc = self.root / "proc"
+        self.proc.mkdir()
+
+    def add_process(self, pid, owner, *argv, parent=11, effective=None):
+        process = self.proc / str(pid)
+        process.mkdir()
+        uid = self.UIDS[owner]
+        uids = "\t".join(map(str, (uid, uid if effective is None else effective, uid, uid)))
+        (process / "status").write_text(f"Name:\tx\nPPid:\t{parent}\nUid:\t{uids}\n", encoding="utf-8")
+        (process / "owner").write_text(owner, encoding="utf-8")
+        (process / "cmdline").write_bytes(b"".join(arg.encode() + b"\0" for arg in argv))
+
+    def add_others(self):
+        for pid, process in self.OTHERS.items():
+            self.add_process(pid, *process)
+
+    def run_shell(self, body, *, on_pause=":", on_signal=":"):
+        shipped = BOOTSTRAP.read_text(encoding="utf-8").partition("\nend_one_job() {")[2]
+        functions = "end_one_job() {" + shipped.partition("\nspot_watch && report_runner_end &")[0]
+        functions = functions.replace("/proc/", f"{self.proc}/")
+        script = f"""set -euo pipefail
+unset SECONDS  # it then holds only what the pauses add
+SPOT_NOTICE={self.root}/notice RUNNER_UUID=unknown SECONDS=0
+hostname() {{ echo worker; }}
+stat() {{ cat "${{@: -1}}/owner"; }}
+id() {{ echo {self.UIDS["runner"]}; }}
+kill() {{ echo "$*" >> {self.root}/kills; {on_signal}; }}
+sleep() {{ SECONDS=$((SECONDS + $1)); echo "$SECONDS" >> {self.root}/pauses; {on_pause}; }}
+curl() {{ case "$*" in *api/token) echo token ;; *) echo '{{"action":"terminate"}}' ;; esac; }}
+{functions}
+{body}
+"""
+        completed = subprocess.run(
+            ["/bin/bash", "-c", script], capture_output=True, text=True, timeout=60
+        )
+        self.assertEqual(completed.stderr, "")
+        return completed.stdout.splitlines()
+
+    def read_lines(self, name):
+        path = self.root / name
+        return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+
+    def test_the_signal_goes_to_the_runner_and_not_to_wrappers_or_job_processes(self):
+        self.add_others()
+        self.add_process(42, *self.RUNNER)
+        self.assertEqual(self.run_shell("end_one_job; echo rc=$? pid=$RUNNER_PID"), ["rc=0 pid=42"])
+        self.assertEqual(self.read_lines("kills"), ["-TERM 42"])
+
+    def test_without_a_runner_nothing_is_signalled(self):
+        self.add_others()
+        self.assertEqual(self.run_shell("end_one_job || echo rc=$?"), ["rc=1"])
+        self.assertEqual(self.read_lines("kills"), [])
+
+    def test_a_runner_that_starts_after_the_notice_is_signalled_and_reported(self):
+        self.add_process(13, *self.OTHERS[13])
+        self.add_process(42, *self.RUNNER)
+        (self.proc / "42").rename(self.root / "later")
+        output = self.run_shell(
+            self.WATCH,
+            on_pause=f'[ "$SECONDS" -ne 3 ] || mv {self.root}/later {self.proc}/42',
+            on_signal=f"rm -r {self.proc}/42",
+        )
+        self.assertEqual(self.read_lines("kills"), ["-TERM 42"])
+        self.assertEqual(self.read_lines("pauses"), ["1", "2", "3"])
+        self.assertEqual(output[1:], ["bootstrap spot-runner outcome=ended"])
+
+    def test_a_copy_of_the_runner_below_the_runner_or_without_a_parent_is_not_the_runner(self):
+        # The runner's own child has the same command line until it starts its program.
+        self.add_process(42, *self.RUNNER)
+        self.add_process(43, *self.RUNNER, parent=42)
+        self.add_process(44, *self.RUNNER, parent=1)
+        self.assertEqual(self.run_shell("end_one_job; echo pid=$RUNNER_PID"), ["pid=42"])
+        self.assertEqual(self.read_lines("kills"), ["-TERM 42"])
+
+    def test_leftover_processes_of_the_job_are_killed_until_the_runner_ends(self):
+        self.add_others()
+        self.add_process(1, "runner", "init")
+        self.add_process(42, *self.RUNNER)
+        self.add_process(50, "runner", "sleep", "900")
+        # A program with the rights of another account is not a process of this account.
+        self.add_process(51, "runner", "setuid-root", effective=0)
+        self.add_process(60, "runner", "late")
+        (self.proc / "60").rename(self.root / "late")
+        output = self.run_shell(
+            self.WATCH,
+            on_pause=f'[ "$SECONDS" -ne 6 ] || mv {self.root}/late {self.proc}/60',
+            on_signal=f'[ "$1" != -KILL ] || rm -r "{self.proc}/$2"; [ "$2" != 60 ] || rm -r {self.proc}/42',
+        )
+        self.assertEqual(output[1:], ["bootstrap spot-runner outcome=ended"])
+        first = [f"-KILL {pid}" for pid in (12, 13, 14, 15, 50)]
+        self.assertEqual(self.read_lines("kills"), ["-TERM 42", *first, "-KILL 60"])
+        # The first pass comes 5 seconds after the signal, the next one each second.
+        self.assertEqual(self.read_lines("pauses"), ["1", "2", "3", "4", "5", "6", "7"])
+
+    def test_a_runner_that_ends_in_the_first_seconds_causes_no_leftover_pass(self):
+        self.add_process(42, *self.RUNNER)
+        self.add_process(50, "runner", "sleep", "900")
+        output = self.run_shell(
+            self.WATCH,
+            on_pause=f'[ "$SECONDS" -ne 5 ] || rm -r {self.proc}/42',
+        )
+        self.assertEqual(output[1:], ["bootstrap spot-runner outcome=ended"])
+        self.assertEqual(self.read_lines("kills"), ["-TERM 42"])
+
+    def test_an_account_that_cannot_be_looked_up_or_is_root_kills_nothing(self):
+        for lookup in ("return 1", "echo 0"):
+            with self.subTest(lookup=lookup):
+                self.proc = self.root / lookup.replace(" ", "-")
+                self.proc.mkdir()
+                self.add_process(42, *self.RUNNER)
+                self.add_process(50, "runner", "sleep", "900")
+                self.add_process(70, "root", "sshd")
+                output = self.run_shell(f"id() {{ {lookup}; }}; spot_watch && report_runner_end")
+                self.assertEqual(output[1:], ["bootstrap spot-runner outcome=running"])
+                self.assertEqual(set(self.read_lines("kills")), {"-TERM 42"})
+
+    @unittest.skipUnless(shutil.which("setsid"), "the child needs its own session")
+    def test_a_child_in_its_own_process_group_that_holds_the_output_is_ended(self):
+        # Real processes: the pipe closes only when the child ends. The table is a
+        # fake one that names only this child, so no other process can be signalled.
+        child = subprocess.Popen(
+            ["bash", "-c", "setsid sleep 60 & echo $!"], stdout=subprocess.PIPE, text=True
+        )
+        self.addCleanup(child.stdout.close)
+        pid = int(child.stdout.readline())
+        child.wait(10)
+        self.add_process(42, *self.RUNNER)
+        self.add_process(pid, "runner", "sleep", "60")
+        output = self.run_shell(
+            self.WATCH,
+            on_signal=f'[ "$*" != "-KILL {pid}" ] || {{ builtin kill -KILL {pid}; rm -r {self.proc}/42; }}',
+        )
+        self.assertEqual(output[1:], ["bootstrap spot-runner outcome=ended"])
+        ready, _, _ = select.select([child.stdout], [], [], 10)
+        self.assertTrue(ready, "the output must close")
+        self.assertEqual(child.stdout.read(), "")
+
+    def test_the_watcher_ends_inside_the_window(self):
+        with self.subTest("the runner never starts"):
+            self.add_process(50, "runner", "sleep", "900")
+            output = self.run_shell("spot_watch && report_runner_end || echo rc=$?")
+            self.assertEqual(self.read_lines("kills"), [])
+            shutil.rmtree(self.proc / "50")
+            self.assertEqual(output[1:], ["rc=1"])
+            self.assertEqual(self.read_lines("pauses")[-1], "120")
+        (self.root / "pauses").unlink()
+        with self.subTest("the runner does not end"):
+            self.add_process(42, *self.RUNNER)
+            output = self.run_shell(self.WATCH)
+            self.assertEqual(output[1:], ["bootstrap spot-runner outcome=running"])
+            self.assertEqual(self.read_lines("pauses")[-1], "110")
+            self.assertEqual(self.read_lines("kills"), ["-TERM 42"])
+
+    def test_the_exit_trap_waits_for_the_outcome(self):
+        # The runner can end within milliseconds, and the bootstrap then exits. The
+        # exit trap must not end the watcher between the signal and its report.
+        self.add_process(42, *self.RUNNER)
+        body = f"""{_function_snippet("on_exit")}
+{self.EXIT}sleep() {{ command sleep 0.2; }}
+kill() {{
+  [ "$1" = -TERM ] || {{ builtin kill "$@"; return; }}
+  rm -r {self.proc}/42; touch {self.root}/signalled; command sleep 0.5
+}}
+{self.WATCH} & SPOT_WATCH_PID=$!
+until [ -e {self.root}/signalled ]; do command sleep 0.02; done"""
+        self.assertEqual(
+            self.run_shell(body)[1:],
+            ["bootstrap spot-runner outcome=ended", "bootstrap exiting rc=0", "shutdown"],
+        )
+
+    def test_the_exit_trap_ends_a_watcher_that_has_no_notice(self):
+        body = f"""{_function_snippet("on_exit")}
+{self.EXIT}unset -f kill
+curl() {{ return 22; }}
+sleep() {{ touch {self.root}/slept; command sleep 30 > /dev/null 2>&1; }}
+{self.WATCH} & SPOT_WATCH_PID=$!
+until [ -e {self.root}/slept ]; do command sleep 0.02; done"""
+        started = time.monotonic()
+        self.assertEqual(self.run_shell(body), ["bootstrap exiting rc=0", "shutdown"])
+        self.assertLess(time.monotonic() - started, 10)
+
+    def test_the_outcome_marker_changes_no_console_fact(self):
+        from ci_burst.export import parse_console
+
+        script = BOOTSTRAP.read_text(encoding="utf-8")
+        self.assertIn("spot_watch && report_runner_end &", script)
+        self.assertEqual(script.count('echo "bootstrap spot-runner outcome=$outcome"'), 1)
+        notice = "bootstrap spot-interruption action=terminate host=worker runner=unknown"
+        rest = "bootstrap one-job completed rc=0\nbootstrap exiting rc=0"
+        expected = parse_console(f"{notice}\n{rest}")
+        self.assertEqual(expected.spot_interruption, ("terminate", "worker", None))
+        for outcome in ("ended", "running"):
+            with self.subTest(outcome=outcome):
+                marker = f"bootstrap spot-runner outcome={outcome}"
+                self.assertEqual(parse_console(f"{notice}\n{marker}\n{rest}"), expected)
 
 
 @unittest.skipUnless(shutil.which("bash"), "the survival check runs under bash")

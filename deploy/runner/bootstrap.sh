@@ -31,6 +31,8 @@ on_exit() {
   rc=$?
   if [ -n "${SPOT_WATCH_PID}" ]; then
     kill "$SPOT_WATCH_PID" 2>/dev/null || true
+    # After a notice the watcher first reports the outcome, which takes about a second.
+    wait "$SPOT_WATCH_PID" 2>/dev/null || true
   fi
   echo "bootstrap exiting rc=$rc"
   cleanup_token
@@ -141,8 +143,7 @@ esac
 # reads the notice here. On a notice the worker publishes one fixed marker on
 # this console and then tries to end the one job within a bounded window; the
 # controller turns that marker into a worker-event. The marker says the notice
-# was observed, not that the job ended: a successful signal does not prove
-# termination, and the marker is printed before the first attempt. It is
+# was observed, not that the job ended: it is printed before the first attempt. It is
 # deliberately not a job step: the head controls its own steps, so the evidence
 # has to come from the worker.
 #
@@ -153,15 +154,25 @@ esac
 # The flag stops the claim loop: a poll after the notice could claim a job that the
 # instance cannot finish. Only root can write in /run.
 SPOT_NOTICE=/run/runner-spot-notice
+# Signals the runner of the poll and nothing else: its program and mode match, and
+# its parent is the root-owned runuser. A copy that a job starts has another parent.
 end_one_job() {
-  local cmdline pid signalled=1
+  local cmdline pid program mode parent signalled=1
   for cmdline in /proc/[0-9]*/cmdline; do
     [ -r "$cmdline" ] || continue
     pid=${cmdline#/proc/}
     pid=${pid%/cmdline}
     [ "$(stat -c '%U' "/proc/$pid" 2>/dev/null)" = runner ] || continue
-    grep -qa 'forgejo-runner' "$cmdline" 2>/dev/null || continue
+    { read -r -d '' program && read -r -d '' mode; } 2>/dev/null < "$cmdline" || continue
+    [ "$program" = /usr/local/bin/forgejo-runner ] || continue
+    [ "$mode" = one-job ] || continue
+    parent=$(sed -n 's/^PPid:\t//p' "/proc/$pid/status" 2>/dev/null) || parent=""
+    if [ "$parent" = 1 ] || { [ -n "$parent" ] \
+      && [ "$(stat -c '%U' "/proc/$parent" 2>/dev/null)" = runner ]; }; then
+      continue
+    fi
     if kill -TERM "$pid" 2>/dev/null; then
+      RUNNER_PID=$pid
       signalled=0
     fi
   done
@@ -184,26 +195,62 @@ spot_watch() {
           *) action=unknown ;;
         esac
         echo "bootstrap spot-interruption action=$action host=$host runner=$RUNNER_UUID"
-        # After the marker: the claim loop ends this watcher once it sees the flag.
+        # The exit trap ends this watcher, which must finish its report first.
+        SECONDS=0 SPOT_STOP=no
+        trap 'SPOT_STOP=yes' TERM
+        # After the marker: the claim loop ends the worker once it sees the flag.
         touch "$SPOT_NOTICE" || true
-        # The job may not be running yet: the watcher starts before it. Keep
-        # trying until the runner exists, so a notice that arrives during setup
-        # still attempts to end the job instead of attempting nothing. The bound
-        # is the notice window, and a runner that never starts ends with the
-        # instance.
+        # The watcher starts before the job, so try until the runner exists or the
+        # notice window ends.
         for _ in $(seq 1 120); do
           if end_one_job; then
             return 0
           fi
+          if [ "$SPOT_STOP" = yes ] || [ "$SECONDS" -ge 120 ]; then
+            return 1
+          fi
           sleep 1
         done
-        return 0
+        return 1
       fi
     fi
     sleep 5
   done
 }
-spot_watch &
+# The runner reports the result only after every process that holds the output of the
+# step ended, and it kills only the step's process group. This ends the rest of the
+# job account, whose only use is this one job. All four uids must match, so a process
+# with the rights of another account is never signalled.
+end_leftovers() {
+  local status pid uid
+  uid=$(id -u runner) && [ "$uid" -gt 0 ] || return 0
+  for status in /proc/[0-9]*/status; do
+    pid=${status#/proc/}
+    pid=${pid%/status}
+    case "$pid" in 1|"$RUNNER_PID"|"$BASHPID") continue ;; esac
+    if grep -qsE "^Uid:([[:space:]]$uid){4}\$" "$status"; then
+      kill -KILL "$pid" 2>/dev/null || true
+    fi
+  done
+}
+# The marker names the state of the runner process, never the job result. It comes 10
+# seconds before the end of the window, so that it reaches the console.
+report_runner_end() {
+  local outcome stop leftovers_at=$((SECONDS + 5))
+  while :; do
+    # Read before the check: the exit trap sends its signal after the runner ended.
+    stop=$SPOT_STOP outcome=ended
+    [ -e "/proc/$RUNNER_PID" ] || break
+    outcome=running
+    if [ "$stop" = yes ] || [ "$SECONDS" -ge 110 ]; then
+      break
+    fi
+    [ "$SECONDS" -lt "$leftovers_at" ] || end_leftovers
+    sleep 1
+  done
+  echo "bootstrap spot-runner outcome=$outcome"
+}
+spot_watch && report_runner_end &
 SPOT_WATCH_PID=$!
 
 install -d -o runner -g runner -m 0700 /var/lib/forgejo-runner/work

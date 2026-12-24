@@ -640,9 +640,10 @@ class Prerequisites:
         The controller reads no instance-type metadata at admission: the list is
         static configuration, and an unusable entry would fail launches instead
         of widening them. This check is the gate that keeps that failure off the
-        fleet. A type must be offered in the zone, must match every configured
-        template's own type in vCPU and memory, and every configured template
-        image must support its architecture.
+        fleet. A type must be offered in the zone. Against every configured
+        template's own type it must have the same vCPU count and at least the
+        memory, and it must support every configured template image's
+        architecture.
         """
         types = self._config.aws.instance_types
         if not types:
@@ -703,10 +704,10 @@ class Prerequisites:
                 )
             )
             return
-        # A requested image that the provider does not describe is missing
+        # A requested image without a described architecture is missing
         # evidence, not a pass: the architecture of every configured template is
         # part of the check.
-        unread_images = sorted(image for image in image_ids if image not in architectures)
+        unread_images = sorted(image for image in image_ids if not architectures.get(image))
         if unread_images:
             checks.append(
                 _record(
@@ -714,13 +715,10 @@ class Prerequisites:
                     "aws",
                     status="unavailable",
                     reasons=["instance_types_unavailable"],
-                    detail="describe_images did not return: " + ", ".join(unread_images),
+                    detail="describe_images did not return the architecture of: " + ", ".join(unread_images),
                 )
             )
             return
-        reference_shapes = [
-            (metadata[name]["vcpus"], metadata[name]["memory_mib"]) for name in reference_types
-        ]
         image_architectures = {architectures[image] for image in image_ids}
         for instance_type in types:
             facts = dict(metadata[instance_type])
@@ -729,14 +727,25 @@ class Prerequisites:
             # apply; the template's own type is reported by the template check.
             facts["burstable"] = burstable(instance_type)
             reasons = []
-            # Every configured type must match every template version a
-            # candidate pins, not merely one of them: two versions with
-            # different shapes cannot both stay in service with one list.
-            shape = (facts["vcpus"], facts["memory_mib"])
-            if any(reference != shape for reference in reference_shapes):
+            problems = []
+            # Every configured type is compared with every template version a
+            # candidate pins, not merely with one of them.
+            for name in sorted(reference_types):
+                reference = metadata[name]
+                if facts["vcpus"] != reference["vcpus"]:
+                    problems.append(f"vCPU count is {facts['vcpus']}, {name} has {reference['vcpus']}")
+                if facts["memory_mib"] < reference["memory_mib"]:
+                    problems.append(
+                        f"memory is {facts['memory_mib']} MiB, {name} has {reference['memory_mib']} MiB"
+                    )
+            if problems:
                 reasons.append("instance_type_shape_mismatch")
             if image_architectures and not image_architectures <= set(facts["architectures"]):
                 reasons.append("image_architecture_unsupported")
+                problems.append(
+                    f"architecture is {', '.join(facts['architectures'])}, "
+                    f"the image needs {', '.join(sorted(image_architectures))}"
+                )
             checks.append(
                 _record(
                     "instance_type",
@@ -744,6 +753,7 @@ class Prerequisites:
                     status="drift" if reasons else "pass",
                     facts=facts,
                     reasons=reasons,
+                    detail="; ".join(problems),
                 )
             )
             for zone in zones:

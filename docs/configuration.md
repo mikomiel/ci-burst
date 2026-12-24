@@ -141,13 +141,18 @@ The list is optional. When it is absent, the launch template's own
 `InstanceType` is the only pool per candidate, which is the original behaviour.
 When it is present it is authoritative, and `RunInstances` carries the selected
 pool's `InstanceType` explicitly; the template's type stays required as the
-default and as the shape reference.
+default and as the reference for the type rule.
 
-Every configured type must have the template type's exact vCPU count and memory
-size, and the template image must support its architecture. The controller does
-not read instance-type metadata: `scripts/check_prerequisites.py` verifies that
-each type is offered in each configured zone and that shape and architecture
-match, so drift is visible before the list is enabled. A list that is empty,
+### Instance type rule
+
+Every configured type must have the same vCPU count as the template type and at
+least its memory, and it must support the architecture of the template image. With
+several template versions, this applies to each of them.
+`aws.max_spot_price` applies to every type, so it also limits the price of a
+larger one. The controller does not read instance-type metadata:
+`scripts/check_prerequisites.py` verifies the rule and that each type is offered
+in each configured zone, so drift is visible before the list is enabled.
+A list that is empty,
 repeats a type, names a malformed type, or holds more than four types is
 refused at load time with `INSTANCE_TYPES_INVALID`. The bound exists because
 every admission prices every pool: four types in three zones is twelve Spot

@@ -22,7 +22,7 @@ of console reads and a fixed number of bytes per console, and keep the end of a 
 - **AND** no queue request is made and no resource is created, modified or terminated
 
 #### Scenario: The bound is exceeded
-- **WHEN** more unfinished non-terminal owned instances than `MAX_CONSOLE_READS` (16) are candidates in one run
+- **WHEN** more unfinished non-terminal owned instances than `MAX_CONSOLE_READS` are candidates in one run
 - **THEN** the command refuses with `console_read_cap_exceeded` and exit code 2
 - **AND** it writes no event and no metrics file
 
@@ -205,7 +205,7 @@ The command MUST persist what it has already emitted, MUST prune those per-insta
 #### Scenario: The record is deleted
 - **WHEN** the record is deleted
 - **THEN** the controller reports the evidence state `missing` and admits as it would without the brake
-- **AND** the next run rebuilds records from the consoles that it reads within its per-run read budget (`MAX_CONSOLE_READS`, 16, live workers first) among the owned instances that the provider still lists, stamped with that run's time
+- **AND** the next run rebuilds records from the consoles that it reads within its per-run read budget (`MAX_CONSOLE_READS`, live workers first) among the owned instances that the provider still lists, stamped with that run's time
 - **AND** a console that it defers past that budget (`console_read_deferred`) waits for a later run while the provider still lists the instance
 - **AND** the emitted history and the cumulative counters are lost as before
 
@@ -470,13 +470,17 @@ one MUST NOT stop the others. A repeated read only adds evidence.
 
 ### Requirement: Observation refuses only when owned instances exceed the limit
 
-The read budget is independent of the admission ceiling. More non-terminal owned
+The read budget is `MAX_CONSOLE_READS` (20). It MUST exceed the largest supported
+`controller.max_instances`, so a full fleet leaves reads for ended workers. More non-terminal owned
 instances than `controller.max_instances` MUST be reported with
 `above_configured_limit`, not refused: a supported drain still writes events and
 metrics. A deferred run MUST report the deferral and MUST NOT present itself as
 complete. The command MUST refuse, writing no file, only when unfinished
-non-terminal candidates exceed `MAX_CONSOLE_READS` (16), with
-`console_read_cap_exceeded`.
+non-terminal candidates exceed the budget, with `console_read_cap_exceeded`.
+
+#### Scenario: A full fleet leaves reads for ended workers
+- **WHEN** the owned fleet is at the largest supported size and four ended workers were never read
+- **THEN** one run reads every live worker and the four ended workers
 
 #### Scenario: A supported drain is reported, not refused
 - **WHEN** two non-terminal owned workers run with `controller.max_instances` set to 1
@@ -484,7 +488,7 @@ non-terminal candidates exceed `MAX_CONSOLE_READS` (16), with
 - **AND** the events file and the metrics file are both written
 
 #### Scenario: Live workers exceed the read budget
-- **WHEN** 17 unfinished non-terminal owned workers are candidates in one run
+- **WHEN** 21 unfinished non-terminal owned workers are candidates in one run
 - **THEN** the command refuses with `console_read_cap_exceeded` and exit code 2
 - **AND** it writes no event and no metrics file
 

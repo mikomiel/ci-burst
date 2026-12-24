@@ -17,7 +17,7 @@ from unittest import mock
 
 import ci_burst.export as export_module
 from ci_burst.aws import MAX_CONSOLE_BYTES, Aws
-from ci_burst.config import load
+from ci_burst.config import MAX_INSTANCES, load
 from ci_burst.errors import ConfigRefusal, ProviderRefusal
 from ci_burst.export import (
     CONSOLE_FINAL_STATES,
@@ -720,6 +720,16 @@ class ExporterTests(ExportCase):
         text = self.metrics.read_text()
         self.assertNotIn("ci_burst_spend_micros", text)
         self.assertIn("ci_burst_worker_launches_total", text)
+
+    def test_a_full_fleet_leaves_reads_for_ended_workers(self):
+        live = [instance(f"i-0123456789abcdf{index:02x}") for index in range(MAX_INSTANCES)]
+        ended = [
+            instance(f"i-0123456789abcde{index:02x}", state="terminated") for index in range(4)
+        ]
+        exporter = self.build(live + ended, {})
+        self.run_export(exporter)
+        read = self.console_read_calls(exporter)[0]
+        self.assertLessEqual({worker.instance_id for worker in live + ended}, set(read))
 
     def test_turnover_beyond_the_read_budget_is_deferred_not_refused(self):
         owned = [

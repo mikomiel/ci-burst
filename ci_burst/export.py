@@ -75,7 +75,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from .aws import Aws
-from .config import INSTANCE_TYPE_PATTERN, MAX_INSTANCE_TYPE_LENGTH
+from .config import INSTANCE_TYPE_PATTERN, MAX_INSTANCE_TYPE_LENGTH, MAX_INSTANCES
 from .cost import CostModel
 from .errors import ProviderRefusal, Refusal
 from .ledger import NONTERMINAL, TERMINAL, Ledger, current_window
@@ -85,8 +85,9 @@ from .money import format_money
 #: can still carry new evidence, live workers first; a run with more candidates
 #: than this defers the terminal surplus to the next run rather than refusing.
 #: Only more unfinished live candidates than the budget refuses, because then the
-#: live evidence itself cannot be covered in one run.
-MAX_CONSOLE_READS = 16
+#: live evidence itself cannot be covered in one run. It is above the largest fleet, so
+#: a full fleet still leaves reads for ended workers.
+MAX_CONSOLE_READS = MAX_INSTANCES + 4
 
 #: No first read starts this many seconds or more after the first one started, on
 #: a monotonic clock. A read can take 40 seconds to fail, and a run that the

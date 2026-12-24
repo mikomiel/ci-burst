@@ -401,6 +401,7 @@ An absent or stale `ci-burst-reap` journal entry proves nothing by itself:
 journald rotation, a down cleanup host and a timer that was never installed all
 look the same. Alert on the scheduled run's absence or nonzero exit, never on a
 missing or zero-count document.
+[Sample alerts](observation.md#sample-alerts) has a condition for both.
 
 ## Keep the image current
 

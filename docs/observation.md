@@ -423,6 +423,37 @@ stay. The JSON result gives the record as `apply_pass`. The first record adds on
 table to the ledger and does not change the schema version, so an earlier release
 still opens the file.
 
+## Sample alerts
+
+Each condition is one PromQL expression. It assumes that Prometheus, on a host
+that is not the cleanup host, scrapes the textfile from the scaler host and the
+`node_` series from the cleanup host. Those two series belong to the Prometheus
+node exporter, not to ci-burst. Its
+[systemd collector](https://github.com/prometheus/node_exporter/blob/master/collector/systemd_linux.go)
+is off by default; start the exporter with `--collector.systemd`. The thresholds
+fit the timers in `deploy/`. With several deployments or cleanup hosts, add a
+label matcher for each to the conditions that use `absent`.
+
+| Alert | Condition | Hold | First step |
+| --- | --- | --- | --- |
+| Export stopped | `absent(ci_burst_export_last_run_timestamp_seconds) or time() - ci_burst_export_last_run_timestamp_seconds > 600` | 5m | `systemctl status ci-burst-export.service`; then [the metrics textfile](#the-metrics-textfile) |
+| No finished apply pass | `absent(ci_burst_apply_last_pass_timestamp_seconds) or time() - ci_burst_apply_last_pass_timestamp_seconds > 900` | 5m | `journalctl -u ci-burst-apply.service -n 50` on the scaler host |
+| Jobs wait and no worker comes | `ci_burst_apply_unmet_demand > 0 or (ci_burst_apply_last_decision{decision="refused"} unless ignoring(decision, reason) ci_burst_apply_unmet_demand)` | 15m | Read the `reason` label of `ci_burst_apply_last_decision` (`slot_busy` means a full fleet); then `ci-burst explain` and [When nothing launches](troubleshooting.md#when-nothing-launches) |
+| Fleet snapshot is old | `time() - ci_burst_fleet_observation_timestamp_seconds > 900` | 5m | `ci-burst status`; then [Fleet snapshot](#fleet-snapshot) |
+| Worker did not register | `increase(ci_burst_worker_unregistered_total[1h]) > 0` | 0m | [Worker evidence](#worker-evidence) |
+| Launch outcome is unknown | `ci_burst_ledger_operations{state="uncertain"} > 0 or ci_burst_ledger_operations{state="intent"} > 0` | 15m | `ci-burst status`; then [Close an unresolved launch](troubleshooting.md#close-an-unresolved-launch) |
+| Cleanup did not run | `absent(node_systemd_timer_last_trigger_seconds{name="ci-burst-reap.timer"}) or time() - node_systemd_timer_last_trigger_seconds{name="ci-burst-reap.timer"} > 900` | 5m | `systemctl list-timers 'ci-burst-*'` on the cleanup host; then [the install steps](container.md#scheduled-operation-with-systemd) |
+| Cleanup keeps failing | `max_over_time(node_systemd_unit_state{name="ci-burst-reap.service",state="failed"}[15m]) == 1` | 30m | `journalctl -u ci-burst-reap.service -n 50` on the cleanup host; then [Cleanup result](troubleshooting.md#cleanup-result) |
+
+The second part of "Jobs wait and no worker comes" covers a refused pass that
+made no admission decision, for example because it could not read the queue.
+"Cleanup did not run" also fires for a timer that was never enabled and for a
+cleanup host that is down: the series is then absent, zero or old. Without that
+exporter, run a scheduled `systemctl show` check that reports to another host,
+and alert there when the reports stop. Do not page on a failed
+`ci-burst-apply.service` alone: exit code 2 also covers normal limits, such as
+an exhausted allowance.
+
 ## Prune runner registrations
 
 Forgejo 17.0.1 removes an ephemeral registration only after its runner ran a job,

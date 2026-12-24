@@ -37,13 +37,17 @@ non_compute_allowance = "0.50"
 database = "state.sqlite3"
 ```
 
-Optional keys: `forgejo.timeout_seconds` (10), `forgejo.max_response_bytes`
-(2,000,000), `aws.price_max_age_seconds` (900), `aws.profile`,
+Optional keys: `forgejo.timeout_seconds` (an integer in `1..60`, default `10`),
+`forgejo.max_response_bytes` (an integer in `1024..64000000`, default `2000000`),
+`aws.price_max_age_seconds` (an integer in `60..86400`, default `900`), `aws.profile`,
 `aws.availability_zones`, `aws.instance_types` (an ordered list of at most four
 type names), `controller.max_instances` (an integer in `1..16`, default `1`),
 `controller.pass_deadline_seconds` (an integer in `30..290`, default `240`),
 `controller.claim_grace_seconds` (an integer in `60..1800`, default `300`),
 `controller.min_queue_wait_seconds` (an integer in `0..3600`, default `0`).
+`budget.window_seconds` is an integer in `60..31536000`. Two settings have their own page:
+[`budget.incidental_per_hour`](deployment.md#5-write-the-deployment-toml) and the table
+[`[registration_cleanup]`](observation.md#prune-runner-registrations).
 Relative state paths resolve against the configuration file directory. Unknown
 keys, floating-point money, a template-version alias, a non-`https` Forgejo URL,
 a `controller` value that is not an integer in its range above, a

@@ -28,8 +28,8 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.controller.max_instances, 4)
 
     def test_accepts_the_ceiling(self):
-        config = load(write_config(self.root, config={"controller": {"max_instances": 12}}))
-        self.assertEqual(config.controller.max_instances, 12)
+        config = load(write_config(self.root, config={"controller": {"max_instances": 16}}))
+        self.assertEqual(config.controller.max_instances, 16)
 
     def test_pass_deadline_defaults_to_240_seconds(self):
         self.assertEqual(load(write_config(self.root)).controller.pass_deadline_seconds, 240)
@@ -175,14 +175,14 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaises(ConfigRefusal) as raised:
             load(path)
         self.assertEqual(raised.exception.reason, "CONFIG_INVALID")
-        self.assertEqual(raised.exception.detail, "controller.max_instances: must be between 1 and 12")
+        self.assertEqual(raised.exception.detail, "controller.max_instances: must be between 1 and 16")
 
     def test_refuses_a_fleet_above_the_ceiling(self):
-        path = write_config(self.root, config={"controller": {"max_instances": 13}})
+        path = write_config(self.root, config={"controller": {"max_instances": 17}})
         with self.assertRaises(ConfigRefusal) as raised:
             load(path)
         self.assertEqual(raised.exception.reason, "CONFIG_INVALID")
-        self.assertEqual(raised.exception.detail, "controller.max_instances: must be between 1 and 12")
+        self.assertEqual(raised.exception.detail, "controller.max_instances: must be between 1 and 16")
 
     def test_instance_types_are_optional_and_ordered(self):
         config = load(

@@ -238,7 +238,7 @@ qualification = "fixtures-only"
 labels = ["cloud-ci:host", "aws:host", "strong-ci:host", "linux-arm64:host"]
 
 [controller]
-# Optional, integer 1..12, default 1. A worker launched for one job occupies one
+# Optional, integer 1..16, default 1. A worker launched for one job occupies one
 # slot until it terminates.
 max_instances = 4
 # Optional pass budget in seconds, integer 30..290, default 240. It ends one
@@ -282,10 +282,13 @@ database = "/var/lib/ci-burst/state.sqlite3"
 adapter sends the bare names (`cloud-ci`) as the queue filter. `[state]
 database` must be absolute and inside `/var/lib/ci-burst`. Keep
 `qualification = "fixtures-only"` until Step 7 is complete: it blocks `apply`.
-`controller.max_instances` is optional: it bounds the owned fleet to `1..12` and
+`controller.max_instances` is optional: it bounds the owned fleet to `1..16` and
 defaults to `1`, so a deployment that omits it keeps the original one-slot
 behaviour. Raise it only after one burst is understood; the allowance still caps
 every batch.
+Before you raise it, multiply the value by the vCPUs of the template's instance
+type and add other Spot use in the account. The provider refuses a launch above
+the Spot vCPU quota of the Region.
 [Fleet size and fan-out](admission.md#fleet-size-and-fan-out) owns the admission
 rule.
 

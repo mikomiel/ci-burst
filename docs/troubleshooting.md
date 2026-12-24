@@ -284,7 +284,7 @@ Known residual cases:
 - A ledger operation that names no instance counts every record that carries its
   tag. The controller launches one instance for each operation, so two such
   records need a tag that the controller did not write.
-- `export` reads at most 16 consoles per run, so heavy turnover defers some
+- `export` reads a [bounded number of consoles](observation.md#bounds) per run, so heavy turnover defers some
   records to later runs.
 - Only the shipped first-boot script prints the markers. Workers of another
   script are no evidence, and the hold never trips for them.
@@ -304,5 +304,5 @@ report the hold ([Claim grace](admission.md#claim-grace)). Two levers exist, and
 
 | Lever | Effect |
 | --- | --- |
-| Delete the record | The next pass reads `missing` and admits. The next export run rebuilds records from the consoles that it reads within its per-run budget (`MAX_CONSOLE_READS`, 16, live workers first) among the instances the provider still lists, about the last hour of ended workers, and stamps them with its own time. A surplus of ended workers waits for later runs while the provider still lists them. The hold can return for a full window. |
+| Delete the record | The next pass reads `missing` and admits. The next export run rebuilds records from the consoles that it reads within its per-run budget ([bounds](observation.md#bounds), live workers first) among the instances the provider still lists, about the last hour of ended workers, and stamps them with its own time. A surplus of ended workers waits for later runs while the provider still lists them. The hold can return for a full window. |
 | Stop the export timer | The record ages past 600 seconds and the hold opens. Worker observation stops too. This is the one blunt lever. |

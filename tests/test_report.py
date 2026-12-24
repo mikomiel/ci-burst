@@ -275,6 +275,13 @@ class HistoryTests(ReportCase):
         self.assertTrue(history["current_settings_recorded"])
         self.assertNotIn("not in the history yet", self.render().text)
 
+    def test_a_fleet_at_the_ceiling_is_part_of_the_history(self):
+        self.record(NOW - 100)
+        self.record(NOW, controller={"max_instances": 16})
+        history = self.build()["history"]
+        self.assertEqual(history["damaged_lines"], 0)
+        self.assertEqual([(c["old"], c["new"]) for c in history["changes"]], [(1, 16)])
+
     def test_only_a_change_that_is_still_in_force_has_a_command_that_restores_it(self):
         for workers, price in ((6, "0.1200"), (4, "0.1200"), (2, "0.0850")):
             self.record(controller={"max_instances": workers}, aws={"max_spot_price": price})
@@ -314,7 +321,7 @@ class HistoryTests(ReportCase):
                 {"budget.allowance": "1$(reboot)"}, {"budget.allowance": "9" * 3000}, {"aws.max_spot_price": 1.5},
                 {"aws.instance_types": [HOSTILE]}, {"aws.instance_types": "m8g.xlarge"},
                 {"aws.launch_template_version": 10**9}, {"other_settings_sha256": HOSTILE}, {"ts": HOSTILE},
-                {"controller.max_instances": 13}, {"controller.min_queue_wait_seconds": 3601},
+                {"controller.max_instances": 17}, {"controller.min_queue_wait_seconds": 3601},
                 {"aws.launch_template_version": 0}, {"aws.instance_types": None},
             )),
         ]

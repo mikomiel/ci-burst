@@ -257,8 +257,8 @@ Accepted risk, stated plainly:
   A label that the controller counts and a worker does not register commits cost
   to a job that the worker cannot take. To add a label, publish a template
   version with the new bootstrap and canary it. The operator then moves
-  the pin by hand, because [`promote`](warm-image.md#canary-and-cutover) refuses
-  a bootstrap change. Then add the label to `[worker].labels`. Only then use it in
+  every configured pin by hand, also a pin of one zone, because
+  [`promote`](warm-image.md#canary-and-cutover) refuses a bootstrap change. Then add the label to `[worker].labels`. Only then use it in
   `runs-on`. To remove a label, first stop its use in `runs-on`, then remove it
   from `[worker].labels`, then publish, canary and pin a bootstrap without it.
   This section and the deployment example record the set.

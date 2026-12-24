@@ -280,83 +280,104 @@ class Controller:
         self.ledger.acquire_writer()
         try:
             self.ledger.connect(create=True, backfill=self._backfill())
-            if self._deadline_reached(deadline):
-                return self._deferred(result, PHASE_INVENTORY)
-            account = self.aws.account_id()
-            try:
-                instances = self.aws.owned_instances(self.config.deployment, deadline=deadline)
-            except DeadlineRefusal:
-                return self._deferred(result, PHASE_INVENTORY)
-            if self._deadline_reached(deadline):
-                return self._deferred(result, PHASE_RECONCILE)
-            try:
-                with self.ledger.transaction():
-                    slot, discrepancies, recorded = self._reconcile(instances, account, deadline=deadline)
-            except DeadlineRefusal:
-                return self._deferred(result, PHASE_RECONCILE)
-            if discrepancies:
-                slot["discrepancies"] = discrepancies
-            result["slot"] = slot
-            if discrepancies and self._deadline_reached(deadline):
-                # The reconciliation produced evidence, but the pass has no
-                # budget left to act on it. Report both: the pass was cut short
-                # and the evidence it did establish stays in the slot.
-                self._deferred(result, PHASE_RECONCILE)
-                result["reasons"].append("owned_state_discrepancy")
-                return result
-            if discrepancies:
-                result["decision"] = "refused"
-                result.setdefault("reasons", []).append("owned_state_discrepancy")
-                return result
-            if self._deadline_reached(deadline):
-                return self._deferred(result, PHASE_RESUME)
-            if self._resume(slot, result):
-                return result
-            if self._deadline_reached(deadline):
-                return self._deferred(result, PHASE_EXPIRE)
-            try:
-                if self._expire(slot, instances, result, deadline=deadline):
-                    return result
-            except DeadlineRefusal:
-                return self._deferred(result, PHASE_EXPIRE)
-            if self._deadline_reached(deadline):
-                return self._deferred(result, PHASE_OBSERVE)
-            observation = self._observe_or_refuse(result)
-            if observation is None:
-                if self._deadline_reached(deadline):
-                    # The refusal arrived after the budget was spent: keep the
-                    # observation refusal as evidence and report the deadline.
-                    return self._deferred(result, PHASE_OBSERVE)
-                return result
-            result["observation"] = observation.as_dict()
-            # Before the decision, whatever it ends in: a job first seen while the slot is busy
-            # still starts its wait.
-            # One reading ages the wait and the claim grace, so the write cannot move the grace boundary.
-            # With the wait off there is no write and no reading here: ``_recent_launches`` reads the clock itself.
-            aged_at = self.clock() if self.config.controller.min_queue_wait_seconds else None
-            held = self._queue_wait(observation, result, aged_at, record=True)
-            try:
-                decision, plans = self._decide(observation, slot, recorded, aged_at, deadline=deadline, held=held)
-            except DeadlineRefusal:
-                return self._deferred(result, PHASE_ADMISSION)
-            # Every earlier mutating phase returns on its own action and the
-            # launch is still ahead, so no provider mutation has run in this
-            # pass. A refusal decided by evidence read after the deadline
-            # therefore reports the deadline instead of a decision the pass
-            # had no budget left to complete.
-            if decision["decision"] != "launch_ready":
-                if self._deadline_reached(deadline):
-                    return self._deferred(result, PHASE_ADMISSION)
-                result.update(decision)
-                result["decision"] = decision["decision"]
-                self._fleet_evidence(observation, result, deadline=deadline)
-                return result
-            result.update(decision)
-            launched = self._launch(result, decision, plans, account, deadline)
-            self._fleet_evidence(observation, launched, deadline=deadline)
-            return launched
+            result = self._apply_pass(result, deadline)
+            self._record_apply_pass(result)
+            return result
         finally:
             self.ledger.close()
+
+    def _apply_pass(self, result, deadline):
+        """Run one pass on the open ledger and return ``result`` with its outcome."""
+        if self._deadline_reached(deadline):
+            return self._deferred(result, PHASE_INVENTORY)
+        account = self.aws.account_id()
+        try:
+            instances = self.aws.owned_instances(self.config.deployment, deadline=deadline)
+        except DeadlineRefusal:
+            return self._deferred(result, PHASE_INVENTORY)
+        if self._deadline_reached(deadline):
+            return self._deferred(result, PHASE_RECONCILE)
+        try:
+            with self.ledger.transaction():
+                slot, discrepancies, recorded = self._reconcile(instances, account, deadline=deadline)
+        except DeadlineRefusal:
+            return self._deferred(result, PHASE_RECONCILE)
+        if discrepancies:
+            slot["discrepancies"] = discrepancies
+        result["slot"] = slot
+        if discrepancies and self._deadline_reached(deadline):
+            # The reconciliation produced evidence, but the pass has no
+            # budget left to act on it. Report both: the pass was cut short
+            # and the evidence it did establish stays in the slot.
+            self._deferred(result, PHASE_RECONCILE)
+            result["reasons"].append("owned_state_discrepancy")
+            return result
+        if discrepancies:
+            result["decision"] = "refused"
+            result.setdefault("reasons", []).append("owned_state_discrepancy")
+            return result
+        if self._deadline_reached(deadline):
+            return self._deferred(result, PHASE_RESUME)
+        if self._resume(slot, result):
+            return result
+        if self._deadline_reached(deadline):
+            return self._deferred(result, PHASE_EXPIRE)
+        try:
+            if self._expire(slot, instances, result, deadline=deadline):
+                return result
+        except DeadlineRefusal:
+            return self._deferred(result, PHASE_EXPIRE)
+        if self._deadline_reached(deadline):
+            return self._deferred(result, PHASE_OBSERVE)
+        observation = self._observe_or_refuse(result)
+        if observation is None:
+            if self._deadline_reached(deadline):
+                # The refusal arrived after the budget was spent: keep the
+                # observation refusal as evidence and report the deadline.
+                return self._deferred(result, PHASE_OBSERVE)
+            return result
+        result["observation"] = observation.as_dict()
+        # Before the decision, whatever it ends in: a job first seen while the slot is busy
+        # still starts its wait.
+        # One reading ages the wait and the claim grace, so the write cannot move the grace boundary.
+        # With the wait off there is no write and no reading here: ``_recent_launches`` reads the clock itself.
+        aged_at = self.clock() if self.config.controller.min_queue_wait_seconds else None
+        held = self._queue_wait(observation, result, aged_at, record=True)
+        try:
+            decision, plans = self._decide(observation, slot, recorded, aged_at, deadline=deadline, held=held)
+        except DeadlineRefusal:
+            return self._deferred(result, PHASE_ADMISSION)
+        # Every earlier mutating phase returns on its own action and the
+        # launch is still ahead, so no provider mutation has run in this
+        # pass. A refusal decided by evidence read after the deadline
+        # therefore reports the deadline instead of a decision the pass
+        # had no budget left to complete.
+        if decision["decision"] != "launch_ready":
+            if self._deadline_reached(deadline):
+                return self._deferred(result, PHASE_ADMISSION)
+            result.update(decision)
+            result["decision"] = decision["decision"]
+            self._fleet_evidence(observation, result, deadline=deadline)
+            return result
+        result.update(decision)
+        launched = self._launch(result, decision, plans, account, deadline)
+        self._fleet_evidence(observation, launched, deadline=deadline)
+        return launched
+
+    def _record_apply_pass(self, result):
+        """Keep the outcome of a finished pass for ``export``; a failed write changes no decision."""
+        reasons = result.get("reasons")
+        reason = reasons[0] if reasons else result.get("refusal", {}).get("reason")
+        unmet = None  # no admission decision in this pass
+        if "demand" in result:
+            launched = sum(launch["decision"] == "launched" for launch in result.get("launches", ()))
+            unmet = max(0, result["demand"] - result["recent_launches"] - launched)
+        try:
+            self.ledger.record_apply_pass(
+                finished_at=self.clock(), decision=result["decision"], reason=reason, unmet_demand=unmet
+            )
+        except StateRefusal as refusal:
+            result["pass_record_refusal"] = refusal.as_dict()
 
     def status(self):
         """Report known state and every evidence gap without mutating anything."""

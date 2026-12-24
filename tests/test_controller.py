@@ -23,7 +23,7 @@ from ci_burst.errors import (
     StateRefusal,
 )
 from ci_burst.aws import Aws, DEPLOYMENT_TAG, MANAGED_TAG, OPERATION_TAG, SpotQuote
-from ci_burst.export import Exporter
+from ci_burst.export import APPLY_DECISIONS, Exporter
 from ci_burst.forgejo import ForgejoObserver
 from ci_burst.launch_evidence import read_launch_evidence
 from ci_burst.ledger import Ledger, current_window
@@ -90,6 +90,16 @@ class ControllerCase(unittest.TestCase):
         self.root = Path(self._directory.name)
         self.clock = Clock()
         self.config = load(write_config(self.root))
+        record = Controller._record_apply_pass
+
+        def checked(controller, result):
+            # ``export`` publishes a decision outside its list as ``other``.
+            self.assertIn(result["decision"], APPLY_DECISIONS)
+            record(controller, result)
+
+        patcher = mock.patch.object(Controller, "_record_apply_pass", checked)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def build(self, *, observation=None, aws=None, config=None, ledger=None, observer=None):
         self.config = config or self.config
@@ -4655,6 +4665,139 @@ class CostTrackingTests(ControllerCase):
             json.loads(fresh.request_json)["InstanceMarketOptions"]["SpotOptions"]["MaxPrice"],
             "0.010000",
         )
+
+
+class ApplyPassRecordTests(ControllerCase):
+    """``apply`` keeps the outcome of its last finished pass."""
+
+    def recorded(self):
+        return self.reopened().latest_apply_pass()
+
+    def assert_recorded(self, decision, reason, unmet):
+        expected = {"finished_at": self.clock.now, "decision": decision, "reason": reason, "unmet_demand": unmet}
+        self.assertEqual(self.recorded(), expected)
+
+    def assert_published(self, reason):
+        metrics = self.root / "textfile" / "ci-burst.prom"
+        Exporter(self.config, aws=FakeAws(), clock=self.clock).run(
+            events_file=self.root / "out" / "events.ndjson",
+            metrics_file=metrics,
+            state_file=self.root / "out" / "observed.json",
+        )
+        self.assertIn(f'decision="refused",reason="{reason}"}} 1\n', metrics.read_text())
+
+    def test_a_launching_pass_is_recorded_without_a_reason(self):
+        self.build(observation=observation_demand()).apply()
+        self.assert_recorded("launched", None, 0)
+
+    def test_the_jobs_beyond_the_limit_are_unmet(self):
+        config = load(write_config(self.root, config={"controller": {"max_instances": 3}}))
+        self.build(observation=observation_demand(5), config=config).apply()
+        self.assert_recorded("launched", None, 2)
+
+    def test_a_job_that_a_recent_launch_covers_is_not_unmet(self):
+        self.build(observation=observation_demand()).apply()
+        self.aws.instances_result = [instance(operation=self.reopened().operations()[0].id)]
+        self.build(observation=observation_demand(), aws=self.aws).apply()
+        self.assert_recorded("wait", "slot_busy", 0)
+
+    def test_an_unusable_template_is_recorded_and_published(self):
+        aws = FakeAws(template_facts=ProviderRefusal("TEMPLATE_NOT_FOUND"))
+        self.build(observation=observation_demand(), aws=aws).apply()
+        self.assert_recorded("refused", "template_unusable", 1)
+        self.assert_published("template_unusable")
+
+    def test_an_exhausted_allowance_is_recorded_and_published(self):
+        config = load(write_config(self.root, config={"budget": {"allowance": "0.01"}}))
+        self.build(observation=observation_demand(), config=config).apply()
+        self.assert_recorded("refused", "budget_allowance_exhausted", 1)
+        self.assert_published("budget_allowance_exhausted")
+
+    def test_a_futile_launch_hold_is_recorded_and_published(self):
+        records = [futile_record(self.clock.now - 60 * index, index=index) for index in (1, 2, 3)]
+        for record in records:
+            self.seed(state="terminal", operation_id=record["operation"], instance_id=None, reservation=0)
+        path = self.config.state.database.parent / "export" / "observed.json"
+        write_observed(path, records, mtime=self.clock.now)
+        self.build(observation=observation_demand()).apply()
+        self.assert_recorded("refused", "recent_launches_futile", 1)
+        self.assert_published("recent_launches_futile")
+
+    def test_a_refused_launch_is_recorded_with_the_provider_code(self):
+        controller = self.build(observation=observation_demand())
+        self.aws.run_error = ProviderRefusal("AWS_REFUSED", "UnauthorizedOperation")
+        controller.apply()
+        self.assert_recorded("launch_failed", "AWS_REFUSED", 1)
+
+    def test_a_refused_queue_read_is_recorded_without_unmet_demand(self):
+        observer = FakeObserver(error=ObservationRefusal("FORGEJO_UNAVAILABLE", "synthetic detail"))
+        self.build(observer=observer).apply()
+        self.assert_recorded("refused", "FORGEJO_UNAVAILABLE", None)
+
+    def test_every_listed_decision_is_one_that_apply_returns(self):
+        # ``setUp`` checks the other direction on every pass of every controller test.
+        def refusing(error=None, **kwargs):
+            controller = self.build(**kwargs)
+            self.aws.run_error = error
+            return controller
+
+        def expired():
+            operation = self.seed(state="running", expires_at=self.clock.now - 10)
+            controller = self.build()
+            self.aws.instances_result = [
+                instance(instance_id="i-seed", operation=operation, expires_at=self.clock.now - 10)
+            ]
+            self.aws.terminate_error = ProviderRefusal("AWS_REFUSED")
+            return controller
+
+        def unresolved():
+            self.seed(state="intent", instance_id=None)
+            return self.build()
+
+        scenarios = (
+            lambda: refusing(),
+            lambda: refusing(observer=FakeObserver(error=ObservationRefusal("FORGEJO_UNAVAILABLE"))),
+            lambda: refusing(observation=observation_demand()),
+            lambda: refusing(ProviderRefusal("AWS_REFUSED"), observation=observation_demand()),
+            lambda: refusing(ProviderRefusal("AWS_UNCERTAIN", uncertain=True), observation=observation_demand()),
+            expired,
+            unresolved,
+        )
+        returned = set()
+        for scenario in scenarios:
+            self.setUp()
+            returned.add(scenario().apply()["decision"])
+        self.assertEqual(returned, APPLY_DECISIONS)
+
+    def test_a_pass_that_raises_keeps_the_earlier_record_and_its_time(self):
+        self.build(observation=observation_demand()).apply()
+        earlier = self.recorded()
+        self.clock.advance(60)
+        with self.assertRaises(ProviderRefusal):
+            self.build(aws=FakeAws(error=ProviderRefusal("AWS_UNCERTAIN"))).apply()
+        self.assertEqual(self.recorded(), earlier)
+
+    def test_a_preview_does_not_replace_the_record(self):
+        self.build().apply()
+        earlier = self.recorded()
+        self.clock.advance(60)
+        self.build(observation=observation_demand()).plan()
+        self.assertEqual(self.recorded(), earlier)
+
+    def test_a_failed_write_keeps_the_earlier_record_and_changes_no_decision(self):
+        self.build().apply()
+        earlier = self.recorded()
+        connection = sqlite3.connect(self.config.state.database)
+        connection.execute(
+            "CREATE TRIGGER refuse_pass BEFORE INSERT ON apply_pass BEGIN SELECT RAISE(ABORT, 'injected'); END"
+        )
+        connection.commit()
+        connection.close()
+        self.clock.advance(60)
+        result = self.build(observation=observation_demand()).apply()
+        self.assertEqual(result["decision"], "launched")
+        self.assertEqual(result["pass_record_refusal"]["reason"], "STATE_WRITE_FAILED")
+        self.assertEqual(self.recorded(), earlier)
 
 
 class ReapTests(ControllerCase):

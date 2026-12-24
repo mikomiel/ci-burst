@@ -387,6 +387,42 @@ gauges, plus `ci_burst_fleet_observation_timestamp_seconds`; a snapshot older
 than fifteen minutes is not published as current (`fleet_stale` in the result)
 and only its timestamp remains, so an alert can fire on staleness itself.
 
+## Last apply pass
+
+Each `apply` pass that reaches its end writes one record to the ledger: the time,
+the decision, the first reason and the unmet demand of the pass. The record
+replaces the one before it. `export` publishes it as three gauges:
+
+| Series | Value |
+| --- | --- |
+| `ci_burst_apply_last_pass_timestamp_seconds` | Unix time at which the pass ended |
+| `ci_burst_apply_last_decision{decision,reason}` | always 1 |
+| `ci_burst_apply_unmet_demand` | waiting jobs that the pass wanted to cover and did not |
+
+The labels come from fixed lists. `decision` is `wait`, `refused`, `launched`,
+`resumed`, `launch_failed`, `uncertain` or `cleanup_failed`. `reason` is the first
+reason code of the pass, or the code of its refusal when it lists no reason, or
+`none`. The table in `ci_burst/explain.py` gives the meaning of each code. A value
+outside these lists is `other`.
+
+The unmet demand is the demand of the pass less its recent launches and less the
+workers that it launched, and never below zero. A job that the queue wait still
+holds back is not part of the demand. The series is absent when the pass made no
+admission decision, for example after a refused queue read or an expiry cleanup.
+
+A pass that stops with an error before its end writes no record, for example when
+the configuration is not qualified, the ledger is locked or the inventory read
+fails. The timestamp then gets old, also while the apply timer is stopped and
+`export` still runs, so alert on its age. `plan`, `explain`, `status` and `reap`
+write no record. When the write fails, the pass keeps its decision and exit code,
+reports `pass_record_refusal`, and the earlier record stays.
+
+All three series are absent until a pass is recorded. `export` then notes
+`apply_pass_omitted`, as it does when it cannot read the record. The other series
+stay. The JSON result gives the record as `apply_pass`. The first record adds one
+table to the ledger and does not change the schema version, so an earlier release
+still opens the file.
+
 ## Prune runner registrations
 
 Forgejo 17.0.1 removes an ephemeral registration only after its runner ran a job,

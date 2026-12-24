@@ -994,6 +994,29 @@ class MigrationTests(unittest.TestCase):
                     leftover.unlink()
 
 
+class ApplyPassTests(LedgerTestCase):
+    def contents(self):
+        connection = sqlite3.connect(self.path)
+        try:
+            return (
+                connection.execute("PRAGMA user_version").fetchone()[0],
+                connection.execute("SELECT * FROM operations").fetchall(),
+                connection.execute("SELECT name FROM sqlite_master WHERE name = 'apply_pass'").fetchall(),
+            )
+        finally:
+            connection.close()
+
+    def test_the_first_record_adds_the_table_without_a_new_schema_version(self):
+        self.add(operation_id="a")
+        version, operations, tables = self.contents()
+        self.assertEqual((version, tables), (5, []))
+        self.assertIsNone(self.ledger.latest_apply_pass())
+        record = {"finished_at": self.clock_now, "decision": "wait", "reason": "slot_busy", "unmet_demand": 2}
+        self.ledger.record_apply_pass(**record)
+        self.assertEqual(self.ledger.latest_apply_pass(), record)
+        self.assertEqual(self.contents(), (5, operations, [("apply_pass",)]))
+
+
 class WindowEditTests(unittest.TestCase):
     """An edit of the window length keeps spend; an unchanged length changes no total."""
 

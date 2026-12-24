@@ -553,10 +553,23 @@ class WorkerBuildInputsTests(unittest.TestCase):
             "NODE_VERSION",
             "RUNNER_VERSION",
             "PROMTOOL_VERSION",
+            "ACTIONLINT_VERSION",
+            "ZIZMOR_VERSION",
             "sha256sum",
         ):
             with self.subTest(marker=marker):
                 self.assertIn(marker, section)
+
+    def test_probes_workflow_linters_as_runner_before_ready(self):
+        refusal = self.script.index('if [ "$miss" -ne 0 ]; then')
+        for marker in (
+            "runuser -u runner -- /usr/local/bin/actionlint -version",
+            "runuser -u runner -- /usr/local/bin/zizmor --version",
+        ):
+            with self.subTest(marker=marker):
+                probe = self.script.index(marker)
+                self.assertLess(probe, refusal)
+                self.assertLess(refusal, self.ready)
 
     def test_fails_the_build_when_it_cannot_write_the_file(self):
         # `set -e` is the mechanism: the write is a plain command, not a

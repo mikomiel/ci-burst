@@ -139,6 +139,10 @@ RUNNER_VERSION=13.2.1
 RUNNER_SHA=eeddb7902f79abe488972f4189fbe3ea02762ee827d1b406b469420bf0d62dd9
 PROMTOOL_VERSION=3.16.0
 PROMTOOL_SHA=fd8571b8162f4020232d886f17340bcf92e1722985ae3b4c1d096157826c0fbe
+ACTIONLINT_VERSION=1.7.12
+ACTIONLINT_SHA=325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6
+ZIZMOR_VERSION=1.33.1
+ZIZMOR_SHA=aa487c792a7cbbe86e4f8dccd3b66de33b3b51813c090aaa0842d7ea08a3fc35
 ARCH=arm64
 
 curl -fsSL --max-time 60 -o /tmp/uv.tar.gz \
@@ -182,6 +186,28 @@ install -m 0755 "/tmp/prometheus-${PROMTOOL_VERSION}.linux-${ARCH}/promtool" /us
 rm -rf /tmp/prometheus.tar.gz "/tmp/prometheus-${PROMTOOL_VERSION}.linux-${ARCH}"
 echo "STEP promtool"
 
+# Both workflow-linter tarballs unpack flat (no top-level directory), so
+# extract each into its own empty directory before installing the binary.
+curl -fsSL --max-time 60 -o /tmp/actionlint.tar.gz \
+  "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_${ARCH}.tar.gz"
+echo "${ACTIONLINT_SHA}  /tmp/actionlint.tar.gz" | sha256sum -c -
+rm -rf /tmp/actionlint-unpack
+install -d -m 0700 /tmp/actionlint-unpack
+tar -xzf /tmp/actionlint.tar.gz -C /tmp/actionlint-unpack
+install -m 0755 /tmp/actionlint-unpack/actionlint /usr/local/bin/actionlint
+rm -rf /tmp/actionlint.tar.gz /tmp/actionlint-unpack
+echo "STEP actionlint"
+
+curl -fsSL --max-time 60 -o /tmp/zizmor.tar.gz \
+  "https://github.com/zizmorcore/zizmor/releases/download/v${ZIZMOR_VERSION}/zizmor-${ARCH/arm64/aarch64}-unknown-linux-gnu.tar.gz"
+echo "${ZIZMOR_SHA}  /tmp/zizmor.tar.gz" | sha256sum -c -
+rm -rf /tmp/zizmor-unpack
+install -d -m 0700 /tmp/zizmor-unpack
+tar -xzf /tmp/zizmor.tar.gz -C /tmp/zizmor-unpack
+install -m 0755 /tmp/zizmor-unpack/zizmor /usr/local/bin/zizmor
+rm -rf /tmp/zizmor.tar.gz /tmp/zizmor-unpack
+echo "STEP zizmor"
+
 curl -fsSL --max-time 60 -o /tmp/forgejo-runner \
   "https://code.forgejo.org/forgejo/runner/releases/download/v${RUNNER_VERSION}/forgejo-runner-${RUNNER_VERSION}-linux-${ARCH}"
 echo "${RUNNER_SHA}  /tmp/forgejo-runner" | sha256sum -c -
@@ -202,7 +228,7 @@ chmod -R a+rX /usr/local/lib/uv-toolchain /usr/local/lib/node-toolchain /usr/loc
 have=0
 miss=0
 for tool in jq zsh ruff tar curl flock systemd-tmpfiles dpkg-query \
-            uv node npm python3 git make gcc podman promtool forgejo-runner psql; do
+            uv node npm python3 git make gcc podman promtool actionlint zizmor forgejo-runner psql; do
   if command -v "$tool" >/dev/null 2>&1; then
     echo "HAVE $tool"
     have=$((have + 1))
@@ -248,6 +274,22 @@ for tool in ruff uv node; do
     miss=$((miss + 1))
   fi
 done
+
+# actionlint uses single-dash -version; zizmor uses --version.
+if runuser -u runner -- /usr/local/bin/actionlint -version >/dev/null 2>&1; then
+  echo "HAVE actionlint-as-runner"
+  have=$((have + 1))
+else
+  echo "MISS actionlint-as-runner"
+  miss=$((miss + 1))
+fi
+if runuser -u runner -- /usr/local/bin/zizmor --version >/dev/null 2>&1; then
+  echo "HAVE zizmor-as-runner"
+  have=$((have + 1))
+else
+  echo "MISS zizmor-as-runner"
+  miss=$((miss + 1))
+fi
 
 # Shell guards need the Bash AST at this exact path, not just shfmt on PATH.
 if printf '%s\n' ':' | runuser -u runner -- /usr/bin/shfmt --to-json -ln bash \
@@ -326,6 +368,8 @@ uv_sha256=$(sha256_of /usr/local/lib/uv-toolchain/uv)
 node_sha256=$(sha256_of /usr/local/lib/node-toolchain/bin/node)
 runner_sha256=$(sha256_of /usr/local/bin/forgejo-runner)
 promtool_sha256=$(sha256_of /usr/local/bin/promtool)
+actionlint_sha256=$(sha256_of /usr/local/bin/actionlint)
+zizmor_sha256=$(sha256_of /usr/local/bin/zizmor)
 
 build_inputs=/etc/ci-burst/build-inputs.txt
 install -d -m 0755 /etc/ci-burst
@@ -351,6 +395,12 @@ inputs_tmp=$(mktemp /etc/ci-burst/.build-inputs.XXXXXX)
   printf 'tool.promtool.version=%s\n' "$PROMTOOL_VERSION"
   printf 'tool.promtool.download_sha256=%s\n' "$PROMTOOL_SHA"
   printf 'tool.promtool.binary_sha256=%s\n' "$promtool_sha256"
+  printf 'tool.actionlint.version=%s\n' "$ACTIONLINT_VERSION"
+  printf 'tool.actionlint.download_sha256=%s\n' "$ACTIONLINT_SHA"
+  printf 'tool.actionlint.binary_sha256=%s\n' "$actionlint_sha256"
+  printf 'tool.zizmor.version=%s\n' "$ZIZMOR_VERSION"
+  printf 'tool.zizmor.download_sha256=%s\n' "$ZIZMOR_SHA"
+  printf 'tool.zizmor.binary_sha256=%s\n' "$zizmor_sha256"
   printf 'probe.have=%s\n' "$have"
   printf 'probe.miss=%s\n' "$miss"
   printf 'packages:\n'

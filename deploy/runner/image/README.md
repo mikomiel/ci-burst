@@ -40,12 +40,14 @@ the exit trap shuts the builder down before `IMAGE_READY`.
 | uv | 0.13.7 |
 | node | 24.22.1 |
 | promtool | 3.16.0 |
+| actionlint | 1.7.12 |
+| zizmor | 1.33.1 |
 | forgejo-runner | 13.2.1 |
 
 Set `RUFF_VERSION` to the ruff release this image should carry and record it
 with the image, so a rebuild does not depend on a value held somewhere else.
 The recipe refuses to guess it, because a hard-coded value is how an image
-drifts from the version its jobs were tested against. The four tool downloads
+drifts from the version its jobs were tested against. The six tool downloads
 are literals in [`provision.sh`](provision.sh), each beside its release
 checksum.
 
@@ -81,21 +83,23 @@ that sets the version.
 
 | Tool | Installed as | Version pin | Source line |
 |---|---|---|---|
-| `uv`, `uvx` | pinned download | 0.13.7 | 134 (pin), 144-152 |
-| `node`, `npm`, `npx` | pinned download; `npm` and `npx` come with the node release | node 24.22.1 | 136 (pin), 154-163 |
-| `ruff` | package from the Python package index, installed with `uv tool install` | the `RUFF_VERSION` input; it is required and has no default and no checksum | 54-58 (pin), 172-175 |
-| `promtool` (this binary only, not the Prometheus server) | pinned download | 3.16.0 | 140 (pin), 177-183 |
-| `forgejo-runner` | pinned download | 13.2.1 | 138 (pin), 185-190 |
+| `uv`, `uvx` | pinned download | 0.13.7 | 134 (pin), 148-156 |
+| `node`, `npm`, `npx` | pinned download; `npm` and `npx` come with the node release | node 24.22.1 | 136 (pin), 158-167 |
+| `ruff` | package from the Python package index, installed with `uv tool install` | the `RUFF_VERSION` input; it is required and has no default and no checksum | 54-58 (pin), 176-179 |
+| `promtool` (this binary only, not the Prometheus server) | pinned download | 3.16.0 | 140 (pin), 181-187 |
+| `actionlint` (flat archive; runs `-version` probe as `runner`) | pinned download | 1.7.12 | 142 (pin), 189-199 |
+| `zizmor` (flat archive; runs `--version` probe as `runner`) | pinned download | 1.33.1 | 144 (pin), 201-209 |
+| `forgejo-runner` | pinned download | 13.2.1 | 138 (pin), 211-216 |
 | `git`, `curl`, `rsync`, `unzip`, `xz` (`xz-utils`), `file`, `jq`, `zsh`, `bats`, `shellcheck` | package (Debian apt) | not pinned | 66 |
 | `/usr/bin/shfmt` with `--to-json -ln bash` | package (Debian apt); the build checks the AST of `:` as `runner` | not pinned | 66; see the inventory probe |
-| `make`, `gcc`, `libc6-dev` (so that `gcc` can link) | package (Debian apt) | not pinned | 67; link check 230-237 |
-| `podman` and the Quadlet generator `/usr/libexec/podman/quadlet` | package (Debian apt) | not pinned | 67; Quadlet check 223-229 |
+| `make`, `gcc`, `libc6-dev` (so that `gcc` can link) | package (Debian apt) | not pinned | 67; link check 256-264 |
+| `podman` and the Quadlet generator `/usr/libexec/podman/quadlet` | package (Debian apt) | not pinned | 67; Quadlet check 249-255 |
 | `python3` and its `yaml` module (`python3-yaml`); no `pip` ([warm-image.md](../../../docs/warm-image.md#pip)) | package (Debian apt) | not pinned | 68 |
 | `aws` (`awscli`), and `iptables` with `ip6tables` (package `iptables`); the bootstrap uses them as root | package (Debian apt) | not pinned | 68 |
-| `postgres` and `initdb` in `/usr/lib/postgresql/*/bin/`, not on `PATH`; `psql` | package (Debian apt); `psql` arrives as a dependency of `postgresql-17` | major version 17 in the package name, minor version not pinned | 69; checks 204-205, 214-222 |
+| `postgres` and `initdb` in `/usr/lib/postgresql/*/bin/`, not on `PATH`; `psql` | package (Debian apt); `psql` arrives as a dependency of `postgresql-17` | major version 17 in the package name, minor version not pinned | 69; checks 230-231, 240-248 |
 | `Xvfb` (`xvfb`); not `xvfb-run`, which needs `xauth`, and the recipe installs no recommended package | package (Debian apt) | not pinned | 69 |
 | `ca-certificates`, `zlib1g`, fonts (`fonts-*`, `xfonts-scalable`) and shared libraries (`lib*`) for a browser; no browser is installed | package (Debian apt) | not pinned | 66, 69-75 |
-| `tar`, `flock`, `systemd-tmpfiles`, `dpkg-query` | Debian 13 base image; the recipe does not install them, and its probe fails the build when one is missing | not pinned | 204 |
+| `tar`, `flock`, `systemd-tmpfiles`, `dpkg-query` | Debian 13 base image; the recipe does not install them, and its probe fails the build when one is missing | not pinned | 230 |
 
 ### Optional warm layer
 
@@ -154,8 +158,9 @@ value.
 
 Before `IMAGE_READY`, the recipe writes `/etc/ci-burst/build-inputs.txt` inside
 the image. It records the Debian version and architecture, the executed
-recipe's sha256, the ruff/uv/node/forgejo-runner/promtool versions and the
-sha256 of the installed binaries (plus the declared download checksum where the
+recipe's sha256, the ruff/uv/node/forgejo-runner/promtool/actionlint/zizmor
+versions and the sha256 of the installed binaries (plus the declared download
+checksum where the
 recipe verifies one), the probe counts, and the full `dpkg-query -W` package
 inventory. The apt layer is not pinned, so the file records what a particular
 build resolved; it does not make a later build resolve the same set.

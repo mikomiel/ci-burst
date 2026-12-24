@@ -21,7 +21,7 @@ from calendar import timegm
 from html import escape
 from pathlib import Path
 
-from .config import _instance_types, _integer, _money
+from .config import MAX_INSTANCES, _instance_types, _integer, _money
 from .cost import TERMINAL_STATES, CostModel
 from .errors import ConfigRefusal, Refusal, StateRefusal
 from .export import (
@@ -227,7 +227,7 @@ def _history_record(line):
     record = {"ts": _utc(_seconds(raw["ts"]))}
     # The bounds of the configuration parser.
     for key, minimum, maximum in (
-        ("controller.max_instances", 1, 12),
+        ("controller.max_instances", 1, MAX_INSTANCES),
         ("controller.min_queue_wait_seconds", 0, 3600),
         ("aws.launch_template_version", 1, 10_000),
     ):

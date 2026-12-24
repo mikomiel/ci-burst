@@ -99,7 +99,7 @@ class PreviewTests(SettingsCase):
                 self.assertEqual(self.refusal(change)[0], "SETTING_REFUSED")
         self.assertEqual(self.refusal(f"{WORKERS}=2", f"{WORKERS}=3")[0], "SETTING_REFUSED")
         # The loader owns the limits.
-        self.assertEqual(self.refusal("--allow-raise", f"{WORKERS}=13")[0], "CONFIG_INVALID")
+        self.assertEqual(self.refusal("--allow-raise", f"{WORKERS}=17")[0], "CONFIG_INVALID")
 
     def test_a_value_that_is_not_on_a_plain_line_refuses(self):
         for line in ("", "max_instances = 0x4", '"max_instances" = 4'):

@@ -83,7 +83,7 @@ When something is wrong, run `ci-burst explain` and open
 One repository, one Region and one ordered list of placement pools: the
 availability-zone candidate list (the single-zone key is the one-candidate form),
 optionally multiplied by an ordered instance-type list of at most four same-shape
-types, up to `controller.max_instances` (1..12) owned instances, one writer and
+types, up to `controller.max_instances` (1..16) owned instances, one writer and
 one ledger. Ordered fallback is supported only for a definite insufficient
 capacity rejection, within one admission and at most once per configured pool. Not
 supported: concurrent controllers, multiple ledgers, warm pools, On-Demand

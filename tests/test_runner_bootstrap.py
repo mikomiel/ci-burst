@@ -57,8 +57,10 @@ PUBLISHED_FILE_SHA256 = (
 #: that changes only the image and a version that a later one supersedes each
 #: consume a number. Only one publication may be outstanding at a time, so each
 #: later bootstrap change joins the pending one.
-PENDING_TEMPLATE_VERSION = None
-PENDING_FILE_SHA256 = None
+PENDING_TEMPLATE_VERSION = 8
+PENDING_FILE_SHA256 = (
+    "038d471fce98b7ccdf373332ec6865cb29b094e4bc692b3d99e004930355c3d2"
+)
 
 
 def _end_one_job_snippet():
@@ -250,9 +252,9 @@ class RunnerBootstrapTests(unittest.TestCase):
                         (PUBLISHED_TEMPLATE_VERSION + gap, stand_in),
                     )
 
-    def test_advertises_the_routing_label_the_pool_label_and_the_arch_label(self):
+    def test_advertises_the_cloud_provider_pool_and_arch_labels(self):
         labels = self._label_argument()
-        self.assertEqual(labels, ["cloud-ci:host", "strong-ci:host", "linux-arm64:host"])
+        self.assertEqual(labels, ["cloud-ci:host", "aws:host", "strong-ci:host", "linux-arm64:host"])
         for label in labels:
             with self.subTest(label=label):
                 self.assertRegex(label, r"^[a-z0-9][a-z0-9-]*:host$")

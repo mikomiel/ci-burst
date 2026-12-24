@@ -6,6 +6,7 @@ import fcntl
 import itertools
 import json
 import os
+import sqlite3
 import stat
 import tempfile
 import threading
@@ -4004,6 +4005,76 @@ class ExportCliTests(unittest.TestCase):
         config = load(write_config(self.root))
         exporter = Exporter(config)
         self.assertIsInstance(exporter.aws, Aws)
+
+
+class ApplyPassMetricTests(ExportCase):
+    """The textfile carries the record of the last finished ``apply`` pass, in fixed codes."""
+
+    def write_ledger(self, **record):
+        from ci_burst.ledger import Ledger
+
+        path = self.root / "state" / "state.sqlite3"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        ledger = Ledger(path, clock=lambda: NOW).connect()
+        if record:
+            ledger.record_apply_pass(**{"unmet_demand": None} | record)
+        ledger.close()
+        return path
+
+    def export(self):
+        exporter = self.build([instance("i-0123456789abcdef0")], {"i-0123456789abcdef0": CLEAN_BOOT})
+        result = self.run_export(exporter)
+        return result, self.metrics.read_text()
+
+    def assert_published(self, text, decision, reason):
+        labels = f'deployment="test-deployment",decision="{decision}",reason="{reason}"'
+        self.assertIn(f"ci_burst_apply_last_decision{{{labels}}} 1\n", text)
+
+    def assert_absent(self, result, text):
+        self.assertNotIn("ci_burst_apply_", text)
+        self.assertIn("apply_pass_omitted", result["notes"])
+        self.assertNotIn("ledger_omitted", result["notes"])
+        self.assertIn("ci_burst_spend_micros", text)
+
+    def test_the_last_pass_is_published(self):
+        self.write_ledger(finished_at=NOW - 7200, decision="refused", reason="template_unusable")
+        result, text = self.export()
+        labels = 'deployment="test-deployment"'
+        self.assertIn(f"ci_burst_apply_last_pass_timestamp_seconds{{{labels}}} {int(NOW - 7200)}\n", text)
+        self.assert_published(text, "refused", "template_unusable")
+        self.assertEqual(result["apply_pass"]["reason"], "template_unusable")
+
+    def test_a_pass_without_a_reason_says_none(self):
+        self.write_ledger(finished_at=NOW, decision="launched", reason=None)
+        text = self.export()[1]
+        self.assert_published(text, "launched", "none")
+        self.assertNotIn("ci_burst_apply_unmet_demand", text)
+
+    def test_the_unmet_demand_is_published(self):
+        self.write_ledger(finished_at=NOW, decision="launched", reason=None, unmet_demand=2)
+        self.assertIn('ci_burst_apply_unmet_demand{deployment="test-deployment"} 2\n', self.export()[1])
+
+    def test_an_unreadable_record_keeps_the_other_ledger_series(self):
+        connection = sqlite3.connect(self.write_ledger())
+        connection.executescript(
+            "CREATE TABLE apply_pass (id INTEGER);"
+            f"INSERT INTO fleet_observations VALUES ({NOW}, 'forgejo-17.0.1-runners', 1, 1, 0);"
+        )
+        connection.close()
+        result, text = self.export()
+        self.assert_absent(result, text)
+        self.assertIn("ci_burst_fleet_active_registrations", text)
+
+    def test_codes_outside_the_fixed_lists_become_other(self):
+        self.write_ledger(finished_at=NOW, decision="free text", reason="brand_new_code i-0123456789abcdef0")
+        result, text = self.export()
+        self.assert_published(text, "other", "other")
+        self.assertNotIn("free text", text + json.dumps(result))
+        self.assertNotIn("brand_new_code", text + json.dumps(result))
+
+    def test_a_ledger_without_a_record_exports_the_other_series(self):
+        self.write_ledger()
+        self.assert_absent(*self.export())
 
 
 if __name__ == "__main__":

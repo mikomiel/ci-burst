@@ -78,6 +78,7 @@ from .aws import Aws
 from .config import INSTANCE_TYPE_PATTERN, MAX_INSTANCE_TYPE_LENGTH, MAX_INSTANCES
 from .cost import CostModel
 from .errors import ProviderRefusal, Refusal
+from .explain import REASONS
 from .ledger import NONTERMINAL, TERMINAL, Ledger, current_window
 from .money import format_money
 
@@ -154,6 +155,11 @@ INSTANCE_STATES = frozenset(
 
 #: The ledger's own lifecycle vocabulary, imported from its owner.
 LEDGER_STATES = frozenset(NONTERMINAL + TERMINAL)
+
+#: The decisions that a finished ``apply`` pass can report. Its reasons are the codes of ``explain.REASONS``.
+APPLY_DECISIONS = frozenset(
+    {"wait", "refused", "launched", "resumed", "launch_failed", "uncertain", "cleanup_failed"}
+)
 
 #: Every exit identity the command can produce. A persisted identity is matched
 #: against this set, so a Unicode digit, an oversized number or a noncanonical
@@ -850,6 +856,7 @@ class RunSummary:
     ledger_operations: dict = field(default_factory=dict)
     fleet: dict | None = None
     fleet_stale: bool = False
+    apply_pass: dict | None = None
     notes: list = field(default_factory=list)
     duration: float = 0.0
 
@@ -867,6 +874,7 @@ class RunSummary:
             "remaining_micros": self.remaining_micros,
             "ledger_operations": dict(sorted(self.ledger_operations.items())),
             "fleet": self.fleet,
+            "apply_pass": self.apply_pass,
             "duration_seconds": round(self.duration, 3),
             "notes": list(self.notes),
         }
@@ -1114,6 +1122,12 @@ class Exporter:
             if "invalid" in counts and "ledger_state_unknown" not in summary.notes:
                 summary.notes.append("ledger_state_unknown")
             try:
+                summary.apply_pass = _apply_pass(ledger.latest_apply_pass())
+            except Exception:  # noqa: BLE001 - auxiliary evidence, never the run
+                summary.apply_pass = None
+            if summary.apply_pass is None and "apply_pass_omitted" not in summary.notes:
+                summary.notes.append("apply_pass_omitted")
+            try:
                 fleet = ledger.latest_fleet_observation()
             except Exception:  # noqa: BLE001 - auxiliary evidence, never the run
                 fleet = None
@@ -1134,7 +1148,8 @@ class Exporter:
             summary.allowance_micros = None
             summary.remaining_micros = None
             summary.ledger_operations = {}
-            for note in ("ledger_omitted", "fleet_omitted"):
+            summary.apply_pass = None
+            for note in ("ledger_omitted", "fleet_omitted", "apply_pass_omitted"):
                 if note not in summary.notes:
                     summary.notes.append(note)
         finally:
@@ -1143,6 +1158,20 @@ class Exporter:
                     ledger.close()
                 except Exception:  # noqa: BLE001 - closing twice is harmless
                     pass
+
+
+def _apply_pass(row):
+    """Return the ledger's pass record in the closed label vocabulary, else ``None``."""
+    finished_at = None if row is None else _number(row["finished_at"])
+    if finished_at is None:
+        return None
+    decision, reason = row["decision"], row["reason"]
+    return {
+        "finished_at": finished_at,
+        "decision": decision if decision in APPLY_DECISIONS else "other",
+        "reason": "none" if reason is None else reason if reason in REASONS else "other",
+        "unmet_demand": _counter(row["unmet_demand"]),
+    }
 
 
 def _operation_of(instance):
@@ -1627,6 +1656,26 @@ def render_metrics(summary, now, console_reads_total):
                 "gauge",
                 "Active or idle ephemeral registrations with no running attempt to account for; the endpoints are not atomic, so this is an estimate.",
                 [({}, max(0, active - running))],
+            )
+    if summary.apply_pass is not None:
+        emit(
+            "ci_burst_apply_last_pass_timestamp_seconds",
+            "gauge",
+            "Unix time of the last finished apply pass.",
+            [({}, int(summary.apply_pass["finished_at"]))],
+        )
+        emit(
+            "ci_burst_apply_last_decision",
+            "gauge",
+            "Decision and first reason of the last finished apply pass; the value is always 1.",
+            [({key: summary.apply_pass[key] for key in ("decision", "reason")}, 1)],
+        )
+        if summary.apply_pass["unmet_demand"] is not None:
+            emit(
+                "ci_burst_apply_unmet_demand",
+                "gauge",
+                "Waiting jobs that the last finished apply pass wanted to cover and did not.",
+                [({}, summary.apply_pass["unmet_demand"])],
             )
     emit(
         "ci_burst_export_last_run_timestamp_seconds",

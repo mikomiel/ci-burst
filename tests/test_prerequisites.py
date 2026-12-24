@@ -528,17 +528,29 @@ class PrerequisiteTests(unittest.TestCase):
         self.assertEqual(record["target"], "eu-central-1a/c7g.large")
         self.assertEqual(record["status"], "drift")
 
-    def test_a_type_with_a_different_shape_is_drift(self):
-        self.use_instance_types(
-            "t4g.small",
-            "c7g.large",
-            metadata={"c7g.large": {"vcpus": 4, "memory": 8192, "architectures": ["arm64"]}},
+    def test_a_type_is_compared_with_the_template_type(self):
+        # The template type t4g.small has 2 vCPUs and 2048 MiB; the image is arm64.
+        cases = (
+            (2, 2048, "arm64", None, None),
+            (2, 4096, "arm64", None, None),
+            (2, 1024, "arm64", "instance_type_shape_mismatch", "memory is 1024 MiB"),
+            (4, 4096, "arm64", "instance_type_shape_mismatch", "vCPU count is 4"),
+            (1, 2048, "arm64", "instance_type_shape_mismatch", "vCPU count is 1"),
+            (2, 4096, "x86_64", "image_architecture_unsupported", "architecture is x86_64"),
         )
-        result = self.check()
-        self.assert_drift(result, "instance_type_shape_mismatch")
-        record = [item for item in self.records(result, "instance_type") if item["target"] == "c7g.large"][0]
-        self.assertEqual(record["status"], "drift")
-        self.assertEqual(record["facts"]["vcpus"], 4)
+        for vcpus, memory, architecture, reason, detail in cases:
+            with self.subTest(vcpus=vcpus, memory=memory, architecture=architecture):
+                facts = {"vcpus": vcpus, "memory": memory, "architectures": [architecture]}
+                self.use_instance_types("t4g.small", "c7g.large", metadata={"c7g.large": facts})
+                result = self.check()
+                record = self.records(result, "instance_type")[1]
+                if reason is None:
+                    self.assertEqual(result["decision"], "satisfied")
+                    self.assertEqual(record["status"], "pass")
+                else:
+                    self.assert_drift(result, reason)
+                    self.assertEqual(record["status"], "drift")
+                    self.assertIn(detail, record["detail"])
 
     def test_an_unsupported_image_architecture_is_drift(self):
         self.use_instance_types("t4g.small", architecture="x86_64")

@@ -53,8 +53,7 @@ Follow [runner-setup.md](runner-setup.md) sections 1–4. You create:
 - a pinned launch template with a literal AMI, an instance type,
   `InstanceInitiatedShutdownBehavior = terminate` and bootstrap user data. An
   optional `aws.instance_types` list may widen the pools; every listed type must
-  have the template type's exact vCPU count and memory size and the image's
-  architecture.
+  meet the [instance type rule](configuration.md#instance-type-rule).
 
 Two additions this walkthrough needs:
 
@@ -258,7 +257,7 @@ region = "eu-central-1"
 launch_template_name = "example-ci-burst-runner"
 launch_template_version = 3
 # Optional, ordered, at most four. Each type multiplies every candidate into one
-# pool; all types must share the template type's vCPU count and memory size.
+# pool; docs/configuration.md has the instance type rule.
 instance_types = ["m8g.xlarge", "m7g.xlarge"]
 max_spot_price = "0.1200"
 max_lifetime_seconds = 3600
@@ -325,10 +324,10 @@ operation.
 owns the formulas and the reconciliation with the provider bill.
 
 Start with the one candidate the scaling policy authorizes. An optional
-`aws.instance_types` list multiplies that candidate over same-shape types, and
+`aws.instance_types` list multiplies that candidate over several types, and
 when it is present its order is the priority: workers start on the first listed
 type and a later type is used only after a capacity rejection. The template's
-own type is then the shape reference and the default when the list is absent; it
+own type is then the reference for the type rule and the default when the list is absent; it
 does not decide where workers land.
 
 Order the list by one rule: the newest generation of the same shape first, and an
@@ -404,9 +403,10 @@ you used another name. The command needs Python 3.12 or newer and the runtime
 
 It checks, from read-only describe calls:
 
-- every configured instance type is offered in every configured zone, matches
-  every configured template type's `VCpuInfo.DefaultVCpus` and
-  `MemoryInfo.SizeInMiB`, and supports the template image's architecture
+- every configured instance type is offered in every configured zone and meets
+  the [instance type rule](configuration.md#instance-type-rule), read from
+  `VCpuInfo.DefaultVCpus`, `MemoryInfo.SizeInMiB` and the supported
+  architectures
   (`instance_type_not_offered`, `instance_type_shape_mismatch`,
   `image_architecture_unsupported`; an unreadable type or image read, or a
   type described without vCPU or memory facts, is `instance_types_unavailable`

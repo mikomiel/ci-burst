@@ -20,14 +20,51 @@ and a synthetic reproduction. Never send cloud keys, runner registration
 tokens, session caches or production data. No response-time or bounty
 commitment is made.
 
-## Product security boundaries
+## Threat model
 
-- Forgejo owns scheduling and CI results; a VM launch is not a passed job.
-- A worker is untrusted after accepting job code. It must not receive the
-  controller's cloud-provisioning identity.
-- Images, networking and secure runner registration are operator-owned
-  prerequisites, not resources provided by this bootstrap.
-- Unknown queue, price, ownership or state blocks new capacity. Cleanup
-  failures must remain visible and cannot imply that charges stopped.
-- No cloud mutation, IAM change, public endpoint, release or paid resource
-  is part of credential-free public CI.
+This section says which failures the code defends against and which it does not. The
+[specifications](openspec/specs/) hold the requirements: a check that one requires stays.
+
+**Trusted:**
+- The operator, and root on the controller host.
+- The deployment TOML. The loader refuses an invalid value; a valid one is the operator's decision.
+- Images, networking and secure runner registration. The operator owns them, not ci-burst.
+- ci-burst as the only writer of its state directory. A root step on the host and the operator
+  page do not rely on this, because a compromised container can write there.
+
+**Not trusted:**
+- Job code on a worker, after the worker accepts a job.
+- Worker console output. `export` publishes only markers that it recognises. None is a job result.
+- An answer from Forgejo or the cloud API, as to shape, completeness and the age of a price. An
+  invalid or incomplete answer never counts as zero. The content of a valid answer is not
+  verified in another way, but absence in one answer does not prove that a resource is gone.
+
+**What must hold**, also after a crash, a timeout or a lost launch answer:
+- No launch request goes out before the ledger holds its intent and its committed cost.
+- Unknown queue, price, ownership or state blocks new capacity.
+- A worker never receives the controller's cloud-provisioning identity.
+- Expiry cleanup terminates only an instance with ownership tags and a valid, expired expiry tag.
+- A cleanup failure stays visible and does not imply that charges stopped.
+- Forgejo owns scheduling and CI results. A VM launch is not a passed job.
+- Pull request checks use no cloud credential, change nothing in the cloud and make no release.
+
+**State files:** a damaged or unreadable file is missing evidence.
+- [Ledger](docs/state.md): `plan` and `apply` stop and launch nothing. If the file is missing or
+  empty, `apply` starts an empty ledger. A live worker of the lost ledger then blocks launches,
+  but the earlier spend is no longer counted.
+- [`observed.json`](docs/observation.md#worker-evidence): the launch hold ignores a damaged file.
+  `export` replaces a file that it cannot decode. In another damaged file it keeps valid values.
+- `queue-seen.json` and `registrations.json`: an unusable file counts as empty. That only delays a
+  launch or a deletion.
+
+**Not supported**, so not a defect by itself:
+- A person or another process that edits a state file, or changes a mount or a link, during a run
+  or outside a documented procedure. The root step on the host and the operator page are the
+  exception: a compromised container that does this to them is in scope.
+- Several controllers for one deployment, or copies of its ledger. The lock stops only a second
+  writer of the same file.
+- Protection from root on the controller host, and of a worker's own secrets from root on that
+  worker. The controller and the cloud account still do not trust the worker.
+- Recovery of a ledger row that a person edited.
+
+A review finding that needs an unsupported condition is a note, not a blocker.

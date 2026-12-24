@@ -41,7 +41,7 @@ Optional keys: `forgejo.timeout_seconds` (an integer in `1..60`, default `10`),
 `forgejo.max_response_bytes` (an integer in `1024..64000000`, default `2000000`),
 `aws.price_max_age_seconds` (an integer in `60..86400`, default `900`), `aws.profile`,
 `aws.availability_zones`, `aws.instance_types` (an ordered list of at most four
-type names), `controller.max_instances` (an integer in `1..12`, default `1`),
+type names), `controller.max_instances` (an integer in `1..16`, default `1`),
 `controller.pass_deadline_seconds` (an integer in `30..290`, default `240`),
 `controller.claim_grace_seconds` (an integer in `60..1800`, default `300`),
 `controller.min_queue_wait_seconds` (an integer in `0..3600`, default `0`).

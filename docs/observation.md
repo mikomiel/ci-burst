@@ -185,9 +185,9 @@ record under the epoch.
 
 | Bound | Value |
 | --- | --- |
-| console reads per run | 16, over the records that can still carry new evidence |
+| console reads per run | 20, four more than the largest `controller.max_instances`, over the records that can still carry new evidence |
 | non-terminal owned instances | above `controller.max_instances`: reported with `above_configured_limit` |
-| unfinished live workers per run | refused above 16 (`console_read_cap_exceeded`) |
+| unfinished live workers per run | refused above that budget (`console_read_cap_exceeded`) |
 | bytes read per console | the last 64 KiB |
 | error kinds per instance | 3 |
 | published console text | none |
@@ -246,12 +246,12 @@ fleet. Each worker's record holds in `console` what its last read gave: `read`
 (text), `empty` (no text) or `failed` (refused, or a repeated read that did not
 answer in time). A worker that no read ever answered has no record.
 
-The read budget is independent of the admission ceiling. A deployment running
+The read budget does not follow the configured fleet size. A deployment running
 more non-terminal owned workers than its configured `controller.max_instances`
 is a supported drain, not a refusal: the run reports `above_configured_limit` and
 still writes both artefacts. `shutting-down`, `stopping` and `stopped` still
 occupy a slot, so the count matches the controller's. The only refusal is the
-read budget itself: when more than 16 unfinished non-terminal workers are
+read budget itself: when more unfinished non-terminal workers than that are
 candidates, live evidence cannot be covered in one run and the command refuses
 (`console_read_cap_exceeded`, exit 2, nothing written).
 

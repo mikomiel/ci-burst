@@ -7,6 +7,10 @@ The report MUST give the largest number of workers in use at the same time for e
 - **WHEN** a worker starts at the moment at which another one ends
 - **THEN** the quarter of an hour shows one worker and not two
 
+#### Scenario: A worker ends on the boundary
+- **WHEN** a worker ends at the first moment of a quarter of an hour
+- **THEN** it does not count in that quarter
+
 #### Scenario: A time in the ledger is after the report
-- **WHEN** the clock stepped back and a start is later than the time of the report
+- **WHEN** the clock stepped back and the start of a worker in use is later than the time of the report
 - **THEN** the worker counts in the current quarter of an hour

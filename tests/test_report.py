@@ -183,7 +183,7 @@ class RunningTests(ReportCase):
         self.launch(NOW - 6000, "failed", instance=False, settled=None)
         self.launch(NOW - 600, "running", settled=None)
         self.launch(NOW - 60, "uncertain", instance=False, settled=None)
-        self.assertEqual(self.peaks(), {"06:00": 1, "06:15": 2, "06:30": 1, "07:45": 2, "08:00": 2})
+        self.assertEqual(self.peaks(), {"06:00": 1, "06:15": 2, "07:45": 2, "08:00": 2})
 
     def test_the_chart_is_the_last_96_slots_and_keeps_a_worker_that_started_before_them(self):
         self.launch(NOW - 2 * DAY, ended=NOW - 2 * DAY + 60)
@@ -192,6 +192,11 @@ class RunningTests(ReportCase):
         self.assertEqual((len(slots), slots[0]["start"], slots[-1]["start"]),
                          (96, "2027-01-14T08:15:00Z", "2027-01-15T08:00:00Z"))
         self.assertEqual([slot["workers"] for slot in slots[:3]], [1, 0, 0])
+
+    def test_an_unresolved_launch_older_than_the_reported_days_is_in_every_slot(self):
+        self.launch(NOW - 40 * DAY, "uncertain", instance=False, settled=None)
+        report_ = self.build()
+        self.assertEqual({slot["workers"] for slot in report_["running"]}, {report_["workers"]})
 
     def test_the_last_slot_agrees_with_the_first_line_after_a_clock_step(self):
         self.launch(NOW + 2 * DAY, "running", settled=None)

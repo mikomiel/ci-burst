@@ -143,10 +143,11 @@ def _read_ledger(config, now):
         window = current_window(now, config.budget.window_seconds)
         totals = ledger.window_totals(window, cost, now, config.budget.window_seconds)
         fleet = ledger.latest_fleet_observation()
+        in_use = ledger.nonterminal_operations()
         return {
-            "workers": len(ledger.nonterminal_operations()),
+            "workers": len(in_use),
             "observed": fleet and int(fleet["observed_at"]),
-            "running": _running(rows, now),
+            "running": _running(in_use, rows, now),
             "costs": _costs(rows, cost, now, today) | {
                 "window": {
                     "start": _utc(window),
@@ -163,29 +164,26 @@ def _read_ledger(config, now):
         ledger.close()
 
 
-def _running(rows, now):
+def _running(in_use, rows, now):
     """The most workers at the same time in each slot, oldest slot first.
 
     A worker counts as on the first line of the page: from its admission until the ledger saw its end.
     """
-    first = int(now // SLOT_SECONDS) - SLOTS + 1
-    edges = []
+    # A clock that stepped back leaves rows in the future; they count as now.
+    edges = [(min(row.created_at, now), 1) for row in in_use]
     for row in rows:
-        ended = row.state in TERMINAL_STATES
-        if ended and row.instance_id is None:
-            continue
-        # A clock that stepped back leaves rows in the future; they count as now.
-        start = min(row.created_at, now)
-        edges.append((start, 1))
-        if ended:
-            edges.append((max(start, min(row.updated_at, now)), -1))
+        if row.state in TERMINAL_STATES and row.instance_id is not None:
+            start = min(row.created_at, now)
+            edges += [(start, 1), (max(start, min(row.updated_at, now)), -1)]
     # At one moment an end sorts before a start, so a replacement is not two workers.
     edges.sort()
     peaks, count, position = [], 0, 0
-    while position < len(edges) and edges[position][0] < first * SLOT_SECONDS:
-        count += edges[position][1]
-        position += 1
-    for slot in range(first, first + SLOTS):
+    last = int(now // SLOT_SECONDS)
+    for slot in range(last - SLOTS + 1, last + 1):
+        # A worker that ends at the first moment of a slot does not count in it.
+        while position < len(edges) and edges[position][0] <= slot * SLOT_SECONDS:
+            count += edges[position][1]
+            position += 1
         peak = count
         while position < len(edges) and edges[position][0] < (slot + 1) * SLOT_SECONDS:
             count += edges[position][1]

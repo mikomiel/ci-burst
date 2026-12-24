@@ -9,6 +9,13 @@ The version, this file and the release tag are maintained by
 conventional commits on `main`; [CONTRIBUTING.md](CONTRIBUTING.md#releases)
 owns the release boundary. Do not edit a released section by hand.
 
+## [0.20.0](https://github.com/mikomiel/ci-burst/compare/v0.19.0...v0.20.0) (2026-12-24)
+
+
+### Added
+
+* **controller:** accept up to 16 workers ([#343](https://github.com/mikomiel/ci-burst/issues/343)) ([91fc035](https://github.com/mikomiel/ci-burst/commit/91fc03511700294f98d81f4b275b38f72a1781d9))
+
 ## [0.19.0](https://github.com/mikomiel/ci-burst/compare/v0.18.0...v0.19.0) (2026-12-23)
 
 

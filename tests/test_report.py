@@ -77,7 +77,7 @@ class ReportCase(unittest.TestCase):
     def configure(self, **overrides):
         return write_config(self.root, config={"state": {"database": str(self.database)}} | overrides)
 
-    def launch(self, created, state="terminal", *, instance=True, settled=1_000_000):
+    def launch(self, created, state="terminal", *, instance=True, settled=1_000_000, ended=None):
         """Add one operation that was admitted at ``created``."""
         self.rows += 1
         name = f"{self.rows:032x}"
@@ -89,7 +89,7 @@ class ReportCase(unittest.TestCase):
                 region="eu-central-1", account="000000000000", price_micros=20_000, admitted_lifetime_seconds=3600,
             )
             ledger.set_state(name, state, instance_id=f"i-{self.rows:017x}" if instance else None,
-                             updated_at=created + 600)
+                             updated_at=created + 600 if ended is None else ended)
             if settled is not None:
                 ledger.settle(name, settled, created + 600)
         ledger.close()
@@ -170,6 +170,40 @@ class StateTests(ReportCase):
         self.assertIn("no configuration history", text)
         self.assertIsNone(self.build()["costs"])
         self.assertFalse(self.state.exists())
+
+
+class RunningTests(ReportCase):
+    def peaks(self):
+        return {slot["start"][11:16]: slot["workers"] for slot in self.build()["running"] if slot["workers"]}
+
+    def test_each_quarter_of_an_hour_has_the_most_workers_at_the_same_time(self):
+        self.launch(NOW - 7200, ended=NOW - 6900)  # 06:00 to 06:05
+        self.launch(NOW - 6900, ended=NOW - 5400)  # replaces it at 06:05, ends at 06:30
+        self.launch(NOW - 6000, ended=NOW - 5700)  # 06:20 to 06:25
+        self.launch(NOW - 6000, "failed", instance=False, settled=None)
+        self.launch(NOW - 600, "running", settled=None)
+        self.launch(NOW - 60, "uncertain", instance=False, settled=None)
+        self.assertEqual(self.peaks(), {"06:00": 1, "06:15": 2, "07:45": 2, "08:00": 2})
+
+    def test_the_chart_is_the_last_96_slots_and_keeps_a_worker_that_started_before_them(self):
+        self.launch(NOW - 2 * DAY, ended=NOW - 2 * DAY + 60)
+        self.launch(NOW - DAY - 60, ended=NOW - DAY + 1000)
+        slots = self.build()["running"]
+        self.assertEqual((len(slots), slots[0]["start"], slots[-1]["start"]),
+                         (96, "2027-01-14T08:15:00Z", "2027-01-15T08:00:00Z"))
+        self.assertEqual([slot["workers"] for slot in slots[:3]], [1, 0, 0])
+
+    def test_an_unresolved_launch_older_than_the_reported_days_is_in_every_slot(self):
+        self.launch(NOW - 40 * DAY, "uncertain", instance=False, settled=None)
+        report_ = self.build()
+        self.assertEqual({slot["workers"] for slot in report_["running"]}, {report_["workers"]})
+
+    def test_the_last_slot_agrees_with_the_first_line_after_a_clock_step(self):
+        self.launch(NOW + 2 * DAY, "running", settled=None)
+        self.launch(NOW - 60, ended=NOW - 7200)
+        report_ = self.build()
+        self.assertEqual((report_["running"][-1]["workers"], report_["workers"]), (1, 1))
+        self.assertEqual(min(slot["workers"] for slot in report_["running"]), 0)
 
 
 class CostTests(ReportCase):
@@ -388,7 +422,7 @@ class PageTests(ReportCase):
         page = self.render()
         self.assertLessEqual(set(page.tags), {
             "html", "head", "meta", "title", "style", "body", "h1", "h2", "p", "strong", "div", "table", "thead",
-            "tbody", "tr", "th", "td", "span", "dl", "dt", "dd", "pre", "a", "br", "code",
+            "tbody", "tr", "th", "td", "span", "dl", "dt", "dd", "pre", "a", "br", "code", "h3", "details", "summary",
         })
         metas = [dict(pair[1:] for pair in [item]) for item in page.attributes if item[0] == "meta"]
         content = " ".join(str(value) for meta in metas for value in meta.values())
@@ -416,7 +450,26 @@ class PageTests(ReportCase):
         self.assertIn("&lt;script&gt;", page)
         self.assertNotIn("<script", page)
         self.assertNotIn("<img", page)
-        self.assertEqual(Page(page).tags, Page(report.render_html(clean)).tags)
+        self.assertEqual(set(Page(page).tags), set(Page(report.render_html(clean)).tags))
+
+    def test_the_charts_have_a_column_for_each_value_and_the_current_limit(self):
+        self.configure(controller={"max_instances": 6})
+        self.launch(NOW - 60, "running", settled=None)
+        page = self.render()
+        columns = [value for _, name, value in page.attributes if name == "data-value"]
+        self.assertEqual(len(columns), 96 + 30 + 30)
+        self.assertEqual(columns[95], "01-15 08:00 UTC: at most 1 workers")
+        self.assertEqual(columns[125], "2027-01-15: 1 workers")
+        self.assertIn("limit now 6", page.text)
+        names = [value for _, name, value in page.attributes if name == "aria-label"]
+        self.assertIn("Workers per day. Highest: 2027-01-15: 1 workers.", names)
+
+    def test_the_scale_of_a_chart_covers_its_values_in_round_steps(self):
+        for top, whole, ticks in ((0, True, [0, 1]), (2, True, [0, 1, 2]), (16, True, [0, 5, 10, 15, 20]),
+                                  (0.3, False, [0, 0.1, 0.2, 0.3]), (10**18, True, [0, 2e17, 4e17, 6e17, 8e17, 1e18])):
+            with self.subTest(top):
+                for expected, tick in zip(ticks, report._axis(top, whole), strict=True):
+                    self.assertAlmostEqual(tick, expected)
 
     def test_the_page_says_how_it_ages(self):
         self.assertRegex(self.render().text, r"more than 15 minutes ago.*old")

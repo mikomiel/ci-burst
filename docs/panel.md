@@ -15,13 +15,16 @@ network. The default format is JSON. The page shows, in this order:
 
 1. When it was made, the workers in use out of the limit, and warnings. Workers
    in use are the ledger rows that have not ended, unresolved launches included.
-2. The estimated cost of today, the budget window against the allowance, the last
-   7 and 30 days, and each of the last 30 UTC days with its number of workers.
-3. The four settings that [a command](#change-a-setting) changes, the template version, the instance
+2. A chart of the last 24 hours: the most workers at the same time in each 15
+   minutes, by UTC time. The dashed line is the current limit, not an earlier one.
+3. The estimated cost of today, the budget window against the allowance, the last
+   7 and 30 days, and each of the last 30 UTC days with its number of workers, as
+   two charts and a table that opens.
+4. The four settings that [a command](#change-a-setting) changes, the template version, the instance
    types and the Region.
-4. The newest 40 changes of settings, as old value and new value. A change of one of
+5. The newest 40 changes of settings, as old value and new value. A change of one of
    the four that is still in force has the command that restores the old value.
-5. Where to change a setting, and the commands that stop new workers.
+6. Where to change a setting, and the commands that stop new workers.
 
 Limits:
 
@@ -29,6 +32,8 @@ Limits:
   ([Cost tracking](costs.md)). A worker's
   whole cost belongs to the UTC day on which it was requested. The two periods
   include today.
+- A chart shows the number of a column under the pointer. The JSON format has
+  every number, the 15-minute values in `running`.
 - The page has no script, so it cannot calculate its own age. It states its time
   and says when it is old. It is made again only while its timer runs.
 - It warns when `export/observed.json` was last saved more than 15 minutes

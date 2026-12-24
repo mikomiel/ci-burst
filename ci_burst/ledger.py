@@ -1,10 +1,11 @@
 """Durable local state for one deployment.
 
 One SQLite file records frozen launch intent, operation identity, tracked cost,
-the budget commitment built from it and the bounded fleet snapshots the
-controller observes. One OS-backed writer lock excludes a second mutating
-process; the supported topology is a single controller host with a single
-ledger, and resource tags are ownership metadata rather than a distributed lock.
+the budget commitment built from it, the bounded fleet snapshots the controller
+observes and the outcome of the last finished apply pass. One OS-backed writer
+lock excludes a second mutating process; the supported topology is a single
+controller host with a single ledger, and resource tags are ownership metadata
+rather than a distributed lock.
 """
 
 import fcntl
@@ -49,6 +50,18 @@ _FLEET_TABLE_SQL = """
 
 #: One definition used by every upgrade that reaches schema 5.
 _LIFETIME_COLUMN_SQL = "ALTER TABLE operations ADD COLUMN admitted_lifetime_seconds INTEGER"
+
+#: At most one row, the last finished ``apply`` pass. Its first write creates it without a new schema version,
+#: because the record is auxiliary evidence and a rollback must stay a plain image switch.
+_APPLY_PASS_TABLE_SQL = """
+    CREATE TABLE IF NOT EXISTS apply_pass (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        finished_at REAL NOT NULL,
+        decision TEXT NOT NULL,
+        reason TEXT,
+        unmet_demand INTEGER
+    )
+"""
 
 
 @dataclass(frozen=True)
@@ -742,6 +755,34 @@ class Ledger:
             "active_registrations": row["active_registrations"],
             "offline_registrations": row["offline_registrations"],
         }
+
+    def record_apply_pass(self, *, finished_at, decision, reason, unmet_demand):
+        """Replace the record of the last finished ``apply`` pass."""
+        try:
+            with self.transaction() as connection:
+                connection.execute(_APPLY_PASS_TABLE_SQL)
+                connection.execute(
+                    "INSERT OR REPLACE INTO apply_pass (id, finished_at, decision, reason, unmet_demand)"
+                    " VALUES (1, ?, ?, ?, ?)",
+                    (finished_at, decision, reason, unmet_demand),
+                )
+        except sqlite3.DatabaseError as error:
+            raise StateRefusal("STATE_WRITE_FAILED", type(error).__name__) from None
+
+    def latest_apply_pass(self):
+        """The last finished ``apply`` pass, or ``None`` when none was recorded."""
+        connection = self._require()
+        try:
+            row = connection.execute(
+                "SELECT finished_at, decision, reason, unmet_demand FROM apply_pass"
+            ).fetchone()
+        except sqlite3.OperationalError as error:
+            if "no such table" in str(error):
+                return None
+            raise StateRefusal("STATE_UNREADABLE", type(error).__name__) from None
+        except sqlite3.DatabaseError as error:
+            raise StateRefusal("STATE_UNREADABLE", type(error).__name__) from None
+        return None if row is None else dict(row)
 
     def _require(self):
         if self._connection is None:

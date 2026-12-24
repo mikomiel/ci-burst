@@ -9,6 +9,20 @@ The version, this file and the release tag are maintained by
 conventional commits on `main`; [CONTRIBUTING.md](CONTRIBUTING.md#releases)
 owns the release boundary. Do not edit a released section by hand.
 
+## [0.22.0](https://github.com/mikomiel/ci-burst/compare/v0.21.0...v0.22.0) (2026-12-24)
+
+
+### Added
+
+* **export:** publish the outcome of the last apply pass ([#351](https://github.com/mikomiel/ci-burst/issues/351)) ([bafd3ee](https://github.com/mikomiel/ci-burst/commit/bafd3eebd53884e99aae4170ba02d4efc258a38d)), refs [#331](https://github.com/mikomiel/ci-burst/issues/331)
+* **image:** install checksum-pinned actionlint and zizmor ([#349](https://github.com/mikomiel/ci-burst/issues/349)) ([4f239af](https://github.com/mikomiel/ci-burst/commit/4f239af3f0968b726aa8011514cc441449a23d19))
+* **prerequisites:** accept a fallback type with more memory ([#354](https://github.com/mikomiel/ci-burst/issues/354)) ([ffa8f29](https://github.com/mikomiel/ci-burst/commit/ffa8f298e787d079c562acccbf4f3a6d5c67b7c2))
+
+
+### Fixed
+
+* **runner:** let an interrupted job report its result ([#352](https://github.com/mikomiel/ci-burst/issues/352)) ([573c4ce](https://github.com/mikomiel/ci-burst/commit/573c4ce2fefa18d340fa463ab89fa183df284d81))
+
 ## [0.21.0](https://github.com/mikomiel/ci-burst/compare/v0.20.0...v0.21.0) (2026-12-24)
 
 

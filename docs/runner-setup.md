@@ -344,8 +344,8 @@ owns how the exporter reads them.
 The bootstrap also watches the Spot interruption notice, as root, because the job
 account is denied the metadata service. It polls IMDSv2 every five seconds; on a
 notice it prints one marker, `bootstrap spot-interruption action=<action>
-host=<hostname> runner=<uuid|unknown>`, and attempts to end the job account's
-runner process with `SIGTERM` so it stops before AWS reclaims the instance. The `runner`
+host=<hostname> runner=<uuid|unknown>`, and sends `SIGTERM` to the runner process
+([The end of a job after a Spot notice](#the-end-of-a-job-after-a-spot-notice)). The `runner`
 value is captured at registration, before the job account owns that directory,
 and read with `jq` as one field only: the file's token is never copied or
 printed. A value that cannot be captured is published as `unknown` and becomes
@@ -368,6 +368,38 @@ second umask the job would create `0600`/`0700` files where that runner creates
 `0644`/`0755`. That difference is invisible until a job asserts a mode, and then
 it fails only on burst capacity — a false red that looks like a defect in the
 change under test.
+
+### The end of a job after a Spot notice
+
+The bootstrap sends `SIGTERM` only to the runner that the poll started: the process of
+the `runner` account with the program `/usr/local/bin/forgejo-runner` and the mode
+`one-job`. While no runner exists, it signals nothing and looks again each second, for
+at most 120 seconds after it read the notice.
+
+When the runner still runs about 5 seconds after the signal, the bootstrap sends
+`SIGKILL` to every other process of the `runner` account. It does this again each
+second until the runner ended or the window is over. The account has no other use on
+the worker than the one job. A process of another account is never signalled.
+
+After the signal it prints one marker. `bootstrap spot-runner outcome=ended` means
+that the runner process ended. `bootstrap spot-runner outcome=running` means that it
+still ran about 110 seconds after the notice, so Forgejo probably has no result from
+this worker. The marker does not state the job result, and `export` does not read it.
+No marker comes when no runner was signalled.
+
+What the runner 13.2.1 does in the `one-job` mode, from its source at the tag
+`v13.2.1` and from a local run of the release binary against a stand-in server:
+
+- `SIGTERM` and `SIGINT` do the same: `main` cancels the one context that the job
+  uses, so the job stops at once. A second signal changes nothing.
+- The setting `runner.shutdown_timeout` has no effect. Only the `daemon` mode reads it.
+- The runner kills the process group of the step, sends the log and a failed result,
+  and exits with status 0. Thus `bootstrap one-job completed rc=0` can follow an
+  interrupted job.
+- It reports only after every process that holds the output of the step ended. A
+  process that left the process group of the step, for example a command under
+  `timeout` or `setsid`, survives the cancel. Without the `SIGKILL` above, the report
+  waits for it, and Forgejo can get no result before the instance is gone.
 
 ### The claim window
 

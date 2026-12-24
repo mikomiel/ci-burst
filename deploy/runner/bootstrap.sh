@@ -167,8 +167,8 @@ end_one_job() {
     [ "$program" = /usr/local/bin/forgejo-runner ] || continue
     [ "$mode" = one-job ] || continue
     parent=$(sed -n 's/^PPid:\t//p' "/proc/$pid/status" 2>/dev/null) || parent=""
-    if [ "$parent" = 1 ] || { [ -n "$parent" ] \
-      && [ "$(stat -c '%U' "/proc/$parent" 2>/dev/null)" = runner ]; }; then
+    if [ -z "$parent" ] || [ "$parent" = 1 ] \
+      || [ "$(stat -c '%U' "/proc/$parent" 2>/dev/null)" = runner ]; then
       continue
     fi
     if kill -TERM "$pid" 2>/dev/null; then

@@ -59,7 +59,7 @@ PUBLISHED_FILE_SHA256 = (
 #: later bootstrap change joins the pending one.
 PENDING_TEMPLATE_VERSION = 12
 PENDING_FILE_SHA256 = (
-    "fa02818069b4b7ae785a98351e796a032ab70b2f23a5dcc0f354a90df1a42bd9"
+    "6d8e585e56f8e850e960c2cec589f35d7c60a3dcb4687d170d7d342231647180"
 )
 
 
@@ -759,13 +759,13 @@ class EndOneJobTests(unittest.TestCase):
             (process / "cmdline").write_bytes(
                 b"/usr/local/bin/forgejo-runner\0one-job\0"
             )
+            (process / "status").write_text("PPid:\t7\n", encoding="utf-8")
             snippet = _end_one_job_snippet().replace(
                 "/proc/", str(Path(directory) / "proc") + "/"
             )
             script = (
                 "set -uo pipefail\n"
-                "stat() { printf runner; }\n"
-                "grep() { return 0; }\n"
+                'stat() { case "$3" in */7) printf root ;; *) printf runner ;; esac; }\n'
                 f"kill() {{ return {kill_status}; }}\n" + snippet + "\nend_one_job\necho rc=$?\n"
             )
             done = subprocess.run(
@@ -1933,6 +1933,8 @@ curl() {{ case "$*" in *api/token) echo token ;; *) echo '{{"action":"terminate"
         self.add_process(42, *self.RUNNER)
         self.add_process(43, *self.RUNNER, parent=42)
         self.add_process(44, *self.RUNNER, parent=1)
+        self.add_process(45, *self.RUNNER)
+        (self.proc / "45" / "status").write_text("Name:\tx\n", encoding="utf-8")
         self.assertEqual(self.run_shell("end_one_job; echo pid=$RUNNER_PID"), ["pid=42"])
         self.assertEqual(self.read_lines("kills"), ["-TERM 42"])
 

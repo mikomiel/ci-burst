@@ -545,33 +545,14 @@ What a promotion does and does not do:
   `localhost/ci-burst:previous`. That is the rollback handle for the first
   refresh too, when the serving image is a hand-built one with no `sha-<12>` tag
   of its own;
-- after the serving tag has moved, it removes the build tags it no longer owes.
-  Every merged commit used to leave one `sha-<12>` tag at about 150 MB forever,
-  which filled a 7.8 GB host. The retained set is `latest`, `previous`, the tag
-  of the deployed commit recorded on the host, the tag of every 40-hex ref the
-  deployment-state document names, and the newest `CI_BURST_RETAIN_BUILDS`
-  builds overall (default 3, by image creation time): the window is computed
-  independently and then united with the named refs. Only `sha-<12>` tags this deployment created
-  are candidates. The whole eviction plan is computed first, and each removal
-  names its image and that one full `IMAGE:TAG` name: an image that another tag
-  still names keeps that tag. A tag whose image cannot be inspected is kept and
-  reported, and a retained ref that cannot be read fails closed — a present but
-  unparsable state document, or a corrupted `deployed-sha`, removes nothing. The
-  step runs only where a run has proven the serving image is the promoted one:
-  the promote path, or the already-current path so a refused cleanup is retried.
-  The prune is scoped by the deployment's own `org.ci-burst.build=refresh` label
-  and, for a replaced release, by the source label of this repository, not by
-  the standard OCI revision label. It runs on every such pass so a
-  refused prune is retried rather than waiting for the next eviction. The step
-  logs `retention: removed <n> build tags, pruned owned dangling images`,
-  `retention_kept: <tag> cannot be inspected` or `retention: kept <n> tags
-  unverified`. A refusal logs `retention_failed: <reason>; <n> tags left` on
-  stderr and, when `logger` is present, at `user.warning` priority so it is
-  visible at warning level in the refresh unit's journal; a refusal changes
-  neither the exit status nor the promotion, because the serving image is
-  already correct. Nothing alerts on that line yet: an alert would read the
-  journal or the `job=ci-burst-worker` stream, and that stream is still unproven
-  (HB-3339);
+- when the serving image is proven, it keeps only the images that `latest` and
+  `previous` name, with the `sha-<12>` tags of those images. It removes each other
+  `sha-<12>` tag and then prunes the dangling images of this product. An image is
+  about 150 MB. This step runs after a promotion and on a run that finds the wanted
+  build already serving, so the next such run tries a refused prune again. If the run cannot read
+  the images, it removes nothing. A refusal does not change the exit status. It
+  logs `retention_failed: <reason>` at warning level in the journal of the refresh
+  unit. Nothing alerts on that line;
 - it records the deployed commit in `/var/lib/ci-burst-image/deployed-sha`, and
   writes an authoritative build record after the smoke passes and before
   `latest` moves, at
@@ -683,9 +664,8 @@ configuration that the ID is computed from.
 Records are retained, not replaced, and nothing prunes them automatically. Each
 record is a few kilobytes of JSON, so the accumulation cost is one file per
 image ID; the pruning cost is operator time, because a deleted record cannot be
-reconstructed from the image. They are pruned manually, in the same sweep as
-unused image tags, keeping the record for every image ID that `latest`,
-`previous` or a `sha-<12>` tag still names. The source-keyed reference is safe
+reconstructed from the image. They are pruned manually: keep the record for the
+image IDs that `latest` and `previous` name. The source-keyed reference is safe
 to overwrite: it is a pointer, and after a failed promotion it can name a
 candidate that never served, which is why the serving image is identified by
 `podman image inspect` rather than by the reference.
@@ -705,16 +685,12 @@ systemctl enable --now ci-burst-refresh.timer   # honors the hold; no promotion
 ```
 
 `previous` is whatever `latest` pointed at before the last promotion, including
-the hand-built image a fresh install starts with. A recent promoted commit is
-also available as `localhost/ci-burst:sha-<12>`, within the retained window
-described above; an older one has to be rebuilt from its commit:
+the hand-built image a fresh install starts with. The refresh keeps no older build.
+To go back further, [pin an earlier release](#run-a-release-instead-of-main) and
+remove the `hold` file, which also stops a pinned release. The refresh pulls the
+image of that release by digest.
 
-```sh
-flock /var/lib/ci-burst-image/refresh.lock \
-  podman tag localhost/ci-burst:sha-<12> localhost/ci-burst:latest
-```
-
-A rollback restores bytes that an existing image tag already names; it does not
+A rollback to `previous` restores bytes that this tag already names; it does not
 rebuild, so it cannot change the recorded inputs. The record for the bytes that
 serve is the one keyed by the image ID that
 `podman image inspect localhost/ci-burst:latest` reports, under

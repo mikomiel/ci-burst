@@ -558,6 +558,11 @@ class PrerequisiteTests(unittest.TestCase):
         self.assert_drift(result, "image_architecture_unsupported")
         self.assertEqual(self.records(result, "instance_type")[0]["status"], "drift")
 
+    def test_an_image_without_an_architecture_is_missing_evidence(self):
+        self.use_instance_types("t4g.small", architecture=None)
+        record = self.records(self.check(), "pools")[0]
+        self.assertEqual(record["reasons"], ["instance_types_unavailable"])
+
     def test_a_type_must_match_every_configured_template_shape(self):
         self.ec2.instance_types["m7g.2xlarge"] = {
             "vcpus": 8,

@@ -704,10 +704,10 @@ class Prerequisites:
                 )
             )
             return
-        # A requested image that the provider does not describe is missing
+        # A requested image without a described architecture is missing
         # evidence, not a pass: the architecture of every configured template is
         # part of the check.
-        unread_images = sorted(image for image in image_ids if image not in architectures)
+        unread_images = sorted(image for image in image_ids if not architectures.get(image))
         if unread_images:
             checks.append(
                 _record(
@@ -715,7 +715,7 @@ class Prerequisites:
                     "aws",
                     status="unavailable",
                     reasons=["instance_types_unavailable"],
-                    detail="describe_images did not return: " + ", ".join(unread_images),
+                    detail="describe_images did not return the architecture of: " + ", ".join(unread_images),
                 )
             )
             return

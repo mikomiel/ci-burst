@@ -216,7 +216,7 @@ Placement MUST come only from the configured ordered placement pools: the ordere
 availability-zone candidate list, multiplied by the optional ordered instance-type list
 when one is configured. Every configured type MUST have the same vCPU count as the launch
 template's type and at least its memory, and MUST support the architecture of the template
-image.
+image. With several template versions, this applies to each of them.
 
 #### Scenario: Malformed instance-type list
 - **WHEN** the configured type list is empty, repeats a type, names a malformed type, or exceeds the supported number of types

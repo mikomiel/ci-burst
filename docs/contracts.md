@@ -120,7 +120,7 @@ usable:
 
 - numeric `launch_template_version`, never an alias;
 - literal `ImageId`, never `resolve:ssm:` or another indirection;
-- `InstanceType` set — the template's type, and the shape anchor for any
+- `InstanceType` set — the template's type, and the reference type for any
   configured `aws.instance_types` list;
 - `InstanceInitiatedShutdownBehavior = terminate`;
 - bootstrap `UserData` present (the controller checks presence only and never

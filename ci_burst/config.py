@@ -384,7 +384,7 @@ def _instance_types(aws_table):
 
     ``aws.instance_types`` is optional and authoritative when present: every
     configured type becomes one pool in every configured zone, and the launch
-    template's own ``InstanceType`` is only the shape reference the operator
+    template's own ``InstanceType`` is only the reference type the operator
     check compares against. An absent key keeps the original single-type
     behaviour instead of guessing a list from the provider.
     """

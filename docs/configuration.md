@@ -146,7 +146,8 @@ default and as the reference for the type rule.
 ### Instance type rule
 
 Every configured type must have the same vCPU count as the template type and at
-least its memory, and it must support the architecture of the template image.
+least its memory, and it must support the architecture of the template image. With
+several template versions, this applies to each of them.
 `aws.max_spot_price` applies to every type, so it also limits the price of a
 larger one. The controller does not read instance-type metadata:
 `scripts/check_prerequisites.py` verifies the rule and that each type is offered

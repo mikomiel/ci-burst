@@ -37,14 +37,14 @@ DEPLOYMENT_DOC = ROOT / "docs" / "deployment.md"
 #: What the file holds in place of ``forgejo.base_url``.
 FORGE_URL_PLACEHOLDER = "${FORGEJO_BASE_URL:?}"
 
-#: sha256 of the repository file for ``ci-burst-runner`` version 7. The
+#: sha256 of the repository file for ``ci-burst-runner`` version 11. The
 #: deployment TOML's ``launch_template_version`` sets that version. Update only
 #: together with a published template version and that setting. The user data of
 #: that version, with the forge URL of the deployment filled in, has the sha256
-#: c38efc6eca0d6368bedb50f70ffd9cde6644c07d5ad10f8ebb833a96057d798c.
-PUBLISHED_TEMPLATE_VERSION = 7
+#: abcefb71b35850ee7b622f416b774025594a0302985ac3448dad2ced8fbce7ce.
+PUBLISHED_TEMPLATE_VERSION = 11
 PUBLISHED_FILE_SHA256 = (
-    "7e3714866f497cbc4b385b4a7f7f9783f21cc0f63e31bd51ff0425e7cc8dfd72"
+    "038d471fce98b7ccdf373332ec6865cb29b094e4bc692b3d99e004930355c3d2"
 )
 
 #: The publication a change prepares but does not perform. While a pending
@@ -57,10 +57,8 @@ PUBLISHED_FILE_SHA256 = (
 #: that changes only the image and a version that a later one supersedes each
 #: consume a number. Only one publication may be outstanding at a time, so each
 #: later bootstrap change joins the pending one.
-PENDING_TEMPLATE_VERSION = 8
-PENDING_FILE_SHA256 = (
-    "038d471fce98b7ccdf373332ec6865cb29b094e4bc692b3d99e004930355c3d2"
-)
+PENDING_TEMPLATE_VERSION = None
+PENDING_FILE_SHA256 = None
 
 
 def _end_one_job_snippet():

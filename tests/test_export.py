@@ -1771,7 +1771,8 @@ class EndedWorkerConsoleTests(ExportCase):
         unlisted.aws.owned_instances_error = failure
         unread = self.build([instance("i-0123456789abcdef1")], {})
         unread.aws.console_output = mock.Mock(side_effect=failure)
-        refused = self.build([instance(f"i-0123456789abc0{index:02x}") for index in range(17)], {})
+        live = [instance(f"i-0123456789abc0{index:02x}") for index in range(MAX_CONSOLE_READS + 1)]
+        refused = self.build(live, {})
         for exporter in (unlisted, unread, refused):
             with self.assertRaises(ProviderRefusal):
                 self.run_export(exporter, now=NOW + 70 * self.MINUTE)
@@ -1809,7 +1810,7 @@ class EndedWorkerConsoleTests(ExportCase):
         self.assertEqual(self.run_worker(None, minute=70)["totals"], result["totals"])
 
     def test_terminal_candidates_do_not_starve_each_other(self):
-        live = [instance(f"i-0123456789abc0{index:02x}") for index in range(12)]
+        live = [instance(f"i-0123456789abc0{index:02x}") for index in range(MAX_CONSOLE_READS - 4)]
         ended = [instance(f"i-0123456789abc1{index:02x}", state="terminated") for index in range(8)]
         live_ids = {item.instance_id for item in live}
         ended_ids = [item.instance_id for item in ended]
@@ -1842,13 +1843,15 @@ class EndedWorkerConsoleTests(ExportCase):
             self.assertEqual(result["totals"]["unregistered"], 0)
         for minute in (70, 71):
             result, _ = self.run_many([], {}, minute)
-            self.assertEqual(result["totals"], {"launches": 20, "registered": 0, "unregistered": 20})
+            self.assertEqual(
+                result["totals"], {"launches": len(ended), "registered": 0, "unregistered": len(ended)}
+            )
 
     def test_a_stopped_worker_that_was_read_waits_behind_live_workers(self):
         # The provider lists a stopped worker without a time limit. A repeated
         # read of one must not take a live worker's place or refuse the run.
         stopped = [instance(f"i-0123456789abc1{index:02x}", state="stopped") for index in range(8)]
-        live = [instance(f"i-0123456789abc0{index:02x}") for index in range(12)]
+        live = [instance(f"i-0123456789abc0{index:02x}") for index in range(MAX_CONSOLE_READS - 4)]
         self.run_many(stopped, {}, 0)
         result, calls = self.run_many(stopped + live, {}, 1)
         self.assertEqual(result["decision"], "reported")

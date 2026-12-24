@@ -192,13 +192,12 @@ The command MUST persist what it has already emitted, MUST prune those per-insta
 
 ### Requirement: Observation refuses only when owned instances exceed the limit
 
-The read budget is `MAX_CONSOLE_READS` (20). It MUST exceed the largest supported
-`controller.max_instances`, so a full fleet leaves reads for ended workers. More non-terminal owned
-instances than `controller.max_instances` MUST be reported with
-`above_configured_limit`, not refused: a supported drain still writes events and
-metrics. A deferred run MUST report the deferral and MUST NOT present itself as
-complete. The command MUST refuse, writing no file, only when unfinished
-non-terminal candidates exceed the budget, with `console_read_cap_exceeded`.
+The read budget, `MAX_CONSOLE_READS` (20), MUST exceed the largest supported
+`controller.max_instances`. More non-terminal owned instances than the configured
+value MUST be reported with `above_configured_limit`, not refused. A deferred run
+MUST report the deferral and MUST NOT present itself as complete. The command
+MUST refuse, writing no file, only when unfinished non-terminal candidates exceed
+the budget, with `console_read_cap_exceeded`.
 
 #### Scenario: A full fleet leaves reads for ended workers
 - **WHEN** the owned fleet is at the largest supported size and four ended workers were never read

@@ -9,6 +9,14 @@ The version, this file and the release tag are maintained by
 conventional commits on `main`; [CONTRIBUTING.md](CONTRIBUTING.md#releases)
 owns the release boundary. Do not edit a released section by hand.
 
+## [0.21.0](https://github.com/mikomiel/ci-burst/compare/v0.20.0...v0.21.0) (2026-12-24)
+
+
+### Added
+
+* **bootstrap:** register the provider label aws ([#339](https://github.com/mikomiel/ci-burst/issues/339)) ([caad7ef](https://github.com/mikomiel/ci-burst/commit/caad7efd848656e8d796bfeecd6ba773bd2107ac))
+* **report:** chart the workers in use and the cost of each day ([#348](https://github.com/mikomiel/ci-burst/issues/348)) ([d3cd2f6](https://github.com/mikomiel/ci-burst/commit/d3cd2f65fff2f998c4f9d9423edf8d651af7611a))
+
 ## [0.20.0](https://github.com/mikomiel/ci-burst/compare/v0.19.0...v0.20.0) (2026-12-24)
 
 

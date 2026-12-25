@@ -22,11 +22,12 @@ from pathlib import Path
 
 from .config import REGISTRATION_STATE_FILE as STATE_FILE, WORKER_LIFETIME_SECONDS
 from .errors import ConfigRefusal, ObservationRefusal
-from .export import _write_atomic
+from .export import _read_event_file, _write_atomic
 from .forgejo import _FORBIDDEN_DETAILS, ForgejoObserver, ForgejoRegistrations
 
 #: ``deploy/runner/bootstrap.sh`` registers ``burst-<hostname>``; no other name is this fleet's.
 NAME_PREFIX = "burst-"
+MAX_STATE_BYTES = 16 * 1024 * 1024
 #: With a 401 or a 403, the refusals that every later request of the run would meet too.
 _RUN_ENDING = ("FORGEJO_TOKEN_MISSING", "FORGEJO_TOKEN_INVALID", "FORGEJO_UNAVAILABLE")
 
@@ -145,7 +146,10 @@ def _skip_reason(listed, current):
 def _read_state(path):
     """Return ``({id: (uuid, first_seen)}, state_reset)``; a missing file is empty, an unusable one is reset."""
     try:
-        document = json.loads(path.read_text(encoding="utf-8"))
+        content = _read_event_file(path, MAX_STATE_BYTES)
+        if content is None:
+            return {}, False
+        document = json.loads(content.decode("utf-8"))
         if document["version"] != 1:
             raise ValueError("version")
         stored = {}
@@ -154,8 +158,6 @@ def _read_state(path):
                 raise ValueError("entry")
             stored[int(key)] = (entry["uuid"], entry["first_seen"])
         return stored, False
-    except FileNotFoundError:
-        return {}, False
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return {}, True
 

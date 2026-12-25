@@ -524,6 +524,20 @@ class ObserverTests(unittest.TestCase):
         self.assertEqual(raised.exception.detail, "CI_BURST_TEST_TOKEN")
         self.assertEqual(transport.calls, [])
 
+    def test_a_token_that_is_no_header_value_is_refused_before_any_request(self):
+        for bad in ("\n", " x", "\r\nX: 1", "\u00e9"):
+            for read in ("observe", "runners", "registrations"):
+                with self.subTest(bad=bad, read=read):
+                    transport = StubTransport(body=fixture("jobs_empty.json"))
+                    environ = {"CI_BURST_TEST_TOKEN": "placeholder" + bad}
+                    observer = ForgejoObserver(self.config, transport=transport, environ=environ)
+                    with self.assertRaises(ObservationRefusal) as raised:
+                        getattr(observer, read)()
+                    self.assertEqual(raised.exception.reason, "FORGEJO_TOKEN_INVALID")
+                    self.assertEqual(raised.exception.detail, "CI_BURST_TEST_TOKEN")
+                    self.assertNotIn("placeholder", str(raised.exception))
+                    self.assertEqual(transport.calls, [])
+
     def test_cloud_refusal_is_not_echoed_as_empty(self):
         transport = StubTransport(error=ObservationRefusal("FORGEJO_UNAVAILABLE", "TimeoutError"))
         observer = ForgejoObserver(

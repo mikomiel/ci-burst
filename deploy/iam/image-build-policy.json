@@ -33,6 +33,13 @@
       "Condition": {
         "StringEquals": {
           "aws:RequestTag/ci-burst:image-deployment": "example-ci-burst"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "ci-burst:image-deployment",
+            "warm-source-sha256",
+            "warm-inputs-sha256"
+          ]
         }
       }
     },
@@ -63,6 +70,13 @@
           "ec2:CreateAction": [
             "RunInstances",
             "CreateImage"
+          ]
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "ci-burst:image-deployment",
+            "warm-source-sha256",
+            "warm-inputs-sha256"
           ]
         }
       }

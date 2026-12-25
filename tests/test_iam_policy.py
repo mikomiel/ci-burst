@@ -317,6 +317,16 @@ class ImageBuildPolicyTests(unittest.TestCase):
                 named = not any(resource == "*" or resource.endswith("/*") for resource in resources(statement))
                 self.assertTrue(tagged or named or statement["Sid"] == "UseTheBuilderNetwork")
 
+    def test_new_resources_get_only_the_tag_keys_of_the_script(self):
+        # Without this limit a builder could carry the ownership tags of the controller.
+        script = (ROOT / "deploy/runner/image/worker_image.py").read_text(encoding="utf-8")
+        used = re.findall(r'^(?:OWNER|SOURCE|INPUTS)_TAG = "([^"]+)"', script, re.MULTILINE)
+        self.assertEqual(len(used), 3)
+        policy = {s["Sid"]: s["Condition"] for s in statements(load(POLICY_DIR / "image-build-policy.json")) if "Condition" in s}
+        for sid in ("LaunchOnlyTaggedBuilders", "TagOnlyOnCreation"):
+            with self.subTest(sid=sid):
+                self.assertCountEqual(policy[sid].get("ForAllValues:StringEquals", {}).get("aws:TagKeys", []), used)
+
     def test_a_builder_cannot_get_an_instance_profile(self):
         policy = load(POLICY_DIR / "image-build-policy.json")
         deny = next(s for s in statements(policy) if s["Effect"] == "Deny")

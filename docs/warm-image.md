@@ -259,11 +259,10 @@ or newer, the `ci-burst` podman network and the textfile directory of node-expor
 Create a separate AWS identity with the rights of
 [`image-build-policy.json`](../deploy/iam/image-build-policy.json); ci-burst creates none.
 
-**Prerequisite:** do not enable the schedule until the policy of this identity limits the
-tag keys. `LaunchOnlyTaggedBuilders` and `TagOnlyOnCreation` need the condition
-`ForAllValues:StringEquals` on `aws:TagKeys` with exactly `ci-burst:image-deployment`,
-`warm-source-sha256` and `warm-inputs-sha256`. Without it, the identity can also put the
-ownership tags of the controller on a machine.
+**Prerequisite:** the policy must have the `aws:TagKeys` condition of the example in
+`LaunchOnlyTaggedBuilders` and `TagOnlyOnCreation`. A policy that you made from an older
+example does not. Without it, the identity can also put the ownership tags of the
+controller on a machine.
 
 Put its `default` profile in `/etc/ci-burst/aws-image`, then install from a checkout:
 
@@ -326,7 +325,7 @@ its lifetime timer ends it, and until then a run is `failed`.
   also works during a build, and that build then pins nothing.
 - **Hold:** after a rollback of the last scheduled promotion, the schedule records `held`
   and does not build the same inputs again. New inputs end the hold. So the schedule
-  builds and pins again when the inputs changed before the rollback, as during a build,
+  can build and pin again when the inputs changed before the rollback, as during a build,
   or when you promoted the version by hand. To stop that, disable the timer until the
   inputs are correct.
 - **Reset:** delete `/var/lib/ci-burst-image-refresh/state.json`. This ends the limits and

@@ -106,7 +106,9 @@ class PreviewTests(SettingsCase):
             with self.subTest(line):
                 self.path = write_config(self.root, config={"controller": {"max_instances": 4}})
                 self.edit("max_instances = 4", line)
-                self.assertIn("edit it by hand", self.refusal("--allow-raise", f"{WORKERS}=2")[1])
+                detail = self.refusal("--allow-raise", f"{WORKERS}=2")[1]
+                self.assertIn("is missing or", detail)
+                self.assertIn("edit it by hand", detail)
 
 
 class HostScriptTests(SettingsCase):

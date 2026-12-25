@@ -71,7 +71,7 @@ def _replace(text, key, value):
         candidate = text[: match.start(1)] + literal + text[match.end(1) :]
         if tomllib.loads(candidate) == document:
             return candidate
-    _refuse(f"{key} is not on one plain line of its own in the file: edit it by hand")
+    _refuse(f"{key} is missing or is not on one plain line of its own in the file: edit it by hand")
 
 
 def propose(config, changes, expected=(), allow_raise=False):

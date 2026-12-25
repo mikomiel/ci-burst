@@ -205,7 +205,7 @@ the pinned template version; the options of `build` override them.
 `refresh --inputs <file>` reads its inputs from a JSON object and ignores those in the
 environment. The only keys are `WARM_SRC_URL`, `WARM_SRC_SHA256`, `WARM_COMMANDS`,
 `WARM_GATE_COMMAND`, `WARM_SRC_STRIP_COMPONENTS`, `WARM_LIFETIME_SECONDS` and
-`WARM_CANARY_COMMAND`. Each value is a string, a number too.
+`WARM_CANARY_COMMAND`. Each value is a string: put a number in quotes.
 
 ```json
 {

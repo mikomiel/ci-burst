@@ -1800,7 +1800,7 @@ class FleetTests(ControllerCase):
         self.assertEqual(len(self.reopened().operations()), 4)
         self.assertEqual(len([call for call in self.aws.calls if call[0] == "run_spot"]), 4)
 
-    def test_the_supported_ceiling_admits_twelve_distinct_workers(self):
+    def test_a_large_fleet_limit_admits_distinct_workers(self):
         controller = self.build(observation=observation_demand(20), config=self.fleet_config(12))
         result = controller.apply()
         self.assertEqual(result["decision"], "launched")

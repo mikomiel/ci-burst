@@ -31,7 +31,9 @@ old=$(router_field InstanceType)
 [ "$old" != "$type" ] || { echo "The router already has the type $type."; exit 0; }
 state=$(router_field State.Name)
 [ "$state" = running ] || fail "the router is $state; start it before you change its type"
-[ "$(architecture "$old")" = "$(architecture "$type")" ] || fail "$type has another architecture than $old"
+old_architecture=$(architecture "$old")
+new_architecture=$(architecture "$type")
+[ "$old_architecture" = "$new_architecture" ] || fail "$type has another architecture than $old"
 
 vpc=$(router_field VpcId)
 live=$(aws ec2 describe-instances --output text --query 'Reservations[].Instances[].InstanceId' \
@@ -46,10 +48,14 @@ address=$(router_field PublicIpAddress)
 
 # Read the result from AWS: a call can fail here after AWS accepted it.
 report() {
+  local state type now
   aws ec2 wait instance-running --instance-ids "$router" || true
-  echo "The router is $(router_field State.Name) with the type $(router_field InstanceType)."
-  local now
-  now=$(router_field PublicIpAddress)
+  if ! state=$(router_field State.Name) || ! type=$(router_field InstanceType) ||
+    ! now=$(router_field PublicIpAddress); then
+    echo "change-type: cannot read the router: check its state, type and address by hand (it had $old and $address)" >&2
+    return 1
+  fi
+  echo "The router is $state with the type $type."
   [ "$now" = "$address" ] ||
     echo "The public address changed from $address to $now: update every peer that uses it."
 }
@@ -60,13 +66,13 @@ recover() {
   trap '' INT TERM HUP
   set +e
   echo "change-type: the change did not finish; making sure that the router runs" >&2
-  case "$(router_field State.Name)" in
-    running | pending) ;;
+  case "$(router_field State.Name || echo unknown)" in
+    running | pending | unknown) ;;
     *)
       aws ec2 wait instance-stopped --instance-ids "$router"
       aws ec2 modify-instance-attribute --instance-id "$router" --instance-type "Value=$old"
       aws ec2 start-instances --instance-ids "$router" --output text >/dev/null ||
-        echo "change-type: the start failed: start $router by hand" >&2
+        { echo "change-type: the start failed: start $router by hand" >&2; exit 1; }
       ;;
   esac
   report >&2

@@ -15,13 +15,16 @@ STUB = """#!/bin/bash
 cd "$STUB_DIR"
 echo "$*" >>calls
 if [ -s fault ] && [[ "$*" == *"$(head -1 fault)"* ]]; then
-  action=$(tail -1 fault); : >fault
+  action=$(tail -1 fault)
+  [ "$action" = always ] && exit 1
+  : >fault
   case "$action" in
     fail) exit 1 ;;
     accepted) echo running >state; exit 1 ;;
     *) kill -s "$action" "$PPID" ;;
   esac
 fi
+if [ -s late ] && grep -q '^ec2 stop-instances' calls && [[ "$*" == *"].$(cat late)" ]]; then exit 1; fi
 case "$*" in
   *describe-instance-types*x86.large*) echo x86_64 ;;
   *describe-instance-types*) echo arm64 ;;
@@ -120,6 +123,31 @@ class ChangeTypeTests(unittest.TestCase):
         result = self.run_script("i-router", "t4g.micro")
         self.assertEqual(result.returncode, 1)
         self.assertIn("is running with the type t4g.micro", result.stderr)
+
+    def test_a_failed_read_is_never_reported_as_a_value(self):
+        for field in ("State.Name", "InstanceType", "PublicIpAddress"):
+            for start in ("works", "fails"):
+                with self.subTest(field=field, start=start):
+                    self.put(type="t4g.nano", state="running", late=field, refused="none", calls="")
+                    if start == "fails":
+                        self.put(refused="t4g.micro")
+                    result = self.run_script("i-router", "t4g.micro")
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("cannot read the router", result.stderr)
+                    self.assertNotIn("address changed", result.stdout + result.stderr)
+                    self.assertNotIn("The router is ", result.stdout + result.stderr)
+
+    def test_an_unreadable_architecture_refuses(self):
+        self.put(fault="describe-instance-types\nalways")
+        self.assertNotEqual(self.run_script("i-router", "t4g.micro").returncode, 0)
+        self.assertEqual(self.router(), ("t4g.nano", "running"))
+        self.assertNotIn("stop-instances", (self.root / "calls").read_text())
+
+    def test_a_failed_start_during_recovery_asks_for_a_manual_start(self):
+        self.put(fault="start-instances\nalways")
+        result = self.run_script("i-router", "t4g.micro")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("start i-router by hand", result.stderr)
 
     def test_failed_status_checks_are_an_error(self):
         self.put(fault="instance-status-ok\nfail", next_address="192.0.2.2")

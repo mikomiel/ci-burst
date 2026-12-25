@@ -9,11 +9,8 @@ or a tag is not proof of a live deployment.
 
 ## Reporting a vulnerability
 
-Use GitHub private vulnerability reporting for this repository when available.
-If no private reporting route is available, open a minimal issue requesting
-a private contact; do not include exploit details, credentials, private
-deployment information or customer data in that issue. A private channel must
-be agreed before sensitive material is shared.
+Use [GitHub private vulnerability reporting](https://github.com/mikomiel/ci-burst/security/advisories/new)
+for this repository. Do not report a vulnerability in a public issue or pull request.
 
 Provide the affected commit/version, expected boundary, observed behavior
 and a synthetic reproduction. Never send cloud keys, runner registration

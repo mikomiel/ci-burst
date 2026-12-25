@@ -11,13 +11,15 @@ outside the product serves is not such a service.
 
 ```sh
 npm ci --ignore-scripts
+uv sync --frozen
+export PATH="$PWD/.venv/bin:$PATH"
 npm run check:lint
 npm run check:policy
 npm run check:spec
 ```
 
 - Prerequisites: Node.js 22.20 or newer, Python 3.12 or newer and uv.
-  `package-lock.json` pins the planning tools. `uv.lock` pins ruff.
+  `package-lock.json` pins the planning tools. `uv.lock` pins ruff and boto3.
 - One test module: `python3 -m unittest discover -s tests -p test_cli.py`.
 - Run these commands without asking. The policy tests use synthetic API
   snapshots and transport substitutes. They need no credential and no cloud
@@ -61,12 +63,11 @@ npm run check:spec
   merge manually and does not enable a standing auto-merge order.
   When the automation cannot merge, stop and report the pull request and the
   tested head to the maintainer.
-- `scripts/pr_policy.py` owns the merge policy. When the repository variable
-  `MERGE_GUARD_ACTIVE` is `true`, `.github/merge-guard.toml` owns it instead, and
-  an approval must end with the line `Reviewed-Head: <full head SHA>`; see
-  `CONTRIBUTING.md` "The merge automation switch". Only `README.md`,
-  `CHANGELOG.md` and the named OpenSpec documents are ordinary paths. Every
-  other path needs a maintainer merge, including these instructions,
+- `.github/merge-guard.toml` owns the merge policy (`scripts/pr_policy.py` only
+  while `MERGE_GUARD_ACTIVE` is not `true`). An approval must end with the line
+  `Reviewed-Head: <full head SHA>`; see `CONTRIBUTING.md` "Review and merge".
+  Only `README.md`, `CHANGELOG.md` and the named OpenSpec documents are
+  ordinary paths. Every other path needs a maintainer merge, including these instructions,
   `.github/`, `scripts/`, `tests/`, `ci_burst/`, `docs/`, the licence and the
   dependency files. Do not narrow that boundary to unblock a pull request.
 - A source change does not authorize a release tag. A maintainer merges the

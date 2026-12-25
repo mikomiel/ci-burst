@@ -284,9 +284,9 @@ To change the type:
 2. Run [`change-type.sh`](../deploy/router/change-type.sh) from the checkout, with
    your own AWS login. It refuses while another instance of the VPC is live or
    when the new type has another architecture. After a failure or an interruption
-   it makes sure that the router runs, with the old type when the new one did not
-   start. The last lines show the type and the state that AWS reports. If the
-   script was killed, start the instance by hand.
+   it tries to start the router again, with the old type when the new one did not
+   start. The last lines show the type and the state that AWS reports. If that start
+   also fails, or the script was killed, start the instance by hand.
 
    ```sh
    AWS_REGION=<region> deploy/router/change-type.sh <instance-id> t4g.micro

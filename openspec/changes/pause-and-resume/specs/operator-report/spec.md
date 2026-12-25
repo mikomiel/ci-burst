@@ -13,6 +13,13 @@
 
 ## ADDED Requirements
 
+### Requirement: The report does not write into the pause directory
+`report --output` MUST refuse a path in the pause directory, before it writes anything.
+
+#### Scenario: The output path is the pause file
+- **WHEN** `--output` names a path in the pause directory
+- **THEN** the command refuses and the pause file does not change
+
 ### Requirement: The report shows a pause
 While a pause is in force, the report MUST give its reason and end, and the page MUST warn at the top. The reason MUST be escaped. An unreadable pause state MUST give a warning and MUST NOT make the report refuse.
 

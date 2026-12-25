@@ -19,7 +19,7 @@
 - [ ] 2.2 Add `StateDirectory` to `ci-burst-apply.service`, `ci-burst-export.service` and
       `ci-burst-page.service`, and the read-only directory mount to each.
 - [ ] 2.3 Test: each refused time and reason; the reader accepts what the program writes;
-      replace and repair; resume without a pause; an old unit and an old image refuse; each
+      replace and repair; resume without a pause; pause and resume without the state directory; an old unit and an old image refuse; each
       report of a pass in progress; units mount the directory read-only.
 - [ ] 2.4 Document in `docs/container.md` install, use, the mount in the manual command, what
       a pause does not stop, the image rollback note and that "Rollback" stays the emergency
@@ -28,12 +28,13 @@
 ## 3. Pull request C: display (after A, under about 400 net lines)
 
 - [ ] 3.1 Add the two pause series to `export`.
-- [ ] 3.2 Add the pause block and warning to `report` and the page.
+- [ ] 3.2 Add the pause block and warning to `report` and the page, and refuse an `--output` path
+      in the pause directory.
 - [ ] 3.3 Change the sample alert in `docs/observation.md` and describe the page in
       `docs/panel.md`.
 - [ ] 3.4 Test: series for none, readable, ended and unreadable pause; the page shows and
       escapes the reason; an unreadable state warns without a refusal; the sample alert names
-      only published series.
+      only published series and excludes a readable pause from both parts of its condition.
 - [ ] 3.5 `npm run check:lint`, `npm run check:policy` and `npm run check:spec` pass, also
       for each earlier pull request.
 

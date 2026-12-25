@@ -47,8 +47,9 @@ that result. The pause summary replaces the `UNRESOLVED_LAUNCH` text of
 `paused` and `pause_unreadable`, so the metrics keep the codes.
 
 A pause does not extend a limit of an unresolved intent. After more than 900 seconds, the
-resume refuses it (`unresolved_intent_lifetime_short`) and the operator closes it with
-`close-intent`. A resend could leave a worker that expires during its job.
+resume refuses it with the code of the first limit that passed
+(`unresolved_intent_lifetime_short`, `unresolved_intent_lifetime_elapsed` or
+`unresolved_intent_expired`) and the operator closes it with `close-intent`. A resend could leave a worker that expires during its job.
 
 ## State file
 
@@ -83,7 +84,9 @@ clock. A clock that steps back makes a pause longer.
 `--reason` is 1 to 200 printable characters on one line. It is published on the page and in
 the metrics, so it must not hold a secret. The program says this in its help.
 
-`pause` and `resume` take a lock (`flock`) on the state directory. A write goes to a
+`pause` creates the state directory (owner root, mode `0755`) when no unit has started since
+the install. `pause` and `resume` take a lock (`flock`) on the directory. `resume` without a
+directory reports `not paused`. A write goes to a
 temporary file in the same directory, then `fsync`, mode `0644`, rename and `fsync` of the
 directory.
 
@@ -127,12 +130,14 @@ the rollback.
 - `plan`, `apply` and `explain`: a `pause` block with `until` and `reason`, or
   `unreadable`.
 - `report`: the same block, and a warning at the top of the page. The reason is escaped. The
-  page stays without a form and keeps the "Rollback" commands.
+  page stays without a form and keeps the "Rollback" commands. `report --output` refuses a
+  path in the pause directory, as it does for the ledger and export directories.
 - `export`: `ci_burst_pause_active` is always 0 or 1.
   `ci_burst_pause_until_timestamp_seconds` with the label `reason` exists only for a
   readable pause in force. The label is operator text, one series at most.
-- The sample alert "Jobs wait and no worker comes" adds
-  `unless on(deployment) ci_burst_pause_until_timestamp_seconds`. An unreadable pause has no
+- The sample alert "Jobs wait and no worker comes" puts its whole condition in parentheses and
+  adds `unless on(deployment) ci_burst_pause_until_timestamp_seconds` after them. Without the
+  parentheses, `unless` binds only to the part after `or`. An unreadable pause has no
   such series, so the alert still fires for it.
 
 The display can be late by one timer period of `export` (1 minute) or `page` (5 minutes).

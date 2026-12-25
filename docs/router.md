@@ -56,6 +56,7 @@ roughly three retry windows and shuts itself down.
 | File | Role |
 | --- | --- |
 | [`deploy/router/userdata.sh`](../deploy/router/userdata.sh) | first-boot script; the EC2 instance's user data |
+| [`deploy/router/change-type.sh`](../deploy/router/change-type.sh) | changes the [size of the router](#router-sizes) and keeps the router running after a failure |
 | [`deploy/router/iam-policy.json`](../deploy/router/iam-policy.json) | the router's only permission: read one SSM parameter |
 
 The script carries no deployment value and no secret, so the same bytes work in
@@ -250,4 +251,49 @@ At the limit, the router's CloudWatch `NetworkIn` stays flat near 1.2 GB per
    [replace the router](#8-replacing-or-removing-the-router) with a fresh
    instance of the same size. It starts with full credits. Existing connections
    break during the change.
-4. Use a larger type only when measured traffic still needs it.
+4. Use a larger type only when measured traffic still needs it
+   ([Router sizes](#router-sizes)).
+
+### Router sizes
+
+The baseline is the bandwidth that the type keeps without network I/O credits,
+in each direction and for all workers together. The prices are on-demand Linux
+prices for `eu-north-1`, read from the public AWS price list on 2026-12-25, for
+730 hours and without tax. They do not include the public IPv4 address, the
+disk or the traffic. Check the price for your region before you choose.
+
+| Type | Baseline | USD per month |
+|---|---|---|
+| `t4g.nano` | 32 Mbit/s | 3.14 |
+| `t4g.micro` | 64 Mbit/s | 6.28 |
+| `t4g.small` | 128 Mbit/s | 12.56 |
+| `t4g.medium` | 256 Mbit/s | 25.11 |
+| `c6g.medium` | 500 Mbit/s | 26.64 |
+| `c7g.medium` | 520 Mbit/s | 28.25 |
+| `c8g.medium` | 520 Mbit/s | 31.06 |
+| `c6gn.medium` | 1600 Mbit/s | 33.95 |
+
+Choose a larger type when the router stays at its baseline after the downloads
+went into the worker image. Every download then takes longer, and each worker is
+billed for the time that it waits.
+
+To change the type:
+
+1. [Stop new workers](container.md#rollback) and wait until no worker and no image
+   builder runs. They have no network path while the router is stopped.
+2. Run [`change-type.sh`](../deploy/router/change-type.sh) from the checkout, with
+   your own AWS login. It refuses while another instance of the VPC is live or
+   when the new type has another architecture. After a failure or an interruption
+   it makes sure that the router runs, with the old type when the new one did not
+   start. The last lines show the type and the state that AWS reports. If the
+   script was killed, start the instance by hand.
+
+   ```sh
+   AWS_REGION=<region> deploy/router/change-type.sh <instance-id> t4g.micro
+   ```
+
+3. Start one worker as a test and then admit new workers again. The WireGuard and
+   forwarding units start at boot, but the instance status does not prove the path.
+
+The public address stays the same only when it is an Elastic IP address. The
+script says when it changed.

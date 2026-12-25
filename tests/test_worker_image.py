@@ -469,6 +469,15 @@ class RefreshTests(ScriptCase):
         self.assertEqual(self.launches(), [])
         self.assertNotIn("deregister_image", self.ec2.names())
 
+    def test_no_prune_keeps_the_old_images(self):
+        old = {"ImageId": "ami-old", "Name": "old", "CreationDate": "2026-01-01", "State": "available", "Tags": [OWNER]}
+        for options, kept in (((), False), (("--no-prune",), True)):
+            with self.subTest(options):
+                self.setUp()
+                self.ec2.images += [dict(old), {**old, "ImageId": "ami-newer", "CreationDate": "2026-02-01"}]
+                self.assertEqual(self.refresh(*options), 0, self.out.getvalue())
+                self.assertEqual("ami-old" in {image["ImageId"] for image in self.ec2.images}, kept)
+
     def inputs_file(self, content):
         path = self.path.parent / "inputs.json"
         path.write_bytes(content if isinstance(content, bytes) else json.dumps(content).encode())
@@ -622,6 +631,13 @@ class PruneTests(ScriptCase):
             self.left(), {"ami-foreign", "ami-pinned", "ami-next", "ami-rollback", "ami-new1", "ami-new2"}
         )
         self.assertTrue(self.ec2.arguments("deregister_image")["DeleteAssociatedSnapshots"])
+
+    def test_an_image_that_is_being_created_is_kept(self):
+        next(image for image in self.ec2.images if image["ImageId"] == "ami-old")["State"] = "pending"
+        self.assertEqual(self.run_script("prune", "--keep", "1", "--apply"), 0, self.out.getvalue())
+        self.assertIn("keep ami-old ami-old (pending)", self.out.getvalue())
+        self.assertIn("ami-old", self.left())
+        self.assertNotIn("ami-new1", self.left())
 
     def test_an_unknown_pin_refuses_every_deletion(self):
         cases = {"missing version": {3: "ami-pinned"}, "indirect image": {3: "ami-pinned", 4: "resolve:ssm:x"}}

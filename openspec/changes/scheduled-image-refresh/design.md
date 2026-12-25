@@ -8,7 +8,7 @@
 | The consumer delivers its inputs as one JSON data file, replaced atomically by its deployment of the main branch. | No consumer code, checkout or forge credential on the host. | The hook command of the issue. |
 | The controller image carries `deploy/runner/image`. | Script, recipe and package come from one commit and update with the normal image deployment. | A mount of the host checkout, whose working tree does not advance. |
 | One host program, `deploy/ci-burst-image-refresh.py`, standard library only. | Locks, TOML reading and state in one testable file. | A shell script with a helper. |
-| The run works on a copy of the TOML and locks the live file only to publish. | Settings can change during a build of several hours. | Holding the live lock for the whole run. |
+| The run works on a copy of the TOML. It locks the live file for the decision and the prune, and again to publish, not during the build. | The prune sees the live pins, and settings can change during a build of several hours. | Holding the live lock for the whole run, or a second lock file, which does not reach a manual run on another host. |
 | At least 6 h between builds, at most 2 builds for one digest. | Bounds cost. One retry covers a passing package-host error. | No retry, as the issue says, or no bound. |
 | A rollback of the last scheduled promotion holds. | A schedule must not undo an operator decision. | A rebuild on every mismatch, or a history of digests that also holds a revert of the inputs. |
 | A flat JSON state file and one textfile. | Enough for limits and alerts. | A ledger or a stage machine. |
@@ -41,23 +41,28 @@ The Dockerfile copies `deploy/runner/image` to `/srv/ci-burst/deploy/runner/imag
 
 1. Take a lock in the state directory. A second run ends and changes nothing.
 2. Without an inputs file, end (see "Turned off").
-3. Copy the inputs file and the live TOML into a new work directory that the container user
-   owns. Read the pin of the copy.
+3. Lock the live file as `ci-burst-settings.sh` does (`flock` and the same-inode check) with
+   a bounded wait. Copy the inputs file and the live TOML into a new work directory that the
+   container user owns. Read the pin of the copy.
 4. Run `refresh --check`. When the image matches, record `current` and end.
 5. When the digest is the last promoted one, record `held` and end. When a limit applies,
    record `waiting` and end.
-6. Record the attempt with the result `unfinished`, then run `refresh` on the copy. The
-   attempt counts, however it ends.
+6. Run `prune --keep 1 --apply` on the copy. A snapshot that stays does not stop the run.
+   Record the attempt with the result `unfinished`, release the lock and run
+   `refresh --no-prune` on the copy. The attempt counts, however it ends.
 7. The new version is the pin of the copy. An unmoved pin means `failed`. A moved pin is
    published even when `refresh` ended with 1, as it does when a snapshot stayed.
-8. Lock the live file as `ci-burst-settings.sh` does (`flock` and the same-inode check) with
-   a bounded wait, and compare its pin with the pin of step 3. Run `promote N` on a copy of
+8. Lock the live file again and compare its pin with the pin of step 3. Run `promote N` on a copy of
    the current live file, keep owner and mode, check that the live file did not change, and
    rename the copy into place.
 9. Print the rollback command with host paths.
 
-When the pin moved during the build or the lock stays busy, the run changes nothing and is
-`failed`. The new image stays. `prune --keep 1` keeps the newest image, so a later prune
+A manual command can run during the build. A `prune` keeps the new image: it skips an image
+that is still being created, and after that the image is the newest. A `build` or `refresh`
+stops at the builder at work. A `promote` or a rollback moves the live pin.
+
+When the pin moved during the build or the lock stays busy, the live pin does not change and
+the run is `failed`. The new image stays. `prune --keep 1` keeps the newest image, so a later prune
 deletes it only after a newer image exists.
 
 The container runs `localhost/ci-burst:latest` with `python` as entry point. It gets the
@@ -88,14 +93,16 @@ Results: `current`, `promoted`, `held`, `waiting` (time or count limit), `no_inp
 The state and the textfile are written with a rename, after the check and at the end of
 every run. The textfile has the time of the last completed check, the last result, the match,
 the time since which it does not match, and the builds for the digest. Example alerts: no
-match for more than 24 h; no completed check for more than 12 h. The second limit must be
-longer than the longest build, because no check runs during a build.
+match for more than 24 h; no completed check for more than 12 h. The timer starts
+a run 1 h after the last one ended. The second limit must be longer than the start timeout
+plus that hour, because no check runs during a build.
 
 ## Turned off
 
 Without an inputs file, a host that never completed a check records `no_inputs`, with exit 0
 and no check time. When the file disappears after a check, the run is `failed`. To turn the
-schedule off, disable the timer and delete its textfile, else the check alert fires.
+schedule off, disable the timer, stop the service, which also ends a build, and delete the
+textfile, else the check alert fires.
 
 ## Identity
 
@@ -109,7 +116,8 @@ so no read of the runner token parameter, and no change of the default template 
 A separate pull request adds `ForAllValues:StringEquals` on `aws:TagKeys` with the three tag
 keys of a builder to `LaunchOnlyTaggedBuilders` and `TagOnlyOnCreation`, beside the existing
 `RequestTag` condition. The identity then cannot add the ownership tags of the controller.
-This condition is unproven until the pilot. The policy does not limit the instance type or
+An operator must have this condition before the schedule is enabled. It is unproven until
+the pilot. The policy does not limit the instance type or
 the instance count, so it is not a cost bound.
 
 ## Failure behavior and evidence gaps

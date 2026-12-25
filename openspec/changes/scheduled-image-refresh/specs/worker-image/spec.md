@@ -38,7 +38,7 @@ ci-burst MUST ship an optional timer, service and host program, not enabled by d
 - **THEN** the run records `failed`
 
 ### Requirement: The schedule publishes only a tested image onto an unmoved pin
-The run MUST build from a copy of the deployment configuration. After the canary passed, it MUST lock the live file, check that the lock holds the file of that name, and check that the live pin equals the pin at the start. It MUST apply the promotion to a copy of the current live file and rename it into place. Else it MUST leave the live file unchanged and record `failed`.
+The run MUST hold the lock on the live file while it decides and prunes, and MUST NOT hold it during the build. The run MUST build from a copy of the deployment configuration. After the canary passed, it MUST lock the live file, check that the lock holds the file of that name, and check that the live pin equals the pin at the start. It MUST apply the promotion to a copy of the current live file and rename it into place. Else it MUST leave the live file unchanged and record `failed`.
 
 #### Scenario: A setting changed during the build
 - **WHEN** the operator changed another setting and the pin did not move
@@ -107,7 +107,7 @@ A build command that a person runs MUST launch one tagged builder without an ins
 - **THEN** the command accepts it
 
 ### Requirement: A failed build leaves nothing behind
-At most one build, promote or prune MUST run at a time for one configuration file on one host. A scheduled build locks its copy, so only the builder-at-work rule separates it from a manual build. A build that fails or is interrupted MUST terminate its builder and remove its unfinished image. A run MUST terminate only its own builders and the leftovers of its deployment. A builder that is stopping, stopped or older than 14400 seconds is a leftover, and a build MUST terminate it before its launch.
+At most one build, promote or prune MUST run at a time for one deployment configuration on one host, except during a scheduled build. A build that fails or is interrupted MUST terminate its builder and remove its unfinished image. A run MUST terminate only its own builders and the leftovers of its deployment. A builder that is stopping, stopped or older than 14400 seconds is a leftover, and a build MUST terminate it before its launch.
 
 #### Scenario: A step fails
 - **WHEN** any step after the launch fails
@@ -124,6 +124,33 @@ At most one build, promote or prune MUST run at a time for one configuration fil
 #### Scenario: A second run starts
 - **WHEN** a build, promote or prune starts while another one holds the lock
 - **THEN** it refuses before any cloud request
+
+#### Scenario: A manual prune during a scheduled build
+- **WHEN** a person prunes while the image of a scheduled build is pending or not yet pinned
+- **THEN** that image stays
+
+### Requirement: Old images are pruned by an explicit rule
+The prune command MUST keep the images of the versions that the deployment configuration pins or the person names, of the version before the last promotion, the newest N available images, and each image that is still being created. It MUST delete the other images with the ownership tag of the deployment and their snapshots, only with an explicit apply option, and MUST report each snapshot that remains. It MUST refuse when it cannot resolve a pinned version to an image.
+
+#### Scenario: A dry run
+- **WHEN** the command runs without the apply option
+- **THEN** it lists what it keeps and what it would delete, and deletes nothing
+
+#### Scenario: A zone pins its own version
+- **WHEN** a zone candidate pins an older version
+- **THEN** the image of that version is kept
+
+#### Scenario: A promotion can still be undone
+- **WHEN** the last promotion recorded a previous version
+- **THEN** the image of that version is kept
+
+#### Scenario: A pin is unknown
+- **WHEN** the configuration is unreadable or a pinned version does not exist
+- **THEN** the command exits non-zero and deletes nothing
+
+#### Scenario: An image is being created
+- **WHEN** an image of the deployment is pending
+- **THEN** it is kept, and a later prune can delete it
 
 ### Requirement: Image rights belong to a person
 The shipped example policy for image work MUST limit every write to resources with the ownership tag or to one named launch template, MUST deny an instance profile on a builder, and MUST NOT allow a change of the default template version. The controller and worker identities MUST NOT get these rights.

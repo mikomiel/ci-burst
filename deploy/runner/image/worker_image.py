@@ -344,7 +344,8 @@ def refresh(ec2, path, config, args, environ):
         return 0
     # Now, and not after the promotion: the file can be a copy, and the controller's own file
     # can go back to the version before while the build runs.
-    left = prune(ec2, path, config, argparse.Namespace(keep=1, pin=[], apply=True), base_image)
+    old = argparse.Namespace(keep=1, pin=[], apply=True)
+    left = 0 if args.no_prune else prune(ec2, path, config, old, base_image)
     version, image_id = build(ec2, config, args, environ, "warm")
     try:
         tags = [{"Key": OWNER_TAG, "Value": config.deployment}]
@@ -440,8 +441,10 @@ def prune(ec2, path, config, args, base_image=None):
     left = []
     for image in owned:
         image_id = image["ImageId"]
-        if image_id in pinned or image_id in newest:
-            print(f"keep {image_id} {image['Name']} ({'pinned' if image_id in pinned else 'newest'})")
+        # A pending image can belong to a build at work.
+        why = "pinned" if image_id in pinned else "newest" if image_id in newest else "pending"
+        if why != "pending" or image["State"] == "pending":
+            print(f"keep {image_id} {image['Name']} ({why})")
         elif args.apply:
             left += remove_image(ec2, image_id)
         else:
@@ -477,6 +480,7 @@ def parse(argv):
     refresh_command.add_argument(
         "--check", action="store_true", help="change nothing; print the inputs digest and whether the pinned image has it"
     )
+    refresh_command.add_argument("--no-prune", action="store_true", help="keep the old images")
     command = commands.add_parser("promote", help="pin a version that differs only in the image")
     command.add_argument("version", type=positive)
     command.add_argument("--rollback", action="store_true", help="go back to the version before the last promotion")

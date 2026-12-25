@@ -242,6 +242,8 @@ refusal that `refresh` makes before its first change, for example for a pin that
 move or a builder at work. To test the pin, it makes a temporary directory beside the TOML
 and removes it, so it needs write access there.
 
+`refresh --no-prune` keeps the old images. Use it when you ran `prune` yourself before.
+
 ### Scheduled refresh
 
 An optional timer runs `refresh` on the host of the controller. It is off until you
@@ -531,7 +533,8 @@ uv run python deploy/runner/image/worker_image.py \
 - Only images with the tag `ci-burst:image-deployment=<deployment>` are deleted. To
   hand over an image that you made by hand, put that tag on the image and on its
   snapshots.
-- `--keep` counts available images. An image that a killed build left goes with the
+- `--keep` counts available images. An image that is still `pending` stays, because a build can be
+  at work. An image that a killed build left goes with the
   other old ones.
 - Launch-template versions stay: they cost nothing. A version whose image was deleted
   cannot launch, so do not pin it again.

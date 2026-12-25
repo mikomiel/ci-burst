@@ -14,12 +14,16 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from support import write_config
+from test_worker_image import HAS_SDK, OWNER, FakeEc2, worker_image
+
 SCRIPT = Path(__file__).resolve().parents[1] / "deploy" / "ci-burst-image-refresh.py"
 spec = importlib.util.spec_from_file_location("image_refresh", SCRIPT)
 image_refresh = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(image_refresh)
 
 TOML = 'deployment = "example"\nworkers = 1\n[aws]\nlaunch_template_version = 3\n'
+MOVED = TOML.replace("launch_t", "# worker_image.py promoted 3 to 4\nlaunch_t").replace("version = 3", "version = 4")
 HOUR = 3600
 
 
@@ -29,7 +33,7 @@ class Podman:
     def __init__(self):
         self.calls = []
         self.digest, self.matches, self.check_exit = "a", False, 0
-        self.version, self.build_exit, self.prune_exit = 4, 0, 0
+        self.version, self.build_exit, self.prune_exit, self.promote_exit = 4, 0, 0, 0
         self.during = {}
 
     def __call__(self, argv, **_):
@@ -49,7 +53,7 @@ class Podman:
         version = self.version if step == "build" else int(command[1])
         if version:
             copy.write_text(re_pin(copy.read_text(), version))
-        return subprocess.CompletedProcess(argv, self.build_exit if step == "build" else 0)
+        return subprocess.CompletedProcess(argv, self.build_exit if step == "build" else self.promote_exit, "")
 
     def builds(self):
         return sum(1 for argv in self.calls if "--no-prune" in argv)
@@ -116,23 +120,23 @@ class ImageRefreshTests(unittest.TestCase):
         def refused():
             raise OSError("synthetic refusal")
 
-        moved = re_pin(TOML, 4)
         # name: fake settings, hook by step, result, builds, live file afterwards
         cases = {
             "equal inputs": ({"matches": True}, {}, "current", 0, TOML),
-            "changed inputs": ({}, {}, "promoted", 1, moved),
-            "a snapshot stayed": ({"build_exit": 1}, {}, "promoted", 1, moved),
-            "a snapshot stayed in the prune": ({"prune_exit": 1}, {}, "promoted", 1, moved),
+            "changed inputs": ({}, {}, "promoted", 1, MOVED),
+            "a snapshot stayed": ({"build_exit": 1}, {}, "promoted", 1, MOVED),
+            "a snapshot stayed in the prune": ({"prune_exit": 1}, {}, "promoted", 1, MOVED),
             "the prune did not run": ({"prune_exit": 125}, {}, "failed", 0, TOML),
             "failed canary": ({"build_exit": 1, "version": None}, {}, "failed", 1, TOML),
             "failed check": ({"check_exit": 1}, {}, "failed", 0, TOML),
             "another setting changed": ({}, {"build": edit("workers = 1", "workers = 2")}, "promoted", 1,
-                                        moved.replace("workers = 1", "workers = 2")),
+                                        MOVED.replace("workers = 1", "workers = 2")),
             "the pin moved": ({}, {"build": edit("version = 3", "version = 9")}, "failed", 1, re_pin(TOML, 9)),
             "the lock stays busy": ({}, {"build": hold_lock}, "failed", 1, TOML),
             "a writer without the lock": ({}, {"promote": edit("workers = 1", "workers = 2")}, "failed", 1,
                                           TOML.replace("workers = 1", "workers = 2")),
-            "promote refuses": ({}, {"promote": refused}, "failed", 1, TOML),
+            "promote does not start": ({}, {"promote": refused}, "failed", 1, TOML),
+            "promote refuses": ({"promote_exit": 1}, {}, "failed", 1, TOML),
             "stopped": ({}, {"build": stop}, "failed", 1, TOML),
         }
         for name, (settings, during, result, builds, live) in cases.items():
@@ -154,6 +158,103 @@ class ImageRefreshTests(unittest.TestCase):
                 stops = [argv for argv in self.podman.calls if argv[1] == "stop"]
                 self.assertEqual(stops, [["podman", "stop", "--ignore", "--time", "180", "ci-burst-image-refresh"]]
                                  if name == "stopped" else [])
+
+    def change_after(self, step, change):
+        """Let ``change`` replace the file in the work directory after this step of the container."""
+        podman = self.podman
+
+        def run(argv, **options):
+            done = podman(argv, **options)
+            if step in argv:
+                change(self.root / "state" / ("rollback" if "--rollback" in argv else "work") / "deployment.toml")
+            return done
+
+        self.podman = run
+        return podman
+
+    def test_no_file_of_the_container_is_published(self):
+        def text(content):
+            return lambda path: path.write_text(content)
+
+        def link(path):
+            other = self.root / "other.toml"
+            other.write_text(re_pin(TOML, 4))
+            path.unlink()
+            path.symlink_to(other)
+
+        def fifo(path):
+            path.unlink()
+            os.mkfifo(path)
+
+        def endless(path):
+            os.truncate(path, 1 << 40)  # sparse; a read without a limit runs out of memory
+
+        changed = TOML.replace("workers = 1", "workers = 9")
+        limit = 1024 * 1024
+        # what the container leaves, and whether the host can read the new version from it
+        cases = {
+            "other keys": (text(re_pin(changed, 4)), True),
+            "the largest file": (text(re_pin(TOML, 4).ljust(limit, "#")), True),
+            "an oversized file": (text(re_pin(TOML, 4).ljust(limit + 1, "#")), False),
+            "an endless file": (endless, False),
+            "a link": (link, False),
+            **{f"the pin {pin}": (text(re_pin(TOML, pin)), False) for pin in ("true", "0", "-4", "4.0", '"4"')},
+            "a FIFO": (fifo, False),
+        }
+        signal.signal(signal.SIGALRM, signal.default_int_handler)  # never hang the suite
+        self.addCleanup(signal.signal, signal.SIGALRM, signal.SIG_DFL)
+        self.addCleanup(signal.alarm, 0)
+        for step in ("--no-prune", "promote"):
+            for name, (change, readable) in cases.items():
+                with self.subTest(step=step, case=name):
+                    self.reset()
+                    podman = self.change_after(step, change)
+                    signal.alarm(20)
+                    self.refresh()
+                    promoted = readable or step == "promote"
+                    self.assert_result("promoted" if promoted else "failed")
+                    self.assertEqual(self.live.read_text(), MOVED if promoted else TOML)
+                    self.assertEqual("promote" in podman.calls[-1], promoted)
+                    if name == "a FIFO" and not promoted:
+                        self.assertIn("not a regular file", self.output)
+
+    def test_a_pin_that_is_not_one_plain_line_is_refused(self):
+        quoted = TOML.replace("launch_template_version", '"launch_template_version"')
+        decoy = 'note = """\nlaunch_template_version = 3\n"""\n'
+        for name, live in (("no line", quoted), ("two lines", decoy + TOML), ("another line", decoy + quoted)):
+            with self.subTest(case=name):
+                self.live.write_text(live)
+                self.assertEqual(self.refresh(0, "--rollback", "2"), 1)
+                self.assertIn("not one plain line", self.output)
+                self.assertEqual(self.live.read_text(), live)
+
+    def test_the_pin_pattern_is_that_of_worker_image(self):
+        self.assertEqual(image_refresh.PIN_LINE, worker_image.PIN_LINE)
+
+    @unittest.skipUnless(HAS_SDK, "boto3 is not installed")
+    def test_the_live_file_gets_the_bytes_that_worker_image_writes(self):
+        self.live = write_config(self.root)
+        plain = self.live.read_text().replace("launch_template_version = 3", "  launch_template_version = 3  # the pin")
+        self.live.write_text(f"# kept\r\n{plain}", newline="")
+        before, written = self.live.read_bytes(), []
+        ec2 = FakeEc2()
+        ec2.images = [{"ImageId": "ami-next", "State": "available", "Tags": [OWNER]}]
+
+        def promote(path):
+            path.write_bytes(self.live.read_bytes())
+            command = podman.calls[-1][podman.calls[-1].index("promote") :]
+            with mock.patch("signal.signal"):
+                self.assertEqual(worker_image.main(["--config", str(path), *command], ec2=ec2, environ={}), 0)
+            written.append(path.read_bytes())
+            path.write_bytes(written[-1] + b"# not for the live file\n")
+
+        podman = self.change_after("promote", promote)
+        self.assertEqual(self.refresh(), 0, self.output)
+        self.assertEqual(self.live.read_bytes(), written[0])
+        self.assertIn(b"# worker_image.py promoted 3 to 4\n", written[0])
+        self.assertEqual(self.refresh(1, "--rollback", "3"), 0, self.output)
+        self.assertEqual(self.live.read_bytes(), written[1])
+        self.assertEqual(written[1], before)
 
     def test_limits_hold_and_reset(self):
         # hour, inputs digest, canary passes, result
@@ -253,21 +354,25 @@ class ImageRefreshTests(unittest.TestCase):
         def refuse():
             raise OSError("synthetic refusal")
 
-        self.podman.during["promote"] = refuse
-        self.assertEqual(self.refresh(0, "--rollback", "2"), 1)
-        self.assertEqual(self.live.read_text(), TOML)
+        for name, settings in (("not started", {"during": {"promote": refuse}}), ("refused", {"promote_exit": 1})):
+            with self.subTest(case=name):
+                self.reset()
+                vars(self.podman).update(settings)
+                self.assertEqual(self.refresh(0, "--rollback", "2"), 1)
+                self.assertEqual(self.live.read_text(), TOML)
 
     def test_a_failed_rename_restores_the_promoted_digest(self):
-        replace = os.replace
+        replace, recorded = os.replace, []
 
         def refuse_live(source, target):
             if Path(target) == self.live:
-                self.assertEqual(self.state()["promoted_digest"], "a")  # recorded before the rename
+                recorded.append(self.state()["promoted_digest"])
                 raise OSError("synthetic")
             replace(source, target)
 
         with mock.patch.object(image_refresh.os, "replace", refuse_live):
             self.refresh()
+        self.assertEqual(recorded, ["a"])  # on disk before the rename
         self.assert_result("failed")
         self.assertIsNone(self.state()["promoted_digest"])
         self.assertEqual(self.live.read_text(), TOML)

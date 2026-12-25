@@ -38,7 +38,7 @@ ci-burst MUST ship an optional timer, service and host program, not enabled by d
 - **THEN** the run records `failed`
 
 ### Requirement: The schedule publishes only a tested image onto an unmoved pin
-The run MUST hold the lock on the live file while it decides and prunes, and MUST NOT hold it during the build. The run MUST build from a copy of the deployment configuration. After the canary passed, it MUST lock the live file, check that the lock holds the file of that name, and check that the live pin equals the pin at the start. It MUST apply the promotion to a copy of the current live file and rename it into place. Else it MUST leave the live file unchanged and record `failed`.
+The run MUST hold the lock on the live file while it decides and prunes, and MUST NOT hold it during the build. The run MUST build from a copy of the deployment configuration. After the canary passed, it MUST lock the live file, check that the lock holds the file of that name, and check that the live pin equals the pin at the start. It MUST check the promotion on a copy of the current live file before it publishes. Else it MUST leave the live file unchanged and record `failed`.
 
 #### Scenario: A setting changed during the build
 - **WHEN** the operator changed another setting and the pin did not move
@@ -51,6 +51,17 @@ The run MUST hold the lock on the live file while it decides and prunes, and MUS
 #### Scenario: The canary fails
 - **WHEN** the canary command fails
 - **THEN** the live pin is unchanged and the metrics show `failed` and no match
+
+### Requirement: The host writes the live file itself
+For a promotion and a rollback the host MUST make the new file from the live bytes, change only the pin and its record, and rename it into place. It MUST refuse a pin that is not one plain line. It MUST NOT publish a file that the container wrote. From the build copy it MUST take only the version, a positive integer in a regular file of at most 1 MiB, without following a link or blocking.
+
+#### Scenario: The copy has other changes
+- **WHEN** the container changed another key of its copy
+- **THEN** the live file gets only the new pin and its record
+
+#### Scenario: The build copy cannot be used
+- **WHEN** the build copy is a link, a FIFO or too large, or its pin is not a positive integer
+- **THEN** the run records `failed` and the live file is unchanged
 
 ### Requirement: Scheduled builds are limited
 The schedule MUST leave a minimum time, by default 6 hours, between builds and MUST start at most 2 builds while the inputs digest stays the same. After a passed check it MUST record the attempt before refresh starts, and the attempt MUST count however it ends. A state file that cannot be read MUST stop the run before a build. Deleting the state file MUST reset the limits and the hold.

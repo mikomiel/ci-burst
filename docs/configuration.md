@@ -18,7 +18,8 @@ contract = "forgejo-17.0.1-runners-jobs"
 qualification = "fixtures-only"
 
 [worker]
-labels = ["ci-burst:host"]
+# The same list that the worker bootstrap registers.
+labels = ["cloud-ci:host", "aws:host", "strong-ci:host", "linux-arm64:host"]
 
 [aws]
 region = "eu-central-1"

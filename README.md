@@ -1,131 +1,118 @@
 # ci-burst
 
-A small Forgejo queue-driven AWS Spot runner controller. This is an original
-public project licensed under GPL-3.0-only.
+ci-burst starts AWS Spot machines when the Forgejo Actions queue of one
+repository has waiting jobs. Each machine takes at most one job and then ends.
 
-## What it does
+It is for people who host their own Forgejo and whose own runners sometimes
+cannot keep up. Forgejo still assigns every job and owns its result. ci-burst
+only decides how many extra machines to start, within limits that you set.
 
-- Observes runnable jobs for one Forgejo repository and explicit runner labels.
-- Adds up to a configured number of Spot instances (default one, maximum sixteen)
-  from an operator-prepared, pinned launch template while the queue has work and
-  the budget allows it.
-- Keeps Forgejo as the only scheduler and job-result authority.
-- Persists launch intent, ownership, the accepted Spot price and a conservative
-  forward cost commitment before every cloud request, and settles each worker's
-  tracked cost when it terminates.
-- Defaults to observation; requires an explicit apply to launch, and offers an
-  independent expiry-cleanup path that never launches.
-- Turns the console of the workers it owns into deduplicated events and a
-  metrics textfile, so a launch that never registers is visible as an event
-  rather than as a queue that does not move. The reader is bounded, holds no
-  queue credential and copies no arbitrary console text.
+The offline demo has three waiting jobs and a limit of two machines (output shortened):
 
-The product source is implemented, covered by standard-library tests and
-released. A release publishes a container image, but it is not a deployment: the
-deployment procedure and the live Forgejo contract qualification are the
-operator's records. `qualification = "fixtures-only"` is
-the shipped default and blocks `apply` until an operator records that evidence.
-AWS resources, IAM, networking, registration credentials and the runner image
-remain operator-owned prerequisites. No cost-saving or absolute AWS-billing-cap
-claim has been established.
+```text
+# plan: 3 jobs wait, the limit is 2 workers
+decision: would_launch - apply would launch workers now.
+demand: 3
+launch_count: 2
 
-## Install
+# apply, with the fake AWS
+decision: launched
 
-A release publishes a container image for `linux/amd64` and `linux/arm64`.
-Replace `X.Y.Z` with a version from
-[GitHub Releases](https://github.com/mikomiel/ci-burst/releases):
-
-```sh
-podman pull ghcr.io/mikomiel/ci-burst:X.Y.Z
+# plan, one minute later
+decision: wait - apply would admit no new worker now.
+reason: slot_busy - Every configured worker slot is in use.
 ```
 
-To verify that this repository built the image, run:
+## Quick start
 
-```sh
-gh attestation verify oci://ghcr.io/mikomiel/ci-burst:X.Y.Z --repo mikomiel/ci-burst
-```
+1. Run the demo. It needs only Python 3.12 or newer on Linux: no account, no credential.
+   It uses invented data and also writes a sample of the operator page.
 
-Versions up to 0.14.0 have no image.
-[docs/container.md](docs/container.md#get-the-image) shows how to use the image
-with the systemd units, or how to build it.
+   ```sh
+   git clone https://github.com/mikomiel/ci-burst.git
+   cd ci-burst
+   python3 examples/offline_demo.py
+   ```
 
-## Try it
+2. Read [Do you need it?](#do-you-need-it) and [What you set up](#what-you-set-up).
+3. Follow the [deployment walkthrough](docs/deployment.md) from the top. It sends
+   you to the [worker setup](docs/runner-setup.md) at the right moment.
+4. Run `plan` against your own queue. It only reads.
+5. [Check ci-burst against your Forgejo](docs/deployment.md#7-qualify-live-support),
+   then start the [first machine](docs/deployment.md#8-first-burst) by hand.
+   Until you record that check in the configuration, `apply` launches nothing.
 
-Requires Python 3.12 or newer. Live use needs the `boto3` runtime dependency
-(`pip install -e .`). Tests need no credential; without the SDK, the worker image
-script tests are skipped.
+## Do you need it?
 
-```sh
-python -m ci_burst plan   --config deployment.toml
-python -m ci_burst explain --config deployment.toml [--json]
-python -m ci_burst apply  --config deployment.toml
-python -m ci_burst status --config deployment.toml
-python -m ci_burst export --config deployment.toml --state-file observed.json --events-file worker-events.ndjson --metrics-file ci-burst.prom
-python -m ci_burst report --config deployment.toml [--format json|html] [--output PATH]
-python -m ci_burst settings --config deployment.toml SETTING=VALUE [...] [--allow-raise]
-python -m ci_burst reap   --config deployment.toml [--apply]
-python -m ci_burst prune-registrations --config deployment.toml [--apply]
-python -m ci_burst close-intent --config deployment.toml --operation ID [--apply]
-```
+It can fit when:
 
-A minimal configuration is in [docs/configuration.md](docs/configuration.md).
-[docs/operations.md](docs/operations.md) is the entry page of the operator
-contract: it lists the commands and maps the pages for the queue and worker
-contracts, cost, identities, rollback and troubleshooting. To build the
-operator-owned worker prerequisites, including the IAM role, SSM parameter and
-bootstrap, follow [docs/runner-setup.md](docs/runner-setup.md); an optional warm-cache
-layer for that image, which a person builds with a script, is in [docs/warm-image.md](docs/warm-image.md).
-Once those exist, the
-[deployment walkthrough](docs/deployment.md) sequences the control-plane
-identities, hosts, configuration, scheduling and live qualification. The
-[pilot checklist](docs/pilot-checklist.md) is a preparation record, not
-authorization. Running the controller from a container beside Forgejo, driven
-by systemd timers, is described in [docs/container.md](docs/container.md); an optional
-read-only page with settings and estimated cost, and a command that changes four settings, are in [docs/panel.md](docs/panel.md). A worker subnet with no internet
-path of its own needs the optional in-VPC router in [docs/router.md](docs/router.md).
+- you host Forgejo, and one repository sometimes queues more jobs than your
+  runners can take;
+- you have an AWS account and can manage IAM, a network and a machine image;
+- your jobs can run again after a failure.
 
-## Project stage
+Use something else when:
 
-The delivered product change is archived as the [AWS Spot queue-burst
-change](openspec/changes/archive/2026-11-11-aws-spot-queue-burst/proposal.md),
-with its [design](openspec/changes/archive/2026-11-11-aws-spot-queue-burst/design.md),
-[acceptance specifications](openspec/changes/archive/2026-11-11-aws-spot-queue-burst/specs/)
-and [task record](openspec/changes/archive/2026-11-11-aws-spot-queue-burst/tasks.md).
-Its requirements are promoted to the [capability
-specifications](openspec/specs/), and the next behavioural change needs its own
-proposal.
+- a permanent runner keeps up with your queue. That is simpler. Both can also
+  work together: ci-burst can wait before it starts a machine for a job;
+- you need one controller for several repositories or several AWS Regions;
+- a job must not be interrupted. AWS can take a Spot machine back during a job.
+  The job can then fail, and ci-burst does not start it again;
+- you need On-Demand machines as a fallback, or a cloud other than AWS.
 
-[Release Please](https://github.com/googleapis/release-please) maintains the
-version and [changelog](CHANGELOG.md) from merged conventional commits. It
-creates a lightweight `v`-prefixed tag, and the tag starts the workflow that
-publishes the image and then an immutable GitHub Release. [CONTRIBUTING.md](CONTRIBUTING.md#releases) describes release approval
-and publication. Deployment has its own approval and evidence.
+Other limits:
 
-## Checks
+- It supports only the runner-jobs API of Forgejo 17.0.1. Another version needs a
+  [code change](docs/contracts.md#qualifying-live-support), not only a check.
+- It runs one machine at a time by default and at most sixteen.
+- Jobs run directly on the machine, not in a container. The supplied image
+  recipe is for arm64.
+- Your cost limits use estimates. They are not a hard cap on the AWS bill, and
+  the project makes no claim that you save money.
 
-Use Node.js 22.20+, Python 3.12+, npm and uv:
+[Supported limits](docs/operations.md#supported-limits) lists more of them.
 
-```sh
-npm ci --ignore-scripts
-npm run check:lint
-npm run check:policy
-npm run check:spec
-```
+## What you set up
 
-`check:lint` runs ruff at the version in `uv.lock`. `check:policy` runs the
-Python source tests, four modules at once, and the workflow-policy tests.
-Validation CI is read-only and uses no cloud credentials or billable
-operations; it does not prove a live Forgejo/AWS integration. Separate
-trusted-default-branch workflows publish the Gandalf-backed `review` status and
-merge eligible ordinary PRs. They never execute PR-head code with a write token.
-See [review, merge and activation](CONTRIBUTING.md#review-and-merge).
+ci-burst creates none of these for you:
 
-## Contributing and security
+| You need | Guide |
+|---|---|
+| A worker: IAM role, registration token, network, machine image, launch template | [Worker setup](docs/runner-setup.md) |
+| Two AWS identities: one that launches, one that only cleans up | [Identities](docs/deployment.md#3-create-the-identities) |
+| Two Linux hosts with systemd and rootful podman: one launches, one cleans up | [Hosts](docs/deployment.md#4-prepare-the-two-hosts) |
+| A Forgejo token of the repository owner or a site administrator | [Read token](docs/deployment.md#the-forgejo-read-token) |
+| The controller image, from a release or your own build | [Get the image](docs/container.md#get-the-image) |
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md) and
-[SECURITY.md](SECURITY.md). GitHub is the sole source/PR surface. Changes use
-protected-main pull requests. A person merges every change outside the ordinary
-paths.
+Read [SECURITY.md](SECURITY.md) before you start. Jobs run code on your machines.
+
+## How it stays within limits
+
+- `plan` and `explain` only read. Only `apply` launches.
+- It records each launch and its estimated cost before it asks AWS. It starts
+  only as many machines as your allowance can still cover.
+- When the queue, a price, the ownership of a machine or its own state is
+  unknown, it starts no new machine.
+- A separate cleanup command ends expired machines. Run it on a second host, so
+  that it works when the launch host is down.
+
+The [threat model](SECURITY.md#threat-model) says what it does not protect
+against.
+
+## Written with AI agents
+
+Parts of this project are written with AI agents. `main` requires green CI checks
+and an approval by a review bot or a maintainer. The agents follow
+[AGENTS.md](AGENTS.md). Judge the code by its tests and
+[specifications](openspec/specs/), and do your own check before you use it.
+
+## More
+
+- [Commands and operator pages](docs/operations.md)
+- [Configuration](docs/configuration.md)
+- [Troubleshooting](docs/troubleshooting.md)
+- [Contributing](CONTRIBUTING.md) and [security reports](SECURITY.md)
+- [Changelog](CHANGELOG.md) and [releases](https://github.com/mikomiel/ci-burst/releases)
 
 License: [GPL-3.0-only](LICENSE). Copyright (C) 2026 ci-burst contributors.
 No affiliation with Forgejo or Amazon Web Services is implied.

@@ -39,6 +39,8 @@ RUN useradd --create-home --uid 10001 --user-group ci-burst \
 WORKDIR /srv/ci-burst
 COPY pyproject.toml uv.lock README.md LICENSE ./
 COPY ci_burst ./ci_burst
+# The image script and its recipes, for an image refresh in a container of this image.
+COPY deploy/runner/image ./deploy/runner/image
 # The dependency versions and hashes come from uv.lock. They go into the system
 # interpreter and not into a virtual environment, because the refresh script reads
 # the candidate's packages with `python -m pip list`. `--inexact` keeps pip itself.

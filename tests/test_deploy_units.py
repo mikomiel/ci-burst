@@ -916,6 +916,11 @@ class ImageTests(unittest.TestCase):
         self.assertRegex(self.dockerfile, r"(?m)^COPY .*\buv\.lock\b")
         self.assertRegex(self.dockerfile, r"uv sync --frozen\b")
 
+    def test_carries_the_image_script_where_it_finds_the_package(self):
+        # The script imports ci_burst from three directories above its own.
+        self.assertRegex(self.dockerfile, r"(?m)^WORKDIR /srv/ci-burst$")
+        self.assertRegex(self.dockerfile, r"(?m)^COPY deploy/runner/image \./deploy/runner/image$")
+
     def test_carries_the_license_into_the_image(self):
         self.assertRegex(self.dockerfile, r"(?m)^COPY .*\bLICENSE\b")
 
@@ -1043,6 +1048,9 @@ class BuildContextTests(unittest.TestCase):
         "LICENSE",
         "ci_burst/__init__.py",
         "ci_burst/sub/mod.py",
+        "deploy/runner/image/worker_image.py",
+        "deploy/runner/image/warm-cache.sh",
+        "deploy/runner/image/provision.sh",
     )
 
     FORBIDDEN = (
@@ -1058,6 +1066,9 @@ class BuildContextTests(unittest.TestCase):
         "tests/test_cli.py",
         "docs/container.md",
         "deploy/ci-burst-apply.service",
+        "deploy/iam/image-build-policy.json",
+        "deploy/runner/bootstrap.sh",
+        "deploy/runner/image/__pycache__/worker_image.cpython-312.pyc",
         ".github/workflows/ci.yml",
         "build/lib/ci_burst/cli.py",
         "node_modules/package/index.js",

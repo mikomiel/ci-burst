@@ -10,7 +10,7 @@ never place credentials on a worker.
 - **Scaling identity**: read instance, template, Spot-price and Spot-request data;
   launch up to the configured fleet size, only as tagged Spot instances from the
   template's image; create the ownership tags; request termination.
-  [deployment.md](deployment.md#3-create-the-two-control-plane-identities) owns the
+  [deployment.md](deployment.md#3-create-the-identities) owns the
   example policy and its limits; an operator applies it.
   It needs no IAM administration, image creation, VPC construction or secret
   access.
@@ -42,12 +42,14 @@ Three different times bound one admission pass:
   and reports `launched` when it launched a worker. A call already in flight can
   return after the budget; the next check reports the overrun.
 - `TimeoutStartSec=300` on the shipped apply unit is the outer systemd bound.
-  It is longer than the whole accepted pass-deadline range (`30..290`), not
-  only the default, so even the longest configured budget leaves headroom for
-  the controller's JSON result before systemd kills the unit. With the shipped
-  defaults the order is `240 < 300 < max_lifetime_seconds (3600)`. A
-  deployment that needs a longer pass must raise this unit timeout;
-  `pass_deadline_seconds` is not offered above `290`.
+  It covers the container start, the pass budget and the call in flight when the
+  budget ends. A stalled AWS call can take 40 seconds, and a stalled queue read
+  can take longer than `forgejo.timeout_seconds` (default 10), which bounds each
+  transport step. The default budget of `240` leaves room for them. Keep
+  `forgejo.timeout_seconds` at 40 or less. A budget near the maximum of `290` does not: systemd can then
+  kill the unit before the controller prints its result. A later pass resolves
+  an intent that such a pass wrote. For a budget above `240`, raise this timeout
+  too.
 - `aws.max_lifetime_seconds` is the worker instance's own lifetime, not the
   pass duration. `apply` admits only when it is `3600`, the value that the
   worker bootstrap arms for its shutdown and its job bound, so the expiry tag

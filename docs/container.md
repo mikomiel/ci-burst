@@ -134,6 +134,7 @@ Prepare the scaler host:
 install -d -o root -g root -m 0755 /etc/ci-burst
 install -o root -g root -m 0644 deployment.toml /etc/ci-burst/deployment.toml
 install -d -o 10001 -g 10001 -m 0700 /var/lib/ci-burst
+install -d -o root -g root -m 0755 /var/lib/ci-burst-pause
 install -o root -g root -m 0600 forgejo.env /etc/ci-burst/forgejo.env
 ```
 
@@ -239,9 +240,7 @@ podman run --rm --init --network ci-burst --name ci-burst-manual \
   localhost/ci-burst:latest apply --config /etc/ci-burst/deployment.toml
 ```
 
-A run without the pause mount does not see a [pause](#pause-and-resume). The
-units create the mounted directory. On a host where no unit has run yet, create
-it first: `install -d -o root -g root -m 0755 /var/lib/ci-burst-pause`.
+A run without the pause mount does not see a [pause](#pause-and-resume).
 
 For `plan` or `status`, replace `apply` with the command name and keep the
 mounts. Both are observation paths: they open an existing ledger read-only and

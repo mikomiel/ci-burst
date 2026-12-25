@@ -74,7 +74,7 @@ browsers](#playwright-browsers).
 `warm-cache.sh` reads environment variables, never the archive.
 `worker_image.py build warm` takes them from your environment and also requires
 `WARM_GATE_COMMAND`. It does not pass `WARM_SNAPSHOT_SECONDS`, so the default
-applies.
+applies. `refresh` can take them from an [inputs file](#inputs-file-and-check) instead.
 
 | Variable | Required | Meaning |
 |---|---|---|
@@ -199,6 +199,48 @@ the pinned template version; the options of `build` override them.
 - The command changes the local TOML. When the controller runs on another host, work on a
   fresh copy and copy it back, but only if the file on that host did not change in the
   meantime. Copy it also when the command exits with 1 after it printed that the pin moved.
+
+### Inputs file and check
+
+`refresh --inputs <file>` reads its inputs from a JSON object and ignores those in the
+environment. The only keys are `WARM_SRC_URL`, `WARM_SRC_SHA256`, `WARM_COMMANDS`,
+`WARM_GATE_COMMAND`, `WARM_SRC_STRIP_COMPONENTS`, `WARM_LIFETIME_SECONDS` and
+`WARM_CANARY_COMMAND`. Each value is a string, a number too.
+
+```json
+{
+  "WARM_SRC_URL": "https://sources.example.org/warm/source.tar.gz",
+  "WARM_SRC_SHA256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "WARM_COMMANDS": "uv sync --frozen\ncd tools && uv sync --frozen",
+  "WARM_GATE_COMMAND": "rm -rf .venv && UV_OFFLINE=1 uv sync --frozen",
+  "WARM_CANARY_COMMAND": "UV_OFFLINE=1 uv sync --frozen",
+  "WARM_LIFETIME_SECONDS": "7200"
+}
+```
+
+Whoever can write this file decides which commands run on the builder, and so what the
+worker image contains. Give it the same protection as the main branch of the repository
+whose caches it warms.
+
+The command refuses a missing file, content that is not a JSON object, another or a
+repeated key, a value that is not a string, and a URL with a query string or user
+information, because either can be a credential. It refuses before any cloud request and
+shows no value. A presigned URL ([step 2](#2-host-the-archive-at-a-credential-free-url))
+therefore does not work here.
+
+`refresh --check` changes no image, builder, launch-template version or pin. It takes the
+same options and inputs as `refresh` and prints one line:
+
+```json
+{"inputs_sha256": "<64 hex digits>", "matches": false}
+```
+
+`matches` says whether the pinned image has these inputs. With `--base-image` or
+`--volume-gib` it is `false`, because `refresh` then always builds. The exit code is 0 for
+both values and 1 for a refusal. When `matches` is `false`, the check also made every
+refusal that `refresh` makes before its first change, for example for a pin that cannot
+move or a builder at work. To test the pin, it makes a temporary directory beside the TOML
+and removes it, so it needs write access there.
 
 ### 1. Make the source archive and its digest
 

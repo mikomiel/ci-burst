@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build, promote, prune and refresh worker images. Run it from a checkout.
+"""Build, promote, prune and refresh worker images. Run it from a checkout or the controller image.
 
     uv run python deploy/runner/image/worker_image.py --config deployment.toml build warm ...
     uv run python deploy/runner/image/worker_image.py --config deployment.toml promote 7
@@ -13,10 +13,12 @@ pin in the deployment TOML decides what workers launch. ``promote`` moves it to 
 version that differs only in the image, and ``promote N --rollback`` moves it back.
 ``prune`` deletes images that this script built and that no pin needs. ``refresh`` does
 all of it for the warm layer, with a test of the new image before the pin moves, and
-does nothing when the pinned image has the current inputs.
+does nothing when the pinned image has the current inputs. ``refresh --check`` changes
+nothing, and ``refresh --inputs`` reads the inputs from a JSON file instead of the environment.
 
 docs/warm-image.md is the runbook and deploy/iam/image-build-policy.json the
-example policy. The controller and the worker never run this script.
+example policy. The controller image carries this script and its recipes, so a container of
+that image can run it. The controller and the worker themselves never run it.
 """
 
 import argparse
@@ -25,6 +27,7 @@ import dataclasses
 import fcntl
 import gzip
 import hashlib
+import json
 import os
 import re
 import shlex
@@ -73,10 +76,36 @@ RECIPES = {
         r"WARM ok gate secs=[0-9]+",
     ),
 }
+#: The closed key set of ``refresh --inputs``.
+REFRESH_INPUTS = (*RECIPES["warm"][1], *RECIPES["warm"][2], "WARM_CANARY_COMMAND")
 
 
 class ImageError(Exception):
     """A refusal or a failed build, in words for the operator."""
+
+
+def read_inputs(path):
+    """The ``--inputs`` file as the environment of ``refresh``. An error never shows a value of it."""
+    try:
+        # A tuple tells an object from an array, and keeps a repeated key.
+        pairs = json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=tuple)
+    except ValueError:
+        pairs = None
+    if not isinstance(pairs, tuple):
+        raise ImageError(f"{path}: not a JSON object")
+    names = [name for name, _ in pairs]
+    refused = sorted({name for name in names if name not in REFRESH_INPUTS or names.count(name) > 1})
+    if refused:
+        raise ImageError(f"{path}: unknown or repeated key: {', '.join(refused)}")
+    refused = sorted(name for name, value in pairs if not isinstance(value, str))
+    if refused:
+        raise ImageError(f"{path}: not a string: {', '.join(refused)}")
+    inputs = dict(pairs)
+    url = inputs.get("WARM_SRC_URL", "")
+    # Either can be a credential. curl also accepts extra slashes before the host.
+    if "?" in url or "@" in re.split("[/#]", url.partition(":")[2].lstrip("/"))[0]:
+        raise ImageError(f"{path}: WARM_SRC_URL must have no query string and no user information")
+    return inputs
 
 
 def render_user_data(recipe, environ):
@@ -84,7 +113,9 @@ def render_user_data(recipe, environ):
     script, required, optional, _ = RECIPES[recipe]
     missing = [name for name in required if not environ.get(name)]
     if missing:
-        raise ImageError(f"set in the environment: {', '.join(missing)}")
+        raise ImageError(f"set in the environment or the inputs file: {', '.join(missing)}")
+    if not re.fullmatch(r"[0-9]{3,5}", environ.get("WARM_LIFETIME_SECONDS") or "5400"):
+        raise ImageError("WARM_LIFETIME_SECONDS must be a whole number of seconds")
     shebang, body = (IMAGE_DIR / script).read_text(encoding="utf-8").split("\n", 1)
     exports = [
         f"export {name}={shlex.quote(environ[name])}" for name in (*required, *optional) if name in environ
@@ -206,10 +237,7 @@ def ready_builder(ec2, config, args, recipe, environ, base_image, tags):
     if recipe == "warm":
         expected.append(f"WARM_SOURCE_SHA256 {re.escape(environ['WARM_SRC_SHA256'].lower())}")
     # The recipe's own timer ends the builder earlier; this bounds one that never armed it.
-    lifetime = environ.get("WARM_LIFETIME_SECONDS") or "5400"
-    if not re.fullmatch(r"[0-9]{3,5}", lifetime):
-        raise ImageError("WARM_LIFETIME_SECONDS must be a whole number of seconds")
-    deadline = time.monotonic() + int(lifetime) + 600
+    deadline = time.monotonic() + int(environ.get("WARM_LIFETIME_SECONDS") or "5400") + 600
 
     # A killed run cannot clean up after itself, so a later one does.
     terminate_builders(ec2, leftover_builders(ec2, config, args.launched))
@@ -280,10 +308,13 @@ def build(ec2, config, args, environ, recipe):
 
 
 def refresh(ec2, path, config, args, environ):
-    """Delete old images, build the warm image, test it on a new machine and promote it."""
+    """Delete old images, build the warm image, test it on a new machine and promote it.
+
+    With ``args.check``, stop before the first of these changes and print what was found.
+    """
     canary = {**environ, "WARM_COMMANDS": "true", "WARM_GATE_COMMAND": environ.get("WARM_CANARY_COMMAND")}
     if not canary["WARM_GATE_COMMAND"]:
-        raise ImageError("set in the environment: WARM_CANARY_COMMAND")
+        raise ImageError("set in the environment or the inputs file: WARM_CANARY_COMMAND")
     for inputs in (environ, canary):
         render_user_data("warm", inputs)  # refuse a bad input before old images go
     aws = config.aws
@@ -295,8 +326,10 @@ def refresh(ec2, path, config, args, environ):
     images = ec2.describe_images(ImageIds=[base_image])["Images"]
     if not images:
         raise ImageError(f"base image {base_image} does not exist")
-    if not (args.base_image or args.volume_gib) and current in images[0].get("Tags", []):
-        print(f"{template['ImageId']} was built from the current inputs; nothing to do")
+    matches = not (args.base_image or args.volume_gib) and current in images[0].get("Tags", [])
+    report = json.dumps({"inputs_sha256": current["Value"], "matches": matches})
+    if matches:
+        print(report if args.check else f"{template['ImageId']} was built from the current inputs; nothing to do")
         return 0
     args.instance_type = args.instance_type or next(iter(aws.instance_types), template.get("InstanceType"))
     args.subnet_id = args.subnet_id or aws.zones[0].subnet_id
@@ -305,6 +338,10 @@ def refresh(ec2, path, config, args, environ):
         raise ImageError("no instance type, subnet or security group in the configuration: use the options")
 
     leftover_builders(ec2, config, args.launched)  # another build can need an image
+    if args.check:
+        pinned_images(ec2, path, config)  # the refusal that prune makes before it deletes
+        print(report)
+        return 0
     # Now, and not after the promotion: the file can be a copy, and the controller's own file
     # can go back to the version before while the build runs.
     left = prune(ec2, path, config, argparse.Namespace(keep=1, pin=[], apply=True), base_image)
@@ -383,13 +420,18 @@ def promote(ec2, path, config, version):
     return 0
 
 
-def prune(ec2, path, config, args, base_image=None):
-    pins = {config.aws.launch_template_version, *args.pin}
+def pinned_images(ec2, path, config, extra=()):
+    """The images that must stay for a pin; refuses when a version to keep is gone."""
+    pins = {config.aws.launch_template_version, *extra}
     pins.update(zone.launch_template_version for zone in config.aws.zones)
     before = version_before(path, config.aws.launch_template_version)
     if before:
         pins.add(before)
-    pinned = {data["ImageId"] for data in template_versions(ec2, config, sorted(pins)).values()} | {base_image}
+    return {data["ImageId"] for data in template_versions(ec2, config, sorted(pins)).values()}
+
+
+def prune(ec2, path, config, args, base_image=None):
+    pinned = pinned_images(ec2, path, config, args.pin) | {base_image}
     owned = ec2.describe_images(
         Owners=["self"], Filters=[{"Name": f"tag:{OWNER_TAG}", "Values": [config.deployment]}]
     )["Images"]
@@ -431,6 +473,10 @@ def parse(argv):
         command.add_argument("--subnet-id", required=by_hand)
         command.add_argument("--security-group-id", required=by_hand, action="append")
         command.add_argument("--volume-gib", type=positive, help="root volume size; default: the base image's")
+    refresh_command.add_argument("--inputs", help="JSON file with the inputs; the environment is then ignored")
+    refresh_command.add_argument(
+        "--check", action="store_true", help="change nothing; print the inputs digest and whether the pinned image has it"
+    )
     command = commands.add_parser("promote", help="pin a version that differs only in the image")
     command.add_argument("version", type=positive)
     command.add_argument("--rollback", action="store_true", help="go back to the version before the last promotion")
@@ -478,7 +524,7 @@ def main(argv=None, ec2=None, environ=os.environ):
                 build(ec2, config, args, environ, args.recipe)
                 return 0
             if args.command == "refresh":
-                return refresh(ec2, path, config, args, environ)
+                return refresh(ec2, path, config, args, environ if args.inputs is None else read_inputs(args.inputs))
             if args.command == "promote":
                 return promote(ec2, path, config, args.version)
             return prune(ec2, path, config, args)

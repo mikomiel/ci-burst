@@ -2,12 +2,12 @@
 
 ## 1. Pull request A: options and image content (under about 400 net lines)
 
-- [ ] 1.1 Add `refresh --inputs FILE` with the closed key set and each refusal.
-- [ ] 1.2 Add `refresh --check` with digest, match and every refusal before the first change.
-- [ ] 1.3 Copy `deploy/runner/image` in the Dockerfile and allow it in `.dockerignore`.
+- [x] 1.1 Add `refresh --inputs FILE` with the closed key set and each refusal.
+- [x] 1.2 Add `refresh --check` with digest, match and every refusal before the first change.
+- [x] 1.3 Copy `deploy/runner/image` in the Dockerfile and allow it in `.dockerignore`.
       Correct the script docstring that says the controller never runs it.
-- [ ] 1.4 Test each option and refusal, and that the image has the script and its recipe.
-- [ ] 1.5 Describe the inputs file in `docs/warm-image.md`.
+- [x] 1.4 Test each option and refusal, and that the image has the script and its recipe.
+- [x] 1.5 Describe the inputs file in `docs/warm-image.md`.
 
 ## 2. Pull request B: schedule (after A, under about 400 net lines)
 

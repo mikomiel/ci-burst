@@ -9,6 +9,7 @@ import fcntl
 import gzip
 import importlib.util
 import io
+import json
 import random
 import shlex
 import sys
@@ -146,9 +147,9 @@ class ScriptCase(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def run_script(self, *argv, environ=WARM_ENV):
+    def run_script(self, *argv, environ=WARM_ENV, errors=None):
         self.out = io.StringIO()
-        with contextlib.redirect_stdout(self.out), contextlib.redirect_stderr(self.out):
+        with contextlib.redirect_stdout(self.out), contextlib.redirect_stderr(errors or self.out):
             code = worker_image.main(["--config", str(self.path), *argv], ec2=self.ec2, environ=environ)
         self.assert_calls_fit_the_sdk()
         return code
@@ -467,6 +468,118 @@ class RefreshTests(ScriptCase):
             self.assertIn("a zone has its own", self.out.getvalue())
         self.assertEqual(self.launches(), [])
         self.assertNotIn("deregister_image", self.ec2.names())
+
+    def inputs_file(self, content):
+        path = self.path.parent / "inputs.json"
+        path.write_bytes(content if isinstance(content, bytes) else json.dumps(content).encode())
+        return str(path)
+
+    def test_the_inputs_file_replaces_the_environment(self):
+        values = {
+            "WARM_SRC_URL": "https://source.invalid/@scope/a.tar.gz",
+            "WARM_SRC_SHA256": DIGEST,
+            "WARM_COMMANDS": "from-file",
+            "WARM_GATE_COMMAND": "file-gate",
+            "WARM_SRC_STRIP_COMPONENTS": "1",
+            "WARM_LIFETIME_SECONDS": "900",
+            "WARM_CANARY_COMMAND": "file-canary",
+        }
+        ignored = {**self.ENV, "WARM_SNAPSHOT_SECONDS": "60"}
+        self.assertEqual(self.refresh("--inputs", self.inputs_file(values), environ=ignored), 0, self.out.getvalue())
+        builder, canary = (gzip.decompress(launch["UserData"]).decode() for launch in self.launches())
+        for name in worker_image.RECIPES["warm"][1] + worker_image.RECIPES["warm"][2]:
+            self.assertIn(f"export {name}={shlex.quote(values[name])}\n", builder)
+        self.assertNotIn("export WARM_SNAPSHOT_SECONDS", builder)
+        self.assertIn("export WARM_GATE_COMMAND=file-canary\n", canary)
+
+    def test_a_refused_inputs_file_makes_no_request_and_shows_no_value(self):
+        good = {name: value for name, value in self.ENV.items() if name.startswith("WARM_")}
+        good["WARM_SRC_URL"] = "https://source.invalid/a.tar.gz"
+        repeated = json.dumps(good)[:-1] + ', "WARM_COMMANDS": "SECRET"}'
+        url = "WARM_SRC_URL must have no query string and no user information"
+        cases = (
+            (b"SECRET {", "not a JSON object"),
+            (b"\xff", "not a JSON object"),
+            ([["WARM_COMMANDS", "SECRET"]], "not a JSON object"),
+            ({**good, "AWS_PROFILE": "SECRET"}, "unknown or repeated key: AWS_PROFILE"),
+            (repeated.encode(), "unknown or repeated key: WARM_COMMANDS"),
+            ({**good, "WARM_LIFETIME_SECONDS": 900}, "not a string: WARM_LIFETIME_SECONDS"),
+            ({**good, "WARM_COMMANDS": {"SECRET": "SECRET"}}, "not a string: WARM_COMMANDS"),
+            ({**good, "WARM_GATE_COMMAND": None}, "not a string: WARM_GATE_COMMAND"),
+            ({**good, "WARM_SRC_URL": "https://source.invalid/a?token=SECRET"}, url),
+            ({**good, "WARM_SRC_URL": "https://source.invalid/a?"}, url),
+            ({**good, "WARM_SRC_URL": "https://user:SECRET@source.invalid/a"}, url),
+            ({**good, "WARM_SRC_URL": "https:////SECRET@source.invalid/a"}, url),
+            ({**good, "WARM_LIFETIME_SECONDS": "SECRET"}, "WARM_LIFETIME_SECONDS must be a whole number"),
+            ({}, "the inputs file: WARM_CANARY_COMMAND"),
+            ({"WARM_CANARY_COMMAND": "SECRET"}, "the inputs file: WARM_SRC_URL"),
+        )
+        for content, message in cases:
+            with self.subTest(message=message, content=content):
+                self.assertEqual(self.refresh("--inputs", self.inputs_file(content)), 1, self.out.getvalue())
+                self.assertIn(message, self.out.getvalue())
+                self.assertNotIn("SECRET", self.out.getvalue())
+                self.assertNotIn("source.invalid", self.out.getvalue())
+        for path in (str(self.path.parent / "absent.json"), ""):
+            with self.subTest(path=path):
+                self.assertEqual(self.refresh("--inputs", path), 1, self.out.getvalue())
+        self.assertEqual(self.ec2.calls, [])
+
+    def check(self, *extra, environ=ENV):
+        """Run ``refresh --check``, which must change nothing; return what it printed on stdout."""
+        before, files = self.path.read_bytes(), sorted(self.path.parent.iterdir())
+        builders, errors = dict(self.ec2.builders), io.StringIO()
+        self.ec2.calls.clear()
+        code = self.run_script("refresh", "--check", *self.NETWORK, *extra, environ=environ, errors=errors)
+        self.assertEqual(code, 0, errors.getvalue())
+        self.assertEqual((self.path.read_bytes(), sorted(self.path.parent.iterdir())), (before, files))
+        self.assertEqual(self.ec2.builders, builders)
+        self.assertEqual([name for name in self.ec2.names() if not name.startswith("describe_")], [])
+        self.assertEqual(self.out.getvalue().count("\n"), 1, self.out.getvalue())
+        return json.loads(self.out.getvalue())
+
+    def test_a_check_prints_the_digest_and_the_match_and_changes_nothing(self):
+        digest = worker_image.inputs_digest(self.ENV)
+        self.ec2.start("i-left", "stopped")  # a build would terminate it
+        self.assertEqual(self.check(), {"inputs_sha256": digest, "matches": False})
+        self.ec2.images[1]["Tags"] = [OWNER, {"Key": "warm-inputs-sha256", "Value": digest}]
+        self.ec2.start("i-other")  # no reason to refuse when nothing is to be built
+        self.assertEqual(self.check(), {"inputs_sha256": digest, "matches": True})
+        del self.ec2.builders["i-other"]
+        for option in (("--base-image", "ami-pinned"), ("--volume-gib", "60")):
+            self.assertFalse(self.check(*option)["matches"], option)
+
+    def test_a_check_refuses_what_a_refresh_refuses_before_its_first_change(self):
+        def zone_pin():
+            zone = {"zone": "eu-central-1a", "subnet_id": "subnet-0123456789abcdef0", "launch_template_version": 4}
+            self.path = write_config(self.path.parent, config={"aws": {"availability_zones": [zone]}})
+
+        def lost_previous_version():
+            line = b"launch_template_version"
+            record = b"# worker_image.py promoted 2 to 3\n" + line
+            self.path.write_bytes(self.path.read_bytes().replace(line, record, 1))
+
+        cases = (
+            ("builder i-other", lambda: self.ec2.start("i-other"), self.NETWORK, self.ENV),
+            ("WARM_CANARY_COMMAND", None, self.NETWORK, WARM_ENV),
+            ("WARM_LIFETIME_SECONDS", None, self.NETWORK, {**self.ENV, "WARM_LIFETIME_SECONDS": "long"}),
+            ("a zone has its own", zone_pin, self.NETWORK, self.ENV),
+            ("use the options", None, (), self.ENV),
+            ("ami-unknown does not exist", None, (*self.NETWORK, "--base-image", "ami-unknown"), self.ENV),
+            ("version 2 is missing", lost_previous_version, self.NETWORK, self.ENV),
+        )
+        for message, prepare, options, environ in cases:
+            for mode in (("--check",), ()):
+                with self.subTest(message=message, mode=mode):
+                    self.setUp()
+                    if prepare:
+                        prepare()
+                    before = self.path.read_bytes()
+                    self.assertEqual(self.run_script("refresh", *mode, *options, environ=environ), 1)
+                    self.assertIn(message, self.out.getvalue())
+                    self.assertNotIn("inputs_sha256", self.out.getvalue())
+                    self.assertEqual(self.path.read_bytes(), before)
+                    self.assertEqual([name for name in self.ec2.names() if not name.startswith("describe_")], [])
 
 
 class PruneTests(ScriptCase):

@@ -12,7 +12,7 @@ With an inputs file option, refresh MUST take its `WARM_*` inputs and `WARM_CANA
 - **THEN** refresh refuses and names the key without its value
 
 ### Requirement: Refresh can check without a change
-Refresh MUST offer a check that reports the inputs digest and whether the pinned image carries it, and that launches, deletes and writes nothing. When the image does not match, the check MUST also make every refusal that refresh makes before its first change, a builder of another run at work included.
+Refresh MUST offer a check that reports the inputs digest and whether the pinned image carries it, and that changes no image, builder, launch-template version or pin. When the image does not match, the check MUST also make every refusal that refresh makes before its first change, a builder of another run at work included.
 
 #### Scenario: A builder is at work
 - **WHEN** the image does not match and another builder is at work

@@ -57,8 +57,10 @@ PUBLISHED_FILE_SHA256 = (
 #: that changes only the image and a version that a later one supersedes each
 #: consume a number. Only one publication may be outstanding at a time, so each
 #: later bootstrap change joins the pending one.
-PENDING_TEMPLATE_VERSION = None
-PENDING_FILE_SHA256 = None
+PENDING_TEMPLATE_VERSION = 15
+PENDING_FILE_SHA256 = (
+    "afd8c140947b2f6987209004610bd15e732cf220cb3db9fa249bcec8ffde49b8"
+)
 
 
 def _end_one_job_snippet():
@@ -811,6 +813,8 @@ sleep() {
   printf '%s\n' "$(( $(cat "$STUB_DIR/clock") + $1 ))" > "$STUB_DIR/clock"
 }
 runuser() { shift 3; "$@"; }
+# The fake process table names each owner in a file.
+stat() { if [ "$2" = %U ]; then cat "${@: -1}/owner"; else command stat "$@"; fi; }
 """
 
 #: Drops the options and the duration, then runs the rest: the poll itself, as
@@ -896,10 +900,14 @@ class TailHarness:
         )
 
     def tail_text(self):
-        lines = BOOTSTRAP.read_text(encoding="utf-8").splitlines()
+        script = BOOTSTRAP.read_text(encoding="utf-8")
+        lines = script.splitlines()
         start = lines.index("JOB_RC=0")
+        # The functions that end a job, without the start of the Spot watcher.
+        enders = "end_one_job() {" + script.partition("\nend_one_job() {")[2]
+        enders = enders.partition("\nspot_watch && report_runner_end &")[0]
         functions = ("cleanup_capture", "uptime_seconds", "remove_registration", "on_exit")
-        shipped = [*map(_function_snippet, functions), EXIT_STUBS, "trap on_exit EXIT"]
+        shipped = [*map(_function_snippet, functions), enders, EXIT_STUBS, "trap on_exit EXIT"]
         return (
             "\n".join(shipped + lines[start:])
             .replace("/var/lib/forgejo-runner", str(self.work))
@@ -955,6 +963,7 @@ class TailHarness:
         capture_available=True,
         clock_offset=0,
         ptrace_limited=True,
+        stubs="",
         env=None,
     ):
         """Launch the extracted tail and return the process.
@@ -966,7 +975,8 @@ class TailHarness:
         non-empty directory where the registration file lives, which makes the
         shipped ``rm -f`` fail; no command is stubbed for that.
         ``ptrace_limited=False`` starts the tail as a worker that could not confirm
-        the ptrace limit. ``env`` adds variables to the environment of the
+        the ptrace limit. ``stubs`` is shell code that replaces more commands.
+        ``env`` adds variables to the environment of the
         bootstrap shell.
         """
         self._reset()
@@ -1013,6 +1023,7 @@ class TailHarness:
                     COMMON_STUBS,
                     f"id() {{ printf '%s\\n' {self.JOB_UID}; }}",
                     timeout,
+                    stubs,
                     self.tail_text(),
                     "",
                 )
@@ -1681,6 +1692,139 @@ class ClaimLoopTests(TailHarness, unittest.TestCase):
         self.assertEqual(facts.exit_code, 0)
         self.assertEqual(facts.errors, ())
         self.assertIsNone(facts.job_process)
+
+
+@unittest.skipUnless(shutil.which("bash"), "the claim loop runs under bash")
+class RegistrationWatchTests(TailHarness, unittest.TestCase):
+    """Run the shipped poll pipeline with a runner whose registration is gone.
+
+    The runner is a real process, so it gets real signals. Its entry in the fake
+    process table names it, and no entry names another process. The uptime is
+    virtual: each step of a scenario moves it and then waits a moment, so the
+    watcher reads the line at that uptime.
+    """
+
+    MARKER = "bootstrap registration-gone: ending the job"
+    PREFIX = 'time="2026-01-01T00:00:00Z" level=warning msg="'
+    GONE = "unauthenticated: unregistered runner"
+    LOG = f'{PREFIX}ReportLog error: {GONE}" task_id=1'
+    STATE = f'{PREFIX}ReportState error: {GONE}" task_id=1'
+    #: The grace period takes real time, so the runner can end by itself in it.
+    REAL_PAUSE = "sleep() { command sleep 1; }"
+
+    def setUp(self):
+        super().setUp()
+        (self.proc / "500" / "owner").write_text("root", encoding="utf-8")
+
+    def runner(self, *steps, on_term="exit 0"):
+        return "\n".join(
+            (
+                f"trap {shlex.quote(on_term)} TERM",
+                'mkdir -p "$PROC_DIR/$$"',
+                'printf "%s\\0" "$STUB_DIR/forgejo-runner" one-job > "$PROC_DIR/$$/cmdline"',
+                f'printf "PPid:\\t500\\nUid:\\t{self.JOB_UID}\\t{self.JOB_UID}\\t{self.JOB_UID}\\t{self.JOB_UID}\\n"'
+                ' > "$PROC_DIR/$$/status"',
+                'printf runner > "$PROC_DIR/$$/owner"',
+                "at() {",
+                '  echo "$1.00 1.00" > "$PROC_DIR/uptime.new"',
+                '  mv "$PROC_DIR/uptime.new" "$PROC_DIR/uptime"',
+                "}",
+                *steps,
+                "exit 5",
+            )
+        )
+
+    @staticmethod
+    def each_second(first, last, *lines):
+        printed = " ".join(map(shlex.quote, lines))
+        return (
+            f"for second in $(seq {first} {last}); do\n"
+            f"  at $second; printf '%s\\n' {printed} >&2; sleep 0.04\n"
+            "done"
+        )
+
+    def assert_job_ended(self, completed, marker):
+        console = completed.stdout.splitlines()
+        self.assertEqual(console.count(self.MARKER), 1)
+        self.assertEqual(self.markers(completed), [marker])
+        self.assertLess(console.index(self.MARKER), console.index(marker))
+        self.assertEqual(len(self.read_lines("calls")), 1)
+        self.assertEqual(self.read_text("cleanup"), "cleanup")
+
+    def test_a_lost_registration_ends_the_runner_once(self):
+        for line in (self.LOG, self.STATE):
+            with self.subTest(line=line):
+                completed = self.run_tail(
+                    polls=[self.runner(self.each_second(101, 300, line)), self.job_poll()],
+                    stubs=self.REAL_PAUSE,
+                )
+                self.assert_job_ended(completed, "bootstrap one-job completed rc=0")
+                # Not before the 30 seconds are over.
+                self.assertGreaterEqual(completed.stdout.count(line), 30)
+
+    def test_a_runner_that_ignores_the_first_signal_is_killed(self):
+        poll = self.runner(self.each_second(101, 300, self.LOG, self.STATE), on_term="")
+        completed = self.run_tail(polls=[poll, self.job_poll()])
+        self.assert_job_ended(completed, "bootstrap one-job timeout rc=137")
+
+    def test_no_poll_follows_even_when_the_ended_runner_reads_as_an_empty_poll(self):
+        status, message = self.no_task()
+        on_term = f'rm -r "$PROC_DIR/$$"; echo {shlex.quote(message)} >&2; exit {status}'
+        poll = self.runner(self.each_second(101, 300, self.LOG), on_term=on_term)
+        completed = self.run_tail(polls=[poll, self.job_poll()], stubs=self.REAL_PAUSE)
+        self.assertEqual(completed.stdout.splitlines().count(self.MARKER), 1)
+        self.assertEqual(len(self.read_lines("calls")), 1)
+        self.assertEqual(completed.returncode, 0)
+
+    def test_lines_after_the_capture_bound_still_end_the_runner(self):
+        flood = f"head -c {int(_literal_value('CAPTURE_LIMIT_BYTES')) * 4} /dev/zero | tr '\\0' x; echo"
+        poll = self.runner(flood, self.each_second(101, 300, self.LOG))
+        completed = self.run_tail(polls=[poll], stubs=self.REAL_PAUSE)
+        self.assert_job_ended(completed, "bootstrap one-job completed rc=0")
+
+    def test_other_output_does_not_end_the_runner(self):
+        lost = (self.LOG, self.STATE)
+        final = f'{self.PREFIX}uploading final logs failed, but will be retried: {self.GONE}" task_id=1'
+        gateway = f'{self.PREFIX}ReportLog error: unavailable: 502 Bad Gateway" task_id=1'
+        # A quote inside a message is escaped in this log format.
+        quoted = self.PREFIX + self.LOG.replace('"', '\\"') + '"'
+        cases = {
+            "one line": [self.each_second(101, 101, self.LOG), "at 200; sleep 0.04"],
+            "a short burst": [self.each_second(101, 125, *lost), "at 200; sleep 0.04"],
+            "many lines at once": [f"for _ in $(seq 200); do echo {shlex.quote(self.LOG)}; done"],
+            "two bursts": [self.each_second(101, 120, *lost), self.each_second(135, 154, *lost)],
+            "final logs": [self.each_second(101, 160, final)],
+            "502": [self.each_second(101, 160, gateway)],
+            "quoted text": [self.each_second(101, 160, quoted)],
+            "a normal job": [self.each_second(101, 160, 'level=info msg="task 1"')],
+        }
+        for name, steps in cases.items():
+            with self.subTest(name):
+                completed = self.run_tail(polls=[self.runner(*steps)])
+                self.assert_finished_attempt(
+                    completed, marker="bootstrap one-job failed rc=5", status=5
+                )
+                self.assertNotIn(self.MARKER, completed.stdout)
+
+    def test_a_dead_watcher_does_not_stop_the_runner(self):
+        total = int(_literal_value("CAPTURE_LIMIT_BYTES")) * 4
+        poll = self.runner(f"head -c {total} /dev/zero | tr '\\0' x", "echo; echo END")
+        completed = self.run_tail(polls=[poll], stubs="grep() { return 2; }")
+        self.assert_finished_attempt(completed, marker="bootstrap one-job failed rc=5", status=5)
+        self.assertIn("END", completed.stdout.splitlines())
+
+    def test_the_marker_changes_no_console_fact(self):
+        from ci_burst.export import parse_console
+
+        self.assertEqual(
+            BOOTSTRAP.read_text(encoding="utf-8").count(f'echo "{self.MARKER}"'), 1
+        )
+        for ending in ("completed rc=0", "timeout rc=137"):
+            rest = f"STEP job up=99s\nbootstrap one-job {ending}"
+            with self.subTest(ending):
+                self.assertEqual(
+                    parse_console(f"{self.LOG}\n{self.MARKER}\n{rest}"), parse_console(rest)
+                )
 
 
 @unittest.skipUnless(shutil.which("bash") and shutil.which("jq"), "the head needs bash and jq")

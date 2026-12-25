@@ -24,12 +24,13 @@ fail() { echo "create-identity: $*; nothing was changed" >&2; exit 1; }
 
 # The two names become part of a remote command.
 [[ $user =~ ^[A-Za-z0-9_-]+$ ]] || fail "the user name may have only letters, digits, - and _"
+[[ $host != -* ]] || fail "the SSH host must not start with -"
 [[ $directory =~ ^/[A-Za-z0-9/_-]+$ ]] || fail "the directory must be an absolute path of plain characters"
 statements=$(jq -r '.Statement[] | "  \(.Effect) \(.Sid): \([.Action] | flatten | join(", "))"' "$policy") ||
   fail "$policy is not a policy"
 ! grep -qE '123456789012|0123456789abcdef0|example-ci-burst' "$policy" || fail "$policy still has example values"
 account=$(aws sts get-caller-identity --query Account --output text) || fail "the AWS login does not work"
-other=$(grep -oE '[0-9]{12}' "$policy" | grep -vx "$account" | head -n 1 || true)
+other=$(grep -owE '[0-9]{12}' "$policy" | grep -vx "$account" | head -n 1 || true)
 [ -z "$other" ] || fail "$policy names the account $other, but the login is in $account"
 if found=$(aws iam get-user --user-name "$user" 2>&1); then
   fail "the user $user exists"

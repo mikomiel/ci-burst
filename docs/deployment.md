@@ -124,25 +124,31 @@ name. The policies are deliberately small:
   instance with the worker role. Keep that role small;
 - `TerminateInstances` carries an `ec2:ResourceTag/ci-burst:managed = true`
   condition, so an instance the controller did not tag cannot be terminated;
-- `ec2:GetConsoleOutput` is one read grant, on `instance/*`, for the `export`
-  command only. The shipped scaler policy is not tag-scoped: the boundary is the
-  identity that holds the grant, so keep it on the scaler user and off every
-  other identity. Skip the grant if you do not install the export unit; nothing
-  else reads a console;
+- `ec2:GetConsoleOutput` is one read grant for the `export` command only. It
+  carries the `ec2:ResourceTag` conditions for `ci-burst:managed` and
+  `ci-burst:deployment`, so the scaler reads the consoles of this deployment's
+  instances only. Keep it on the scaler user and off every other identity. Skip the
+  grant if you do not install the export unit; nothing else reads a console;
 - the reaper has no `RunInstances` at all, and the scaler cannot create users,
   read other parameters or change IAM.
 
 The deployment identifier is a placeholder in every policy as well: the launch
-and tagging grants (`aws:RequestTag/ci-burst:deployment`) and both termination
-grants (`ec2:ResourceTag/ci-burst:deployment`) require it to equal the TOML's
-`deployment` value. Change them together - changing only the TOML denies every
-later launch and termination.
+and tagging grants (`aws:RequestTag/ci-burst:deployment`), both termination
+grants and the console grant (`ec2:ResourceTag/ci-burst:deployment`) require it to
+equal the TOML's `deployment` value. Change them together - changing only the TOML denies every
+later launch, termination and console read.
 
 These files are examples. An operator attaches them and applies each later change
 to them; no command, release or merge in this repository does. To update an
 attached policy, keep the previous document, attach the new one and confirm one
 launch. If the launch is refused with `UnauthorizedOperation`, attach the previous
 document again.
+
+If you attached an earlier scaler policy, attach this one again to limit console
+reads by tag. Then confirm an `export` run that read a console, best with a worker
+that just ended: `console_reads` is above 0, and the notes hold neither
+`console_read_failed` nor `console_retry_failed`. If reads are refused, attach the
+previous document again.
 
 Each user needs one access key, in the credential file on the host that uses it.
 [`create-identity.sh`](../deploy/iam/create-identity.sh) creates the user, the policy

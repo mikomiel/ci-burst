@@ -46,7 +46,7 @@ from .config import QUEUE_SEEN_FILE, ZoneCandidate
 from .cost import CostModel
 from .credit import evidence as credit_evidence
 from .errors import ConfigRefusal, DeadlineRefusal, PASS_DEADLINE_EXCEEDED, ProviderRefusal, Refusal, StateRefusal
-from .export import _write_atomic, default_record_path
+from .export import _read_event_file, _write_atomic, default_record_path
 from .forgejo import ForgejoObserver
 from .launch_evidence import read_launch_evidence
 from .ledger import Ledger, current_window
@@ -110,6 +110,7 @@ COVERING_STATES = ("starting", "running")
 #: When the controller first saw each waiting job, beside the ledger: the record of the
 #: ``controller.min_queue_wait_seconds`` hold (``Controller._queue_wait``).
 QUEUE_SEEN_VERSION = 1
+MAX_QUEUE_SEEN_BYTES = 16 * 1024 * 1024
 
 COST_SCOPE_NOTE = (
     "Tracked cost estimates compute at the Spot price taken when the launch was accepted, plus the "
@@ -155,7 +156,10 @@ def _read_queue_seen(path):
     can only delay a launch.
     """
     try:
-        record = json.loads(path.read_bytes())
+        content = _read_event_file(path, MAX_QUEUE_SEEN_BYTES)
+        if content is None:
+            return None
+        record = json.loads(content)
     except (OSError, ValueError, RecursionError):
         return None
     if not isinstance(record, dict) or type(record.get("version")) is not int or record["version"] != QUEUE_SEEN_VERSION:

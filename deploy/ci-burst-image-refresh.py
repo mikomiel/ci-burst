@@ -3,7 +3,7 @@
 
 ci-burst-image-refresh.service runs it on the host of the controller. It runs
 worker_image.py in the controller image on a copy of the deployment TOML, and
-moves the live pin only after that moved the pin of the copy.
+moves the live pin itself, only after that moved the pin of the copy.
 docs/warm-image.md, "Scheduled refresh", owns the steps.
 """
 
@@ -28,6 +28,9 @@ CONTAINER_UID = 10001
 IMAGE = "localhost/ci-burst:latest"
 SCRIPT = "/srv/ci-burst/deploy/runner/image/worker_image.py"
 MAX_BUILDS = 2
+MAX_COPY_BYTES = 1024 * 1024
+#: The same pattern as in worker_image.py: the pin, and the record of the last promotion above it.
+PIN_LINE = re.compile(rb"^(?:# worker_image\.py promoted [0-9]+ to [0-9]+\n)?([ \t]*launch_template_version[ \t]*=[ \t]*)[0-9]+(?=[ \t\r]*(?:#.*)?$)", re.MULTILINE)
 #: Time for worker_image.py to terminate its builder. TimeoutStopSec of the unit is longer.
 STOP_SECONDS = 180
 EMPTY = {"digest": None, "builds": 0, "last_build": None, "promoted_digest": None,
@@ -97,6 +100,33 @@ def pin_of(data):
     return tomllib.loads(data.decode())["aws"]["launch_template_version"]
 
 
+def built_version(path):
+    """The version in the copy. The container wrote that file, so nothing else of it is used."""
+    def opener(name, flags):
+        return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+    with open(path, "rb", opener=opener) as copy:
+        if not stat.S_ISREG(os.fstat(copy.fileno()).st_mode):
+            raise RefreshError("the copy is not a regular file")
+        data = copy.read(MAX_COPY_BYTES + 1)
+    if len(data) > MAX_COPY_BYTES:
+        raise RefreshError("the copy is too large")
+    version = pin_of(data)
+    if type(version) is not int or version < 1:
+        raise RefreshError("the pin of the copy is not a version number")
+    return version
+
+
+def with_pin(data, version, record):
+    """``data`` with the pin moved as worker_image.py does it: ``record`` replaces the last one."""
+    text, count = PIN_LINE.subn(rb"%s\g<1>%d" % (record, version), data)
+    wanted = tomllib.loads(data.decode())
+    wanted["aws"]["launch_template_version"] = version
+    if count != 1 or tomllib.loads(text.decode()) != wanted:
+        raise RefreshError("the live pin is not one plain line: edit by hand")
+    return text
+
+
 def fresh_work(args, name, files):
     """A new work directory with these files, owned by the container user."""
     work = args.state_dir / name
@@ -139,19 +169,21 @@ def lock_live(path, wait):
         time.sleep(1)
 
 
-def replace_live(args, run, name, command, before_rename=lambda: None, start_pin=None):
-    """Run ``promote`` on a copy of the current live file, and rename the copy into place."""
+def replace_live(args, run, name, version, before_rename=lambda: None, start_pin=None):
+    """Move the live pin after ``promote`` accepted it on a copy. Without ``start_pin`` it is a rollback."""
     with lock_live(args.config, args.lock_wait):
         before = args.config.read_bytes()
         if start_pin is not None and pin_of(before) != start_pin:
             raise RefreshError(f"the live pin is no longer {start_pin}")
         work = fresh_work(args, name, {"deployment.toml": before})
         # Its output names a rollback command with the paths of the container.
-        done = worker_image(args, run, work, ["promote", *command], stdout=subprocess.PIPE, text=True)
+        command = ["promote", str(version), *(["--rollback"] if start_pin is None else [])]
+        done = worker_image(args, run, work, command, stdout=subprocess.PIPE, text=True)
         if done.returncode:
             raise RefreshError(f"promote failed: {done.stdout}")
+        record = b"" if start_pin is None else b"# worker_image.py promoted %d to %d\n" % (start_pin, version)
         like = args.config.stat()
-        staged = stage(args.config, (work / "deployment.toml").read_bytes(), stat.S_IMODE(like.st_mode),
+        staged = stage(args.config, with_pin(before, version, record), stat.S_IMODE(like.st_mode),
                        (like.st_uid, like.st_gid))
         # For a writer that takes no lock, such as an editor.
         if args.config.read_bytes() != before:
@@ -168,7 +200,7 @@ def publish(args, run, deployment, state, start_pin, version):
         save(args, deployment, state)
 
     try:
-        replace_live(args, run, "work", [str(version)], record, start_pin)
+        replace_live(args, run, "work", version, record, start_pin)
     except OSError:
         state["promoted_digest"] = previous
         raise
@@ -177,7 +209,7 @@ def publish(args, run, deployment, state, start_pin, version):
 def rollback(args, run):
     """Pin an older version. It has its own work directory and container, so it can run beside a build."""
     try:
-        replace_live(args, run, "rollback", [str(args.rollback), "--rollback"])
+        replace_live(args, run, "rollback", args.rollback)
     except (OSError, ValueError, KeyError, RefreshError) as error:
         print(f"failed: {error}", file=sys.stderr)
         return 1
@@ -225,7 +257,7 @@ def refresh(args, run, now, deployment, state):
         elif code:
             raise RefreshError(f"prune ended with {code}")
     code = worker_image(args, run, work, ["refresh", "--no-prune", *inputs]).returncode
-    version = pin_of((work / "deployment.toml").read_bytes())
+    version = built_version(work / "deployment.toml")
     # A moved pin means a tested image, also after exit 1 for a snapshot that stayed.
     if version == pin:
         raise RefreshError(f"refresh ended with {code} and did not move the pin")

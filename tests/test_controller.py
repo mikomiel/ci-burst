@@ -33,6 +33,7 @@ from ci_burst.money import format_money
 from support import (
     Clock,
     FakeAws,
+    fed_fifo,
     FakeObserver,
     futile_record,
     instance,
@@ -3144,6 +3145,27 @@ class QueueWaitTests(ControllerCase):
     def test_a_file_that_cannot_be_read_is_reset_for_plan(self):
         self.seen_path().mkdir()
         planned = self.pass_of("plan", 0)
+        self.assert_held(planned, 1)
+        self.assertTrue(planned["queue_seen_reset"])
+
+    def test_a_link_or_an_oversized_file_is_reset(self):
+        record = json.dumps({"version": 1, "seen": {"0:1": 0}}).encode()
+        for name in ("a link", "above 16 MiB"):
+            with self.subTest(name):
+                self.setUp()
+                if name == "a link":
+                    target = self.root / "elsewhere.json"
+                    target.write_bytes(record)
+                    self.seen_path().symlink_to(target)
+                else:
+                    self.seen_path().write_bytes(record.ljust(16 * 1024 * 1024 + 1))
+                planned = self.pass_of("plan", 0)
+                self.assert_held(planned, 1)
+                self.assertTrue(planned["queue_seen_reset"])
+
+    def test_a_fifo_does_not_block_and_is_reset(self):
+        with fed_fifo(self.seen_path(), json.dumps({"version": 1, "seen": {"0:1": 0}}).encode()):
+            planned = self.pass_of("plan", 0)
         self.assert_held(planned, 1)
         self.assertTrue(planned["queue_seen_reset"])
 

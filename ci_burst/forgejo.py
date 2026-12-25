@@ -323,6 +323,8 @@ class ForgejoObserver:
         token = self._environ.get(self._config.forgejo.token_env)
         if not token:
             raise ObservationRefusal("FORGEJO_TOKEN_MISSING", self._config.forgejo.token_env)
+        if not _TOKEN_SHAPE.fullmatch(token):
+            raise ObservationRefusal("FORGEJO_TOKEN_INVALID", self._config.forgejo.token_env)
         return token
 
     def _headers(self, token):

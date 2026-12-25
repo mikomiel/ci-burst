@@ -304,9 +304,10 @@ the inputs. If it does not and a build may start, it deletes old images
 (`prune --keep 1 --apply`) by the pins of that copy, and releases the lock. A snapshot that
 stays does not stop the run. Then it builds and tests on the copy
 (`refresh --no-prune`), so you can change settings meanwhile. Last, it locks the live TOML
-again, checks that its pin did not move, and applies `promote` to the current file, so
-your changes stay. It prints the command to go back. If a tool renders the TOML, put the
-new pin in its source.
+again, checks that its pin did not move, and runs `promote` on a new copy as a check. When
+that passes, the program itself changes only the pin and its record in the current file, so
+your changes stay. It publishes no file that the container wrote. It prints the
+command to go back. If a tool renders the TOML, put the new pin in its source.
 
 At least 6 hours pass between builds (`--min-hours`), and at most 2 builds start while
 the digest of the inputs stays the same. A failed or killed build counts. The result is

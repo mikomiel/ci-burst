@@ -146,9 +146,9 @@ longer covers it, so each pass would launch again. The hold thins that loop.
 it: a hand edit, or a record that lost some of its fields, is outside what the
 brake promises, and it can hold launches until the window passes or count a
 worker twice. The read makes no
-provider or queue call, and the reader makes no ledger call: it needs only the
-file and the operations of this deployment that the pass reads from its open
-ledger (see below). They open the file without blocking
+provider or queue call. It looks up only the operations of the workers that ended
+in the window, in the ledger that the pass has open (see below). A failed ledger
+read stops the pass; it does not count as missing evidence. They open the file without blocking
 and read it only when it is a regular file that is not a link, so a FIFO at the
 path cannot stall a pass.
 They take the type, the age and the size from the open file and decide before
@@ -181,10 +181,9 @@ marker, for example after a hard kill, is counted and can clear a hold. A worker
 that still runs is never counted, even when it registered.
 
 A worker counts only when the ledger holds its operation for this deployment. The
-pass reads the operation rows from the ledger that it has open. `plan` reads them
-beside its state block. `apply` reads them at the end of reconciliation, inside
-the transaction that has settled its rows and read the slot. The hold adds one
-read of the open connection, no provider call and no schema change. A row counts
+pass looks them up by identifier at the decision, in the ledger that it has open.
+`apply` holds the writer lock and changes no row between its reconciliation and
+that lookup. A row counts
 when its frozen request does not name another deployment and it holds the
 configured Region and, in `apply`, the account that the pass resolved. The deployment is the
 one that the scope check reads, the `ci-burst:deployment` tag of the frozen
@@ -236,7 +235,7 @@ state is `fresh`. The states, in the order they are tested:
 | State | Meaning |
 | --- | --- |
 | `missing` | no file at the path |
-| `unreadable` | the file cannot be opened or read, is not a regular file (a FIFO, a directory) or is a link, or the reader failed in a way it did not foresee |
+| `unreadable` | the file cannot be opened or read, is not a regular file (a FIFO, a directory) or is a link, or the reader failed in a way it did not foresee. A failed ledger read is not this state: it stops the pass |
 | `stale` | the modification time is more than 600 seconds old, or after the controller clock. The reader reads the clock after it has taken the file's status from the open descriptor, so a heartbeat that `export` refreshes while the pass reads is not after the clock; the age, the record dates and the window all use that one reading |
 | `malformed` | larger than 16 MiB, not UTF-8 JSON (a `NaN`, `Infinity` or `-Infinity` constant counts as not JSON), a JSON object that names a member twice at any level (a decoder keeps only the last value, and `export` never writes one; `export` refuses a constant and a repeat in the same way when it loads its own record, [Worker evidence](observation.md#worker-evidence)), another record version, or one record with a bad field the hold reads (a `seen` after the controller clock is one), an instance key that `export` rejects, or a registration marker (`job_process`, `spot_interruption`) of a shape that `export` does not write. The hold drops the whole file. When `export` loads its own record, it repairs or drops one bad record, and not the file ([Worker evidence](observation.md#worker-evidence)) |
 | `fresh` | the hold is evaluated |

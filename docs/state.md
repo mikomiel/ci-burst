@@ -93,11 +93,12 @@ whatever the outcome; `instance_id` is `null` until a launch is confirmed, and
 | `refused` | `["unresolved_intent_lifetime_mismatch"]` | `null` | absent | from the operation | `[]` |
 | `refused` | `["unresolved_intent_lifetime_short"]` | `null` | absent | from the operation | `[]` |
 | `refused` | `["unresolved_intent_request_damaged"]` | `null` | absent | from the operation | `[]` |
+| `wait` | `["paused"]` or `["pause_unreadable"]` | `null` | absent | from the operation | `[]` |
 
 Every record also carries `operation`. The top level carries the deciding
 intent's `operation`, `decision`, `expires_at` and `reservation`; its
 `instance_id` appears only when that intent was confirmed, its `reasons` only for
-the five refusals above, and its `refusal` only for an uncertain retry. The top
+the five refusals and the pause above, and its `refusal` only for an uncertain retry. The top
 level carries no `attempts` field, and a resume sends one frozen request, so a
 record's `attempts` is always empty.
 

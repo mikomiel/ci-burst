@@ -93,6 +93,13 @@ podman pull ghcr.io/mikomiel/ci-burst:X.Y.Z
 podman tag ghcr.io/mikomiel/ci-burst:X.Y.Z localhost/ci-burst:latest
 ```
 
+Versions up to 0.14.0 have no image. To verify that this repository built the
+image, run:
+
+```sh
+gh attestation verify oci://ghcr.io/mikomiel/ci-burst:X.Y.Z --repo mikomiel/ci-burst
+```
+
 Or build it from a checkout of this repository. A host with the
 [refresh timer](#keep-the-image-current) builds it on its own, and replaces
 an image that you tagged by hand when `main` changes. Such a host can also

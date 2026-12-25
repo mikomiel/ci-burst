@@ -1,8 +1,8 @@
 """One read-only report for the operator: state, estimated cost, settings and their history.
 
-It reads the configuration, the ledger and the directory of ``export``. It makes
-no provider or queue call, needs no credential and writes nothing except
-``--output``. The ledger is the only source of cost.
+It reads the configuration, the ledger, the directory of ``export`` and the pause
+file. It makes no provider or queue call, needs no credential and writes nothing
+except ``--output``. The ledger is the only source of cost.
 
 The ledger, the history and the export record are untrusted: the container of
 every command that runs can write them. A history record is shown only when each
@@ -22,6 +22,7 @@ from calendar import timegm
 from html import escape
 from pathlib import Path
 
+from . import pause
 from .config import MAX_INSTANCES, _instance_types, _integer, _money
 from .cost import TERMINAL_STATES, CostModel
 from .errors import ConfigRefusal, Refusal, StateRefusal
@@ -85,7 +86,14 @@ def build(config, now=None):
         exported = info.st_mtime if stat.S_ISREG(info.st_mode) else None
     except OSError:
         exported = None
+    held = pause.read_pause(lambda: now)
     warnings = []
+    if held is not None:
+        warnings.append(
+            "New workers are paused because the pause state cannot be read. Run ci-burst-pause resume on the host, or pause again."
+            if held.until is None
+            else f"New workers are paused until {pause.utc(held.until)}. Reason: {held.text}"
+        )
     if ledger is None:
         warnings.append("There is no ledger at the configured path, so there are no workers and no costs to show.")
     if exported is None:
@@ -101,6 +109,7 @@ def build(config, now=None):
         "deployment": config.deployment,
         "workers": ledger and ledger["workers"],
         "max_instances": config.controller.max_instances,
+        **({} if held is None else {"pause": held.as_dict()}),
         "warnings": warnings,
         "running": ledger and ledger["running"],
         "costs": ledger and ledger["costs"],
@@ -284,7 +293,7 @@ def _history_record(line):
 
 # -- output -------------------------------------------------------------
 def check_output(config, path):
-    """Refuse an output path that is an input, or is not a plain file in an existing directory."""
+    """Refuse an output path that is an input or in an input directory, or is not a plain file in an existing directory."""
     target = Path(path)
     if not target.parent.is_dir():
         raise Refusal("OUTPUT_REFUSED", "the directory of --output does not exist")
@@ -292,8 +301,9 @@ def check_output(config, path):
         raise Refusal("OUTPUT_REFUSED", "--output is a link or is not a regular file")
     database = config.state.database
     inputs = {p.parent.resolve() for p in (database, database.resolve(), default_record_path(database))}
+    inputs.add(pause.PAUSE_FILE.parent.resolve())
     if target.resolve() == config.path.resolve() or inputs.intersection(target.resolve().parents):
-        raise Refusal("OUTPUT_REFUSED", "--output is the configuration or is in the directory of the ledger or export")
+        raise Refusal("OUTPUT_REFUSED", "--output is the configuration or is in the directory of the ledger, export or pause")
 
 
 def write_output(config, path, text):

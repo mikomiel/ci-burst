@@ -428,6 +428,19 @@ stay. The JSON result gives the record as `apply_pass`. The first record adds on
 table to the ledger and does not change the schema version, so an earlier release
 still opens the file.
 
+## Operator pause
+
+`export` also publishes the operator pause:
+
+| Series | Value |
+| --- | --- |
+| `ci_burst_pause_active` | 1 while a pause is in force, also when its state cannot be read; else 0 |
+| `ci_burst_pause_until_timestamp_seconds{reason}` | Unix time at which the pause ends |
+
+The second series exists only for a readable pause in force. Its `reason` label is
+the text of the operator, so it must hold no secret. The series can be late by one
+run of `export`.
+
 ## Sample alerts
 
 Each condition is one PromQL expression. It assumes that Prometheus, on a host
@@ -443,7 +456,7 @@ label matcher for each to the conditions that use `absent`.
 | --- | --- | --- | --- |
 | Export stopped | `absent(ci_burst_export_last_run_timestamp_seconds) or time() - ci_burst_export_last_run_timestamp_seconds > 600` | 5m | `systemctl status ci-burst-export.service`; then [the metrics textfile](#the-metrics-textfile) |
 | No finished apply pass | `absent(ci_burst_apply_last_pass_timestamp_seconds) or time() - ci_burst_apply_last_pass_timestamp_seconds > 900` | 5m | `journalctl -u ci-burst-apply.service -n 50` on the scaler host |
-| Jobs wait and no worker comes | `ci_burst_apply_unmet_demand > 0 or (ci_burst_apply_last_decision unless ignoring(decision, reason) ci_burst_apply_unmet_demand)` | 15m | Read the `reason` label of `ci_burst_apply_last_decision` (`slot_busy` means a full fleet); then `ci-burst explain` and [When nothing launches](troubleshooting.md#when-nothing-launches) |
+| Jobs wait and no worker comes | `(ci_burst_apply_unmet_demand > 0 or (ci_burst_apply_last_decision unless ignoring(decision, reason) ci_burst_apply_unmet_demand)) unless on(deployment) ci_burst_pause_until_timestamp_seconds` | 15m | Read the `reason` label of `ci_burst_apply_last_decision` (`slot_busy` means a full fleet); then `ci-burst explain` and [When nothing launches](troubleshooting.md#when-nothing-launches) |
 | Fleet snapshot is old | `absent(ci_burst_fleet_observation_timestamp_seconds) or time() - ci_burst_fleet_observation_timestamp_seconds > 900` | 5m | `ci-burst status`; then [Fleet snapshot](#fleet-snapshot) |
 | Worker did not register | `increase(ci_burst_worker_unregistered_total[1h]) > 0` | 0m | [Worker evidence](#worker-evidence) |
 | Launch outcome is unknown | `ci_burst_ledger_operations{state="uncertain"} > 0 or ci_burst_ledger_operations{state="intent"} > 0` | 15m | `ci-burst status`; then [Close an unresolved launch](troubleshooting.md#close-an-unresolved-launch) |
@@ -452,7 +465,8 @@ label matcher for each to the conditions that use `absent`.
 
 The second part of "Jobs wait and no worker comes" covers passes that made no
 admission decision, for example because the queue read was refused or the cleanup
-failed.
+failed. The last part silences both during a readable pause. An unreadable pause
+state has no such series, so the alert still fires for it.
 "Cleanup did not run" also fires for a timer that was never enabled and for a
 cleanup host that is down: the series is then absent, zero or old. Without that
 exporter, run a scheduled `systemctl show` check that reports to another host,

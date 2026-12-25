@@ -81,6 +81,7 @@ from .errors import ProviderRefusal, Refusal
 from .explain import REASONS
 from .ledger import NONTERMINAL, TERMINAL, Ledger, current_window
 from .money import format_money
+from .pause import Pause, read_pause
 
 #: One run reads at most this many consoles. The budget is spent on records that
 #: can still carry new evidence, live workers first; a run with more candidates
@@ -857,6 +858,7 @@ class RunSummary:
     fleet: dict | None = None
     fleet_stale: bool = False
     apply_pass: dict | None = None
+    pause: Pause | None = None
     notes: list = field(default_factory=list)
     duration: float = 0.0
 
@@ -984,6 +986,7 @@ class Exporter:
             provider_state = _normalize_state(instance.state)
             summary.states[provider_state] = summary.states.get(provider_state, 0) + 1
         self._read_ledger(summary, current)
+        summary.pause = read_pause(lambda: current)
         reads_before = state.get("console_reads", 0)
         paths = (events_file, metrics_file, state_file)
         unread = len(candidates) - len(read)
@@ -1677,6 +1680,19 @@ def render_metrics(summary, now, console_reads_total):
                 "Waiting jobs that the last finished apply pass wanted to cover and did not.",
                 [({}, summary.apply_pass["unmet_demand"])],
             )
+    emit(
+        "ci_burst_pause_active",
+        "gauge",
+        "1 while the operator pause is in force, also when its state cannot be read; else 0.",
+        [({}, int(summary.pause is not None))],
+    )
+    if summary.pause is not None and summary.pause.until is not None:
+        emit(
+            "ci_burst_pause_until_timestamp_seconds",
+            "gauge",
+            "Unix time at which the operator pause ends, with the reason that the operator gave.",
+            [({"reason": summary.pause.text}, summary.pause.until)],
+        )
     emit(
         "ci_burst_export_last_run_timestamp_seconds",
         "gauge",

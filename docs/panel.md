@@ -9,12 +9,15 @@ command on the controller host changes four of the settings.
 python -m ci_burst report --config deployment.toml [--format json|html] [--output PATH]
 ```
 
-`report` reads the deployment TOML, the ledger and the directory of `export`
-beside it. It makes no cloud or queue call and needs no credential and no
+`report` reads the deployment TOML, the ledger, the directory of `export`
+beside it and the operator pause file in `/var/lib/ci-burst-pause`. It makes no cloud or queue call and needs no credential and no
 network. The default format is JSON. The page shows, in this order:
 
 1. When it was made, the workers in use out of the limit, and warnings. Workers
    in use are the ledger rows that have not ended, unresolved launches included.
+   While new workers are paused, the first warning says so, with the reason and
+   the end in UTC, or that the pause state cannot be read. An unreadable state
+   does not refuse the report. The JSON format also has a `pause` block.
 2. A chart of the last 24 hours: the most workers at the same time in each 15
    minutes, by UTC time. The dashed line is the current limit, not an earlier one.
 3. The estimated cost of today, the budget window against the allowance, the last
@@ -42,13 +45,14 @@ Limits:
 - A zone with its own template version is not shown, only that it is possible.
   For a setting that is not on the page, the history says only that it changed.
 - It holds no token, account, address or repository name, but it shows the
-  deployment name, settings and costs. Treat it as private.
+  deployment name, settings, costs and the reason of a pause. Treat it as private.
 - More than 100,000 launches in 30 days refuse the report.
 
 A configuration or ledger that cannot be read exits `2` and leaves the old file as
 it was. `--output` replaces the file by a rename and gives it mode `0644`. It
 refuses (`OUTPUT_REFUSED`) a link, a target that is not a regular file, a missing
-directory, the configuration file and any path in the directory of the ledger.
+directory, the configuration file and any path in the directory of the ledger,
+of `export` or of the pause file.
 
 The ledger uses SQLite's rollback journal and not WAL, so a read-only mount is
 enough. After a crash of `apply` in the middle of a write, the journal needs a

@@ -16,7 +16,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from unittest import mock
 
-from ci_burst import report
+from ci_burst import pause, report
 from ci_burst.cli import main
 from ci_burst.config import load
 from ci_burst.cost import CostModel
@@ -500,6 +500,47 @@ class PageTests(ReportCase):
             self.assertIn(command, text)
 
 
+class PauseTests(ReportCase):
+    def setUp(self):
+        super().setUp()
+        self.pause_file = self.root / "pause" / "pause.json"
+        self.pause_file.parent.mkdir()
+        patcher = mock.patch.object(pause, "PAUSE_FILE", self.pause_file)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def pause(self, **overrides):
+        state = {"version": 1, "since": NOW - 60, "until": NOW + 3600, "reason": "router work"} | overrides
+        self.pause_file.write_text(json.dumps(state))
+
+    def test_the_report_and_the_top_of_the_page_show_the_pause_with_an_escaped_reason(self):
+        self.pause(reason=HOSTILE)
+        document = self.build()
+        self.assertEqual(document["pause"], {"until": NOW + 3600, "reason": HOSTILE})
+        page = report.render_html(document)
+        self.assertNotIn("<script", page)
+        self.assertNotIn("<img", page)
+        text = Page(page).text
+        warning = f"New workers are paused until 2027-01-15T09:00:00Z. Reason: {HOSTILE}"
+        self.assertIn(warning, text)
+        self.assertLess(text.index(warning), text.index("Estimated cost"))
+        self.assertEqual(document["warnings"][0], warning)
+
+    def test_no_pause_and_an_ended_pause_say_nothing(self):
+        for until in (None, NOW):
+            with self.subTest(until=until):
+                if until is not None:
+                    self.pause(until=until)
+                self.assertNotIn("pause", self.build())
+                self.assertNotIn("paused", self.render().text)
+
+    def test_an_unreadable_state_warns_and_does_not_refuse(self):
+        self.pause_file.write_text("{")
+        self.assertEqual(self.build()["pause"], {"unreadable": True})
+        self.assertIn("paused because the pause state cannot be read", self.render().text)
+        self.assertEqual(self.run_cli("--format", "html", "--output", str(self.page))[0], 0)
+
+
 class CommandTests(ReportCase):
     def setUp(self):
         super().setUp()
@@ -568,6 +609,19 @@ class CommandTests(ReportCase):
         self.export.symlink_to(self.root / "elsewhere")
         self.assertEqual(self.run_cli("--output", str(self.root / "elsewhere" / "observed.json"))[0], 2)
 
+    def test_output_refuses_the_pause_directory(self):
+        directory = self.root / "pause"
+        directory.mkdir()
+        (directory / "pause.json").write_text("untouched")
+        (self.root / "pause-alias").symlink_to(directory)
+        with mock.patch.object(pause, "PAUSE_FILE", directory / "pause.json"):
+            for path in (directory / "pause.json", directory / "index.html", self.root / "pause-alias" / "pause.json"):
+                with self.subTest(path=str(path)):
+                    code, text = self.run_cli("--format", "html", "--output", str(path))
+                    self.assertEqual((code, json.loads(text)["error"]["reason"]), (2, "OUTPUT_REFUSED"))
+        self.assertEqual(os.listdir(directory), ["pause.json"])
+        self.assertEqual((directory / "pause.json").read_text(), "untouched")
+
     def test_an_unreadable_configuration_or_ledger_leaves_the_old_page(self):
         self.page.write_text("old page")
         good = self.config_path.read_text()
@@ -616,9 +670,13 @@ class CommandTests(ReportCase):
         user = {"user": 65534, "group": 65534, "extra_groups": []} if os.geteuid() == 0 else {}
         self.root.chmod(0o755)
         self.page.parent.chmod(0o777)
-        for path in (self.state, *self.state.rglob("*")):
+        paused = self.root / "pause"
+        paused.mkdir()
+        now = int(time.time())
+        (paused / "pause.json").write_text(json.dumps({"version": 1, "since": now, "until": now + 3600, "reason": "router work"}))
+        for path in (self.state, *self.state.rglob("*"), paused, paused / "pause.json"):
             path.chmod(0o555 if path.is_dir() else 0o444)
-        self.addCleanup(lambda: [p.chmod(0o755) for p in (self.state, self.export)])
+        self.addCleanup(lambda: [p.chmod(0o755) for p in (self.state, self.export, paused)])
         def run(*arguments):
             return subprocess.run([sys.executable, *arguments], cwd=ROOT, capture_output=True, text=True, **user)
 
@@ -629,10 +687,16 @@ class CommandTests(ReportCase):
         if probe is None or probe.returncode:
             self.skipTest("another user cannot start this interpreter or read this checkout")
         self.assertEqual(probe.stdout, "False\n")
-        done = run("-m", "ci_burst", "report", "--config", str(self.config_path), "--format", "html",
-                   "--output", str(self.page))
+        # The command in its own process, with the pause path replaced there, so it never reads the one of this host.
+        command = (
+            "import sys; from pathlib import Path; from ci_burst import cli, pause; "
+            "pause.PAUSE_FILE = Path(sys.argv[1]); sys.exit(cli.main(sys.argv[2:]))"
+        )
+        done = run("-c", command, str(paused / "pause.json"), "report", "--config", str(self.config_path),
+                   "--format", "html", "--output", str(self.page))
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn("Estimated cost per day", self.page.read_text())
+        self.assertIn("Reason: router work", self.page.read_text())
 
     def test_the_time_of_the_page_is_the_time_of_the_run(self):
         made = json.loads(self.run_cli()[1])["generated_at"]

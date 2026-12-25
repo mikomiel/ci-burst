@@ -53,6 +53,9 @@ POLL_SECONDS = 30
 #: Pin and way back are in one file, so one rename moves both or neither.
 PIN_LINE = re.compile(rb"^(?:# worker_image\.py promoted [0-9]+ to [0-9]+\n)?([ \t]*launch_template_version[ \t]*=[ \t]*)[0-9]+(?=[ \t\r]*(?:#.*)?$)", re.MULTILINE)
 LIVE_STATES = ["pending", "running", "stopping", "stopped"]
+#: The longest lifetime that warm-cache.sh accepts. Until then a builder's own timer can be armed,
+#: and another run can have set any lifetime up to this one.
+LONGEST_LIFETIME_SECONDS = 14400
 
 #: What can stand in front of a line of the recipe: the kernel log and cloud-init, and before
 #: these the login prompt or a terminal query. A "|" there is the frame of consumer output.
@@ -128,16 +131,31 @@ def ec2_client(profile, region):
     return ec2
 
 
-def terminate_builders(ec2, config, launched=()):
-    """Terminate the given builders and every other live builder of the deployment."""
+def leftover_builders(ec2, config, own, mine=None):
+    """Refuse while a builder of another run can be at work; return the IDs of those left over.
+
+    With ``mine``, the builder just launched, another one refuses only if it was launched
+    before it, or at the same time and has the smaller ID.
+    """
     response = ec2.describe_instances(
         Filters=[
             {"Name": f"tag:{OWNER_TAG}", "Values": [config.deployment]},
             {"Name": "instance-state-name", "Values": LIVE_STATES},
         ]
     )
-    found = {i["InstanceId"] for r in response["Reservations"] for i in r["Instances"]}
-    builders = sorted(found.union(launched))
+    leftovers = []
+    for builder in (i for r in response["Reservations"] for i in r["Instances"]):
+        name, state, launched = builder["InstanceId"], builder["State"]["Name"], builder["LaunchTime"]
+        if name in own:
+            continue
+        if state not in ("pending", "running") or (datetime.now(UTC) - launched).total_seconds() >= LONGEST_LIFETIME_SECONDS:
+            leftovers.append(name)
+        elif mine is None or (launched, name) < (mine["LaunchTime"], mine["InstanceId"]):
+            raise ImageError(f"builder {name} of {config.deployment} is {state}: wait for that build to end, then run again")
+    return sorted(leftovers)
+
+
+def terminate_builders(ec2, builders):
     if builders:
         ec2.terminate_instances(InstanceIds=builders)
         print(f"terminated builder {', '.join(builders)}")
@@ -193,8 +211,8 @@ def ready_builder(ec2, config, args, recipe, environ, base_image, tags):
         raise ImageError("WARM_LIFETIME_SECONDS must be a whole number of seconds")
     deadline = time.monotonic() + int(lifetime) + 600
 
-    # A killed run cannot clean up after itself, so the next one does.
-    terminate_builders(ec2, config)
+    # A killed run cannot clean up after itself, so a later one does.
+    terminate_builders(ec2, leftover_builders(ec2, config, args.launched))
     launched = []
     try:
         response = ec2.run_instances(
@@ -211,12 +229,15 @@ def ready_builder(ec2, config, args, recipe, environ, base_image, tags):
             TagSpecifications=[{"ResourceType": kind, "Tags": tags} for kind in ("instance", "volume")],
         )
         launched.append(response["Instances"][0]["InstanceId"])
+        args.launched += launched
         print(f"builder {launched[0]} started from {base_image}")
+        # Two runs can both pass the check above; then the one that launched later ends its own.
+        leftover_builders(ec2, config, args.launched, response["Instances"][0])
         ec2.get_waiter("instance_running").wait(InstanceIds=launched)
         wait_until_ready(ec2, launched[0], expected, deadline)
         yield launched[0]
     finally:
-        terminate_builders(ec2, config, launched)
+        terminate_builders(ec2, launched)
 
 
 def build(ec2, config, args, environ, recipe):
@@ -283,6 +304,7 @@ def refresh(ec2, path, config, args, environ):
     if not (args.instance_type and args.subnet_id and args.security_group_id):
         raise ImageError("no instance type, subnet or security group in the configuration: use the options")
 
+    leftover_builders(ec2, config, args.launched)  # another build can need an image
     # Now, and not after the promotion: the file can be a copy, and the controller's own file
     # can go back to the version before while the build runs.
     left = prune(ec2, path, config, argparse.Namespace(keep=1, pin=[], apply=True), base_image)
@@ -421,6 +443,7 @@ def parse(argv):
 
 def main(argv=None, ec2=None, environ=os.environ):
     args = parse(argv)
+    args.launched = []  # every builder of this run: EC2 can still show a terminated one as live
     # Without this, SIGTERM and SIGHUP would skip the clean-up of the builder. `uv run` passes on
     # a signal that the process group also gets, so a second one must not end the clean-up.
     def stop(*_):

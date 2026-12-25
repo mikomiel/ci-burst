@@ -22,6 +22,10 @@ launches = min(max(0, waiting jobs - recent launches), free slots, affordable wo
   current anchored window, with `committed` and `per_launch` as defined in
   [Cost tracking and the allowance](costs.md#cost-tracking-and-the-allowance).
 
+An operator pause waits with `paused`, and a pause state that cannot be read waits with
+`pause_unreadable`, before each check below. No price or template is read and no intent is
+written.
+
 A zero bound is not an error. No free slot waits with `slot_busy`, no demand waits
 with `no_runnable_demand` (or `queue_wait_not_reached` when every eligible job
 is still inside `min_queue_wait_seconds`), demand that recent launches already cover waits with

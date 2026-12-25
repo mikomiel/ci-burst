@@ -2,13 +2,13 @@
 
 ## 1. Pull request A: controller (under about 400 net lines)
 
-- [ ] 1.1 Add `ci_burst/pause.py`: the bounded read of the state file, with no provider import.
-- [ ] 1.2 Check the pause in `Controller._send`, `_apply_pass` and `_decide`, and handle the
+- [x] 1.1 Add `ci_burst/pause.py`: the bounded read of the state file, with no provider import.
+- [x] 1.2 Check the pause in `Controller._send`, `_apply_pass` and `_decide`, and handle the
       outcome in `_send_candidates` and `_launch`. Add the `pause` block to `plan` and `apply`.
-- [ ] 1.3 Add the pause texts and both reason codes to `ci_burst/explain.py`, and add
+- [x] 1.3 Add the pause texts and both reason codes to `ci_burst/explain.py`, and add
       `pause.py` to the sources of `tests/test_explain.py`.
-- [ ] 1.4 Add the label `ci-burst.pause-file=1` to the Dockerfile.
-- [ ] 1.5 Test: waiting jobs write no intent; a pause in a batch and before a fallback sends
+- [x] 1.4 Add the label `ci-burst.pause-file=1` to the Dockerfile.
+- [x] 1.5 Test: waiting jobs write no intent; a pause in a batch and before a fallback sends
       nothing more and holds no cost; an unresolved intent is not sent, keeps its row and does
       not block expiry; an ended pause and an absent directory change nothing; each unreadable
       case pauses; `explain` shows the pause over an unresolved launch.

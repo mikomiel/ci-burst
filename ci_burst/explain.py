@@ -5,6 +5,8 @@ The reasons of ``close-intent`` alone are not repeated here: docs/troubleshootin
 tables with the codes in the source.
 """
 
+from .pause import utc
+
 #: Plan decision to (what the controller would do now, next step).
 DECISIONS = {
     "would_launch": (
@@ -23,8 +25,22 @@ UNRESOLVED_LAUNCH = (
     'Run status; for an operation in state intent or uncertain, see "Close an unresolved launch" in docs/troubleshooting.md.',
 )
 
+#: Replace every other pair while the operator pause is in force: no launch request goes out, whatever else is true.
+PAUSED = (
+    "The operator paused launches until {until}: {reason}. Until then apply sends no launch request, not for an "
+    "unresolved launch either. Workers that run keep running.",
+    "Wait for the end, or run ci-burst-pause resume on the host.",
+)
+PAUSE_UNREADABLE = (
+    "The pause state cannot be read, so apply sends no launch request, not for an unresolved launch either. "
+    "This has no end time.",
+    "Run ci-burst-pause resume on the host to remove the state, or pause again to replace it.",
+)
+
 #: Reason code to (meaning, next step).
 REASONS = {
+    "paused": ("The operator paused launches.", "Wait for the end of the pause, or run ci-burst-pause resume on the host."),
+    "pause_unreadable": ("The pause state exists but is not valid or cannot be read, so it counts as a pause.", "Run ci-burst-pause resume on the host, or pause again."),
     "slot_busy": (
         "Every configured worker slot is in use.",
         "Run status and wait for a worker to end; for an operation in state intent or uncertain, see "
@@ -121,6 +137,11 @@ def explain(result):
     summary, next_step = DECISIONS.get(decision, UNKNOWN)
     if any(not operation.get("instance_id") for operation in result.get("slot", {}).get("operations", [])):
         summary, next_step = UNRESOLVED_LAUNCH
+    pause = result.get("pause")
+    if pause is not None:
+        summary, next_step = PAUSE_UNREADABLE if "unreadable" in pause else PAUSED
+        if "until" in pause:
+            summary = summary.format(until=utc(pause["until"]), reason=pause["reason"])
     found = {}
     for code, detail in _codes(result):
         details = found.setdefault(code, [])
@@ -131,7 +152,7 @@ def explain(result):
         {"code": code, "details": details, **dict(zip(("meaning", "next_step"), REASONS.get(code, UNKNOWN)))}
         for code, details in found.items()
     ]
-    for key in ("deployment", "demand", "launch_count", "inventory_note"):
+    for key in ("deployment", "demand", "launch_count", "pause", "inventory_note"):
         if key in result:
             report[key] = result[key]
     if "selected" in result:

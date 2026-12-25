@@ -225,7 +225,7 @@ that ties the third. When at least three are
 considered and every one is futile, the decision is `refused` with the single
 reason `recent_launches_futile` and a `launch_count` of `0`. No template, price
 or budget is read for that decision, and no intent, reservation or instance is
-created. The command exits 2, as it does for any refusal. `slot_busy`,
+created. The command exits 2, as it does for any refusal. `paused`, `pause_unreadable`, `slot_busy`,
 `no_runnable_demand`, `queue_wait_not_reached`, `awaiting_claim` and an owned-state discrepancy keep
 precedence.
 

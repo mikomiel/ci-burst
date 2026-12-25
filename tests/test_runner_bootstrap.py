@@ -57,7 +57,7 @@ PUBLISHED_FILE_SHA256 = (
 #: that changes only the image and a version that a later one supersedes each
 #: consume a number. Only one publication may be outstanding at a time, so each
 #: later bootstrap change joins the pending one.
-PENDING_TEMPLATE_VERSION = 14
+PENDING_TEMPLATE_VERSION = 15
 PENDING_FILE_SHA256 = (
     "afd8c140947b2f6987209004610bd15e732cf220cb3db9fa249bcec8ffde49b8"
 )

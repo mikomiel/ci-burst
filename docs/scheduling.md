@@ -46,7 +46,8 @@ Three different times bound one admission pass:
   budget ends. A stalled AWS call can take 40 seconds, and a stalled queue read
   can take longer than `forgejo.timeout_seconds` (default 10), which bounds each
   transport step. The default budget of `240` leaves room for them. Keep
-  `forgejo.timeout_seconds` at 40 or less. A budget near the maximum of `290` does not: systemd can then
+  `forgejo.timeout_seconds` near its default: a read can wait for it more than
+  once. A budget near the maximum of `290` does not: systemd can then
   kill the unit before the controller prints its result. A later pass resolves
   an intent that such a pass wrote. For a budget above `240`, raise this timeout
   too.

@@ -176,7 +176,8 @@ uv run python deploy/runner/image/worker_image.py \
    covers the archive digest, the strip option, the warm and the gate commands and
    `warm-cache.sh`, but not the URL. When they are equal, it makes no change and ends
    with 0, so you can run it after every lockfile change or on a schedule.
-2. It checks that the pin can move, then deletes old images (`prune --keep 1 --apply`).
+2. It checks that the pin can move and that no other builder is at work
+   ([step 3](#3-build-the-image)), then deletes old images (`prune --keep 1 --apply`).
    The pinned image, the one before it, the newest one and a named base image stay.
 3. It builds a new image and a launch-template version ([step 3](#3-build-the-image)).
 4. It starts one machine from the new image and runs the canary command. When this fails,
@@ -260,9 +261,9 @@ The command:
 
 1. takes the image of the pinned `aws.launch_template_version` as the base
    (`--base-image` names another one);
-2. terminates a builder that a killed run left, then launches one on-demand builder
-   without an instance profile. The builder terminates on shutdown and its storage is
-   deleted with it;
+2. refuses when another builder of the deployment is at work, terminates a leftover one,
+   then launches one on-demand builder without an instance profile. The builder
+   terminates on shutdown and its storage is deleted with it;
 3. reads the serial console, which can lag by some minutes, until it shows
    `WARM ok gate`, `WARM_SOURCE_SHA256` with your digest, and `IMAGE_READY`. Each must
    be a whole line. A kernel or `cloud-init[...]:` prefix is accepted, also after the
@@ -274,12 +275,18 @@ The command:
 A failure or an interrupt terminates the builder and removes an unfinished image. The
 script prints the end of the console when it sees there that the recipe failed, or when
 the builder stops or the wait times out before the result is complete. Fix the cause
-and run the command again: it starts from nothing. If the script itself is killed, the lifetime timer ends the builder, and the
-next run terminates it at once.
+and run the command again: it starts from nothing. If the script itself is killed, the
+lifetime timer ends the builder. Until then, the next run refuses and names it.
 
 The script allows one command at a time for one configuration file, with a
-lock on that file. The lock works on one host only, and a `build` terminates every
-builder of its deployment, so do not build for one deployment from two hosts.
+lock on that file. The lock works on one host only, so `build` and `refresh` also look
+for a builder of their deployment in EC2. A builder is at work when it is `pending` or
+`running` and younger than 14400 seconds, the longest `WARM_LIFETIME_SECONDS`, whatever
+the run that looks has set. Then the command names it, changes nothing and ends with 1:
+wait for that build to end. A `stopping`, `stopped` or older builder is a leftover, and
+the next launch terminates it.
+When two runs launch at the same time, the one that launched later yields. A run
+terminates its own builder and leftovers only.
 
 The image and its snapshot carry three tags. `ci-burst:image-deployment` marks the owner
 for [cleanup](#remove-old-images). `warm-source-sha256` names the archive, and so the

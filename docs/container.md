@@ -122,6 +122,7 @@ cleanup credentials.
 | --- | --- | --- | --- |
 | `/etc/ci-burst/deployment.toml` | both | read-only file | deployment TOML |
 | `/var/lib/ci-burst` | scaler | writable directory | SQLite ledger, `.lock`, rollback journal |
+| `/var/lib/ci-burst-pause` | scaler | read-only directory | the operator pause file ([Pause and resume](#pause-and-resume)) |
 | `/var/lib/ci-burst-page` | scaler, optional | writable directory | the operator page ([panel.md](panel.md)) |
 | `/etc/ci-burst/aws-scaling` | scaler | read-only directory | scaling credentials, launch-capable profile |
 | `/etc/ci-burst/aws-cleanup` | cleanup | read-only directory | cleanup credentials, describe/terminate only |
@@ -232,10 +233,15 @@ podman run --rm --init --network ci-burst --name ci-burst-manual \
   --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m \
   --volume /etc/ci-burst/deployment.toml:/etc/ci-burst/deployment.toml:ro \
   --volume /var/lib/ci-burst:/var/lib/ci-burst:rw \
+  --volume /var/lib/ci-burst-pause:/var/lib/ci-burst-pause:ro \
   --volume /etc/ci-burst/aws-scaling:/etc/ci-burst/aws:ro \
   --env-file /etc/ci-burst/forgejo.env \
   localhost/ci-burst:latest apply --config /etc/ci-burst/deployment.toml
 ```
+
+A run without the pause mount does not see a [pause](#pause-and-resume). The
+units create the mounted directory. On a host where no unit has run yet, create
+it first: `install -d -o root -g root -m 0755 /var/lib/ci-burst-pause`.
 
 For `plan` or `status`, replace `apply` with the command name and keep the
 mounts. Both are observation paths: they open an existing ledger read-only and
@@ -827,6 +833,48 @@ topology.
   nothing before moving the whole directory instead of copying it. A process
   that still holds the ledger can keep writing to it while it is moved. Start
   admission only on the new host.
+
+## Pause and resume
+
+A pause stops every launch request until a time that you give, at most 7 days
+ahead. Then it ends by itself. Install the program on the scaler host, after the
+current `apply` unit and, where you use them, the `export` and `page` units:
+
+```sh
+# scaler host
+install -m 0755 deploy/ci-burst-pause.py /usr/local/sbin/ci-burst-pause
+```
+
+```sh
+ci-burst-pause pause --reason 'router maintenance' --until 2027-01-05T18:00:00+01:00
+ci-burst-pause resume
+```
+
+`--until` needs `Z` or a numeric offset. The reason is 1 to 200 printable
+characters. It is published on the operator page and in the metrics, so do not
+put a secret in it. A second `pause` replaces the reason and the end. A refusal
+exits 2 and changes nothing.
+
+`pause` refuses when `ci-burst-apply.service` does not mount the directory or the
+image does not have the label `ci-burst.pause-file=1`. It warns when the
+`export` or `page` unit lacks the mount.
+
+A pause does not stop:
+
+- a launch request that a pass in progress has already sent; `pause` says whether
+  a pass is in progress, and does not wait for it or stop it;
+- workers that run;
+- reconciliation, expiry, `reap`, `prune-registrations` and `export`;
+- the time limits of an unresolved launch intent
+  ([Close an unresolved launch](troubleshooting.md#close-an-unresolved-launch)).
+
+`pause` checks only the image and the unit of that moment. A later image
+rollback to a version without the label does not read the file, and neither does
+a manual `apply` without the mount. Do not rely on a pause after such a
+rollback: use step 1 of [Rollback](#rollback). Rollback stays the emergency stop.
+
+On a host with SELinux enforcing, the mount needs the shared label `ro,z`, in a
+systemd drop-in that clears and sets `ExecStart`.
 
 ## Rollback
 

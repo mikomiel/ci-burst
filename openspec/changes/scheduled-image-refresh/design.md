@@ -50,11 +50,13 @@ The Dockerfile copies `deploy/runner/image` to `/srv/ci-burst/deploy/runner/imag
 6. Run `prune --keep 1 --apply` on the copy. A snapshot that stays does not stop the run.
    Record the attempt with the result `unfinished`, release the lock and run
    `refresh --no-prune` on the copy. The attempt counts, however it ends.
-7. The new version is the pin of the copy. An unmoved pin means `failed`. A moved pin is
-   published even when `refresh` ended with 1, as it does when a snapshot stayed.
+7. The new version is the pin of the copy, the only value that the host reads from it. An
+   unmoved pin means `failed`. A moved pin is published even when `refresh` ended with 1, as it
+   does when a snapshot stayed.
 8. Lock the live file again and compare its pin with the pin of step 3. Run `promote N` on a copy of
-   the current live file, keep owner and mode, check that the live file did not change, and
-   rename the copy into place.
+   the current live file as a check. The host makes the new file from the live bytes: it moves
+   the pin and writes the record as `worker_image.py` does. It keeps owner and mode, checks that
+   the live file did not change, and renames the new file into place. A rollback does the same.
 9. Print the rollback command with host paths.
 
 A manual command can run during the build. A `prune` keeps the new image: it skips an image

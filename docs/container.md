@@ -345,8 +345,8 @@ The apply unit's `TimeoutStartSec=300` is the outer bound. The controller's own
 `controller.pass_deadline_seconds` (default 240) is shorter, so a pass that
 reaches its own budget exits with `pass_deadline_exceeded` and
 `phases_deferred` before systemd stops the unit at 300 seconds. The worker
-lifetime (`aws.max_lifetime_seconds`, default 3600) is the instance's lifetime,
-not this pass bound. The reap unit has its own `TimeoutStartSec` and timer, and
+lifetime (`aws.max_lifetime_seconds`, a required setting that `apply` accepts
+only as `3600`) is the instance's lifetime, not this pass bound. The reap unit has its own `TimeoutStartSec` and timer, and
 does not use the scaler's pass deadline.
 
 `ci-burst-reap.timer` runs `reap --apply` five minutes after the previous run

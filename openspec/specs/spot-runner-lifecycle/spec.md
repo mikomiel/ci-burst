@@ -633,3 +633,19 @@ When the claim window passes without a task, the bootstrap MUST print exactly on
 #### Scenario: A claim timeout does not read as a failure
 - **WHEN** the claim window passes after only empty polls in which the runner logged no error-level line
 - **THEN** the claim loop writes no console line that the exporter's failure rules classify as a failure kind
+
+### Requirement: A worker whose registration is gone ends its job
+The bootstrap MUST read the live output of the poll. When the runner reports an unregistered runner for 30 seconds with no gap of more than 10 seconds, the bootstrap MUST print `bootstrap registration-gone: ending the job`, MUST start no further poll and MUST send `SIGTERM` to the one-job runner process. After 10 more seconds it MUST send `SIGKILL` to the processes of the job account that are left. It MUST NOT signal a process of another account.
+
+#### Scenario: The job is cancelled
+- **WHEN** the server deletes the registration and the runner repeats a `ReportLog` or `ReportState` error `unauthenticated: unregistered runner` for 30 seconds
+- **THEN** the bootstrap prints the marker line once and sends `SIGTERM` to the runner and to no other process
+- **AND** the bootstrap starts no further poll, also when the ended poll reads as empty
+
+#### Scenario: The runner does not end after the first signal
+- **WHEN** the runner still runs 10 seconds after `SIGTERM`
+- **THEN** it and the other processes of the job account get `SIGKILL`
+
+#### Scenario: A short burst or a different error
+- **WHEN** the output holds one such line, a burst shorter than 30 seconds, bursts separated by a gap of more than 10 seconds or a different error
+- **THEN** the bootstrap prints no marker line and signals no process

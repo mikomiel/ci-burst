@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from ci_burst import ledger as ledger_module
 from ci_burst.config import load
 from ci_burst.controller import INSTANCE_RETENTION_SECONDS, Controller, _frozen_deployment, _sha256
 from ci_burst.credit import CreditSpecification
@@ -4976,6 +4977,86 @@ class ReapTests(ControllerCase):
         self.assertEqual(terminated["cleanup"]["terminating"], 0)
         self.assertEqual(terminated["cleanup"]["terminated"], 1)
         self.assertEqual(terminated["cleanup"]["unresolved"], 0)
+
+
+class SettledHistoryTests(ControllerCase):
+    """The ledger keeps every row, so a timed pass must not read the settled ones."""
+
+    OLD = 40 * 86400
+
+    def seed_history(self, count=30):
+        for index in range(count):
+            self.seed(state="terminal", operation_id=f"old-{index}", instance_id=f"i-old-{index}", age=self.OLD)
+
+    def export(self):
+        return Exporter(self.config, aws=FakeAws(), clock=self.clock).run(
+            events_file=self.root / "export" / "worker-events.ndjson",
+            metrics_file=self.root / "textfile" / "ci-burst.prom",
+            state_file=self.root / "export" / "observed.json",
+        )
+
+    def reads_of(self, run):
+        """Return the result of ``run``, the rows it decoded and the query plan of each of its ledger reads."""
+        statements, decoded = [], []
+        connect, decode = Ledger.connect, ledger_module._operation
+
+        def traced(ledger, *args, **kwargs):
+            connect(ledger, *args, **kwargs)
+            ledger._connection.set_trace_callback(statements.append)
+            return ledger
+
+        def counted(row):
+            decoded.append(row["id"])
+            return decode(row)
+
+        with mock.patch.object(Ledger, "connect", traced), mock.patch.object(ledger_module, "_operation", counted):
+            result = run()
+        connection = sqlite3.connect(self.config.state.database)
+        self.addCleanup(connection.close)
+        selects = [text for text in statements if text.startswith("SELECT") and "FROM operations" in text]
+        self.assertTrue(selects)
+        plans = [row[3] for text in selects for row in connection.execute("EXPLAIN QUERY PLAN " + text)]
+        return result, decoded, plans
+
+    def test_an_apply_pass_reads_no_settled_history(self):
+        self.seed_history()
+        controller = self.build(observation=observation_demand())
+        result, decoded, plans = self.reads_of(controller.apply)
+        self.assertEqual(result["decision"], "launched")
+        self.assertEqual([name for name in decoded if name.startswith("old-")], [])
+        self.assertEqual([plan for plan in plans if plan.startswith("SCAN")], [])
+
+    def test_an_export_pass_reads_no_settled_history(self):
+        self.seed_history()
+        self.seed(state="running", operation_id="live")
+        result, decoded, plans = self.reads_of(self.export)
+        self.assertEqual(result["ledger_operations"], {"running": 1, "terminal": 30})
+        self.assertEqual(set(decoded), {"live"})
+        # The per-state count is the one read that covers history, from the state index alone.
+        scans = [plan for plan in plans if plan.startswith("SCAN")]
+        self.assertEqual(scans, ["SCAN operations USING COVERING INDEX operations_state"])
+
+    def test_an_old_settled_operation_whose_instance_lives_still_blocks_launches(self):
+        self.seed_history()
+        controller = self.build(observation=observation_demand())
+        self.aws.instances_result = [instance("i-old-0", operation="old-0")]
+        result = controller.apply()
+        self.assertEqual(result["decision"], "refused")
+        self.assertEqual(
+            [entry["reason"] for entry in result["slot"]["discrepancies"]], ["TERMINAL_OPERATION_STILL_OWNS_INSTANCE"]
+        )
+        self.assertEqual(self.aws.mutations(), [])
+
+    def test_a_row_with_an_unknown_state_still_occupies_the_slot(self):
+        # One value in each range around the two terminal states.
+        for state in ("aborted", "paused", "zombie"):
+            with self.subTest(state):
+                self.setUp()
+                self.seed(state=state, age=self.OLD)
+                result = self.build(observation=observation_demand()).apply()
+                self.assertEqual(result["decision"], "wait")
+                self.assertEqual(result["reasons"], ["slot_busy"])
+                self.assertEqual([entry["state"] for entry in result["slot"]["operations"]], [state])
 
 
 class StatusTests(ControllerCase):

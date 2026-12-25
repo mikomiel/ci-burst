@@ -63,6 +63,10 @@ _APPLY_PASS_TABLE_SQL = """
     )
 """
 
+#: Without it ``window_totals`` scans every row for its ``created_at`` bound. An earlier release ignores the index and
+#: SQLite maintains it, so it needs no new schema version and a rollback stays a plain image switch.
+_CREATED_INDEX_SQL = "CREATE INDEX IF NOT EXISTS operations_created ON operations (created_at)"
+
 
 @dataclass(frozen=True)
 class Operation:
@@ -221,6 +225,7 @@ class Ledger:
                 version = SCHEMA_VERSION
             elif version != SCHEMA_VERSION:
                 raise StateRefusal("STATE_VERSION_UNSUPPORTED", f"schema {version}")
+            connection.execute(_CREATED_INDEX_SQL)
             self._version = version
         except sqlite3.DatabaseError as error:
             if connection is not None:
@@ -555,6 +560,7 @@ class Ledger:
         return _operation(row) if row is not None else None
 
     def operations(self):
+        """Every row, settled history included. A timed pass must not call it: the table only grows."""
         connection = self._require()
         rows = connection.execute("SELECT * FROM operations ORDER BY created_at, id").fetchall()
         return [_operation(row) for row in rows]
@@ -569,10 +575,28 @@ class Ledger:
     def nonterminal_operations(self):
         connection = self._require()
         rows = connection.execute(
-            "SELECT * FROM operations WHERE state IN (%s) ORDER BY created_at, id" % ",".join("?" * len(NONTERMINAL)),
+            "SELECT * FROM operations WHERE state IN (%s) ORDER BY +created_at, id" % ",".join("?" * len(NONTERMINAL)),
             NONTERMINAL,
         ).fetchall()
         return [_operation(row) for row in rows]
+
+    def unfinished_operations(self):
+        """Every operation outside ``TERMINAL``, a row with an unknown state included.
+
+        The ranges mean ``state NOT IN TERMINAL``, which SQLite cannot answer from the state index. The ``+`` keeps
+        SQLite from walking all of ``operations_created`` to save the sort.
+        """
+        first, last = sorted(TERMINAL)
+        rows = self._require().execute(
+            "SELECT * FROM operations WHERE state < ? OR (state > ? AND state < ?) OR state > ?"
+            " ORDER BY +created_at, id",
+            (first, first, last, last),
+        ).fetchall()
+        return [_operation(row) for row in rows]
+
+    def state_counts(self):
+        """The number of rows in each recorded state, counted in the state index alone."""
+        return dict(map(tuple, self._require().execute("SELECT state, COUNT(*) FROM operations GROUP BY state")))
 
     def set_state(self, operation_id, state, *, instance_id=None, detail=None, updated_at=None):
         connection = self._require()

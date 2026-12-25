@@ -1113,11 +1113,11 @@ class Exporter:
             summary.allowance_micros = self.config.budget.allowance
             summary.remaining_micros = self.config.budget.allowance - totals["committed"]
             counts = {}
-            for operation in ledger.operations():
+            for state, count in ledger.state_counts().items():
                 # The ledger column is unrestricted text; only its own
                 # vocabulary becomes a metric label.
-                key = operation.state if operation.state in LEDGER_STATES else "invalid"
-                counts[key] = counts.get(key, 0) + 1
+                key = state if state in LEDGER_STATES else "invalid"
+                counts[key] = counts.get(key, 0) + count
             summary.ledger_operations = counts
             if "invalid" in counts and "ledger_state_unknown" not in summary.notes:
                 summary.notes.append("ledger_state_unknown")

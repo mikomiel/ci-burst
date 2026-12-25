@@ -10,10 +10,10 @@ The record can only withhold a launch. It never authorizes one, so a missing,
 unreadable, stale or malformed record is no evidence and the gate stays open.
 The reader opens one regular file read-only, without blocking and without
 following a link. It never writes, repairs, locks or deletes it, makes no
-provider, queue or ledger call, and never raises.
+provider or queue call, and raises only when the caller's ledger lookup fails.
 
 A worker counts only when the ledger records it for this deployment. The caller
-passes the operations that its pass reads from the ledger, as a mapping from the
+passes the operations that the ledger holds, or a lookup of them, as a mapping from the
 operation identifier to the instance identifier that the ledger holds for it, or
 ``None`` while it holds none, and it leaves out each row of another scope (another
 deployment, Region or account): a rename or a move leaves such rows behind as
@@ -59,6 +59,7 @@ the two drift apart.
 
 import json
 import os
+import sqlite3
 import stat
 from dataclasses import dataclass
 
@@ -162,7 +163,9 @@ def read_launch_evidence(path, now, recorded):
     ``recorded`` maps each operation identifier that the ledger holds for this
     deployment to its instance identifier, or to ``None`` while the ledger holds
     none. A worker counts only when its operation is in it, under the instance
-    that the record names when the ledger names one. The argument is required, so
+    that the record names when the ledger names one. It is that mapping, or a
+    function that returns it for the operation identifiers of the workers inside the
+    window, so that a caller need not read its whole ledger. The argument is required, so
     that a caller cannot count workers that no operation of this deployment
     launched.
 
@@ -170,10 +173,13 @@ def read_launch_evidence(path, now, recorded):
     ``malformed``. A file above ``MAX_RECORD_BYTES`` is ``malformed``, and it is
     tested after its age, so a stale file is ``stale`` whatever its size. A
     failure that this function did not foresee is ``unreadable``, because a pass
-    must not fail for an optional brake.
+    must not fail for an optional brake. A failed read of the ledger is no such
+    failure: it is raised, because the pass cannot decide without its ledger.
     """
     try:
         return _read(path, now, recorded)
+    except sqlite3.Error:
+        raise
     except Exception:  # noqa: BLE001 - an optional brake never fails the pass
         return LaunchEvidence(UNREADABLE)
 
@@ -329,10 +335,10 @@ def _is_recorded(instance_id, record, recorded):
 
 def _evaluate(records, now, recorded):
     """Count the considered workers and the futile ones among them."""
-    classified = []
+    inside = []
     for instance_id, record in records:
         verdict = classify(record)
-        if verdict is None or not _is_recorded(instance_id, record, recorded):
+        if verdict is None:
             continue
         # The end date, not the last read: export reads an ended worker again for a
         # late console, and a later read is no newer launch. A record written before
@@ -340,7 +346,14 @@ def _evaluate(records, now, recorded):
         ended = record.get("ended")
         at = float(record["seen"] if ended is None else ended)
         if now - at <= FUTILE_LAUNCH_WINDOW_SECONDS:
-            classified.append((at, verdict))
+            inside.append((instance_id, record, at, verdict))
+    if callable(recorded):
+        recorded = recorded({record["operation"] for _, record, _, _ in inside})
+    classified = [
+        (at, verdict)
+        for instance_id, record, at, verdict in inside
+        if _is_recorded(instance_id, record, recorded)
+    ]
     classified.sort(key=lambda item: item[0], reverse=True)
     if len(classified) > FUTILE_LAUNCH_COUNT:
         # Every worker that ties the last place is considered, so the verdict

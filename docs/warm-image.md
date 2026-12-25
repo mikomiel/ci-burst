@@ -325,9 +325,8 @@ its lifetime timer ends it, and until then a run is `failed`.
   also works during a build, and that build then pins nothing.
 - **Hold:** after a rollback of the last scheduled promotion, the schedule records `held`
   and does not build the same inputs again. New inputs end the hold. So the schedule
-  can build and pin again when the inputs changed before the rollback, as during a build,
-  or when you promoted the version by hand. To stop that, disable the timer until the
-  inputs are correct.
+  can build and pin again when the inputs changed before the rollback, as during a build.
+  To stop that, disable the timer until the inputs are correct.
 - **Reset:** delete `/var/lib/ci-burst-image-refresh/state.json`. This ends the limits and
   a hold, so the next run can build. An unreadable state file stops every run until then.
 - **Turn off:**

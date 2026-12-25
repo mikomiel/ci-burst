@@ -31,14 +31,14 @@
 
 ## 4. Operator pilot (separate approval; billable; not product source work)
 
-- [ ] 4.1 Create the image-build identity and install its credential directory. Confirm
+- [x] 4.1 Create the image-build identity and install its credential directory. Confirm
       that it cannot read the runner token parameter.
-- [ ] 4.2 Confirm that a builder starts and images with the tag condition, and that a
+- [x] 4.2 Confirm that a builder starts and images with the tag condition, and that a
       launch with a controller tag is denied.
-- [ ] 4.3 Make the consumer deployment replace the inputs file atomically.
-- [ ] 4.4 Run with inputs equal to the pinned image. Confirm that no machine starts.
-- [ ] 4.5 Change the inputs. Confirm a tested and pinned image without a manual step.
-- [ ] 4.6 Make the canary fail. Confirm an unchanged pin and the result in the metrics.
-- [ ] 4.7 Roll back a scheduled promotion. Confirm `held` and no build.
-- [ ] 4.8 Stop a run during a build. Confirm that the builder ends.
+- [x] 4.3 Make the consumer deployment replace the inputs file atomically.
+- [x] 4.4 Run with inputs equal to the pinned image. Confirm that no machine starts.
+- [x] 4.5 Change the inputs. Confirm a tested and pinned image without a manual step.
+- [x] 4.6 Make the canary fail. Confirm an unchanged pin and the result in the metrics.
+- [x] 4.7 Roll back a scheduled promotion. Confirm `held` and no build.
+- [x] 4.8 Stop a run during a build. Confirm that the builder ends.
 - [ ] 4.9 Confirm both alerts, then confirm that turning it off raises none.

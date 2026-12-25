@@ -26,7 +26,7 @@
 
 ## 3. Pull request C: policy (maintainer merge)
 
-- [ ] 3.1 Add the `aws:TagKeys` condition to `LaunchOnlyTaggedBuilders` and
+- [x] 3.1 Add the `aws:TagKeys` condition to `LaunchOnlyTaggedBuilders` and
       `TagOnlyOnCreation`, with a test.
 
 ## 4. Operator pilot (separate approval; billable; not product source work)

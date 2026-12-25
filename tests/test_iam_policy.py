@@ -244,6 +244,13 @@ class ScalingPolicyTests(unittest.TestCase):
         # A launch also creates tags and passes the worker role; neither is a call of its own.
         self.assertEqual(granted, calls | {"ec2:CreateTags", "iam:PassRole"})
 
+    def test_it_reads_console_output_only_of_owned_instances(self):
+        statement = next(s for s in statements(self.policy) if "ec2:GetConsoleOutput" in actions(s))
+        self.assertEqual(statement.get("Condition"), {"StringEquals": {
+            "ec2:ResourceTag/ci-burst:managed": "true",
+            "ec2:ResourceTag/ci-burst:deployment": "example-ci-burst",
+        }})
+
     def unsent(self):
         """Evaluations the controller never causes, with the exact refusals each must meet."""
         launched, tagged = "ec2:RunInstances instance", "ec2:CreateTags instance"

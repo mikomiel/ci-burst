@@ -8,6 +8,7 @@
       Correct the script docstring that says the controller never runs it.
 - [x] 1.4 Test each option and refusal, and that the image has the script and its recipe.
 - [x] 1.5 Describe the inputs file in `docs/warm-image.md`.
+- [x] 1.6 Add `refresh --no-prune`, and let `prune` skip an image that is being created.
 
 ## 2. Pull request B: schedule (after A, under about 400 net lines)
 
@@ -17,7 +18,8 @@
       unit list of `ci-burst-refresh`.
 - [ ] 2.3 Test the mounts: only the image-build credential, no token, no ledger.
 - [ ] 2.4 Test equal and changed inputs, failed canary, moved pin, busy lock, hold, A-B-A,
-      both limits, killed run, missing inputs file and unreadable state.
+      both limits, killed run, missing inputs file, unreadable state, and that the prune
+      runs under the live lock and the build without it.
 - [ ] 2.5 Document in `docs/warm-image.md` setup, inputs file permissions, identity, reset,
       rollback, the two alerts, what the policy does not limit and how to turn it off.
 - [ ] 2.6 `npm run check:lint`, `npm run check:policy` and `npm run check:spec` pass.

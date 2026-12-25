@@ -422,6 +422,10 @@ class Controller:
             "busy_instances": result["slot"]["instances"],
             "hourly_ceiling": format_money(self.config.hourly_ceiling),
         }
+        if "invalid" in state:
+            # An unreadable ledger proves no usage: null, never zero.
+            result["budget"].update(dict.fromkeys(("spend", "committed", "remaining", "launches", "busy_instances")))
+            result["slot"].update(busy=None, instances=None)
         try:
             instances = self.aws.owned_instances(self.config.deployment)
         except Refusal as refusal:

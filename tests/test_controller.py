@@ -5081,6 +5081,32 @@ class StatusTests(ControllerCase):
         result = controller.status()
         self.assertEqual(result["slot"]["discrepancies"][0]["operation"], "unrecorded")
 
+    def test_status_reports_null_usage_for_an_unreadable_ledger(self):
+        sqlite3.connect(self.config.state.database).close()
+        controller = self.build()
+        self.aws.instances_result = [instance(operation="op")]
+        result = controller.status()
+        self.assertEqual(result["state"]["invalid"], "STATE_UNINITIALIZED")
+        for key in ("spend", "committed", "remaining", "launches", "busy_instances"):
+            self.assertIsNone(result["budget"][key], key)
+        self.assertIsNone(result["slot"]["busy"])
+        self.assertIsNone(result["slot"]["instances"])
+        self.assertEqual(result["budget"]["allowance"], "10.000000")
+        self.assertEqual(result["slot"]["limit"], 1)
+        self.assertEqual(result["decision"], "reported")
+        self.assertEqual(len(result["cloud"]["instances"]), 1)
+
+    def test_status_reports_zero_usage_without_a_ledger(self):
+        result = self.build().status()
+        self.assertTrue(result["state"]["absent"])
+        for key in ("spend", "committed"):
+            self.assertEqual(result["budget"][key], "0.000000", key)
+        self.assertEqual(result["budget"]["remaining"], "10.000000")
+        self.assertEqual(result["budget"]["launches"], 0)
+        self.assertEqual(result["budget"]["busy_instances"], 0)
+        self.assertFalse(result["slot"]["busy"])
+        self.assertEqual(result["slot"]["instances"], 0)
+
 
 class RedactionTests(ControllerCase):
     def test_reported_plan_contains_no_token_value(self):

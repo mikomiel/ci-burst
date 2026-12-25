@@ -11,16 +11,16 @@
 
 ## 2. Pull request B: schedule (after A, under about 400 net lines)
 
-- [ ] 2.1 Add `deploy/ci-burst-image-refresh.py`: lock, copies, container, publish, state,
+- [x] 2.1 Add `deploy/ci-burst-image-refresh.py`: lock, copies, container, publish, state,
       textfile.
-- [ ] 2.2 Add `ci-burst-image-refresh.service` and `.timer`; keep them out of the default
+- [x] 2.2 Add `ci-burst-image-refresh.service` and `.timer`; keep them out of the default
       unit list of `ci-burst-refresh`.
-- [ ] 2.3 Test the mounts: only the image-build credential, no token, no ledger.
-- [ ] 2.4 Test equal and changed inputs, failed canary, moved pin, busy lock, hold, A-B-A,
+- [x] 2.3 Test the mounts: only the image-build credential, no token, no ledger.
+- [x] 2.4 Test equal and changed inputs, failed canary, moved pin, busy lock, hold, A-B-A,
       both limits, killed run, missing inputs file and unreadable state.
-- [ ] 2.5 Document in `docs/warm-image.md` setup, inputs file permissions, identity, reset,
+- [x] 2.5 Document in `docs/warm-image.md` setup, inputs file permissions, identity, reset,
       rollback, the two alerts, what the policy does not limit and how to turn it off.
-- [ ] 2.6 `npm run check:lint`, `npm run check:policy` and `npm run check:spec` pass.
+- [x] 2.6 `npm run check:lint`, `npm run check:policy` and `npm run check:spec` pass.
 
 ## 3. Pull request C: policy (maintainer merge)
 

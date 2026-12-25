@@ -345,11 +345,34 @@ class PageUnitTests(unittest.TestCase):
             self.assertNotIn(absent, service["execstart"])
 
 
+class ImageRefreshUnitTests(unittest.TestCase):
+    def test_a_stop_leaves_the_program_time_to_stop_its_container(self):
+        service = unit("ci-burst-image-refresh.service")
+        settings = service["Service"]
+        self.assertEqual(settings["type"], "oneshot")
+        self.assertEqual(settings["execstart"], "/usr/local/sbin/ci-burst-image-refresh")
+        self.assertEqual(settings["timeoutstartsec"], "36000")
+        # A signal to podman as well would end the container output and race the program.
+        self.assertEqual(settings["killmode"], "process")
+        # The program gives the container 180 seconds (STOP_SECONDS).
+        self.assertGreater(int(settings["timeoutstopsec"]), 180)
+        self.assertEqual(
+            _cleanup_argv(service),
+            ["/usr/bin/podman", "rm", "--force", "--ignore", "--time", "180", "ci-burst-image-refresh"],
+        )
+
+    def test_the_refresh_unit_does_not_expect_the_optional_units(self):
+        for name in ("ci-burst-refresh.sh", "ci-burst-refresh.service"):
+            with self.subTest(file=name):
+                self.assertNotIn("ci-burst-image-refresh", (DEPLOY / name).read_text(encoding="utf-8"))
+
+
 class TimerTests(unittest.TestCase):
     def test_each_timer_drives_its_own_unit_at_the_documented_interval(self):
         for name, service, interval in (
             ("ci-burst-apply.timer", "ci-burst-apply.service", "60s"),
             ("ci-burst-export.timer", "ci-burst-export.service", "60s"),
+            ("ci-burst-image-refresh.timer", "ci-burst-image-refresh.service", "1h"),
             ("ci-burst-page.timer", "ci-burst-page.service", "5min"),
             ("ci-burst-prune.timer", "ci-burst-prune.service", "15min"),
             ("ci-burst-reap.timer", "ci-burst-reap.service", "5min"),
@@ -361,7 +384,8 @@ class TimerTests(unittest.TestCase):
                 self.assertEqual(timer["Install"]["wantedby"], "timers.target")
 
     def test_every_unit_has_a_timer(self):
-        for service in ("ci-burst-apply", "ci-burst-export", "ci-burst-page", "ci-burst-prune", "ci-burst-reap"):
+        for service in ("ci-burst-apply", "ci-burst-export", "ci-burst-image-refresh", "ci-burst-page",
+                        "ci-burst-prune", "ci-burst-reap"):
             with self.subTest(service=service):
                 self.assertTrue((DEPLOY / f"{service}.service").is_file())
                 self.assertTrue((DEPLOY / f"{service}.timer").is_file())

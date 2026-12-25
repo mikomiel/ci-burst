@@ -1,0 +1,275 @@
+#!/usr/bin/python3
+"""Refresh the warm worker image when the inputs file changes, within limits.
+
+ci-burst-image-refresh.service runs it on the host of the controller. It runs
+worker_image.py in the controller image on a copy of the deployment TOML, and
+moves the live pin only after that moved the pin of the copy.
+docs/warm-image.md, "Scheduled refresh", owns the steps.
+"""
+
+import argparse
+import fcntl
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import time
+import tomllib
+from pathlib import Path
+
+CONTAINER = "ci-burst-image-refresh"
+#: The user of the controller image.
+CONTAINER_UID = 10001
+IMAGE = "localhost/ci-burst:latest"
+SCRIPT = "/srv/ci-burst/deploy/runner/image/worker_image.py"
+MAX_BUILDS = 2
+#: Time for worker_image.py to terminate its builder. TimeoutStopSec of the unit is longer.
+STOP_SECONDS = 180
+EMPTY = {"digest": None, "builds": 0, "last_build": None, "promoted_digest": None,
+         "last_check": None, "mismatch_since": None, "result": None}
+
+
+class RefreshError(Exception):
+    """Why a run failed, for the journal."""
+
+
+def stage(path, data, mode, owner=None):
+    """Write ``data`` to a file beside ``path`` and to the disk; the caller renames it into place."""
+    staged = path.with_name(f".{path.name}.new")
+    staged.unlink(missing_ok=True)
+    with open(staged, "xb") as output:
+        if owner:
+            os.fchown(output.fileno(), *owner)
+        os.fchmod(output.fileno(), mode)
+        output.write(data)
+        output.flush()
+        os.fsync(output.fileno())
+    return staged
+
+
+def write(path, data, mode):
+    os.replace(stage(path, data, mode), path)
+
+
+def load_state(path):
+    """Without a file, the empty state. Anything unreadable refuses: a guess would reset the limits."""
+    try:
+        state = json.loads(path.read_bytes())
+    except FileNotFoundError:
+        return dict(EMPTY)
+    if not isinstance(state, dict) or set(state) != set(EMPTY):
+        raise ValueError(f"{path}: not a state file")
+    return state
+
+
+def render(deployment, state):
+    """The textfile. A series without a value yet is left out, so it raises no alert."""
+    checked = state["last_check"] is not None
+    series = (
+        ("last_result", "Result of the last run; the value is always 1.", 1, f',result="{state["result"]}"'),
+        ("builds", "Builds started for the current inputs digest.", state["builds"], ""),
+        ("last_check_timestamp_seconds", "Unix time of the last completed check.", state["last_check"], ""),
+        ("matches", "1 when the pinned image has the inputs of the last check.",
+         int(state["mismatch_since"] is None) if checked else None, ""),
+        ("mismatch_since_timestamp_seconds", "Unix time since which the pinned image does not match.",
+         state["mismatch_since"], ""),
+    )
+    text = ""
+    for short, help_text, value, labels in series:
+        if value is not None:
+            name = f"ci_burst_image_refresh_{short}"
+            text += f"# HELP {name} {help_text}\n# TYPE {name} gauge\n"
+            text += f'{name}{{deployment="{deployment}"{labels}}} {value}\n'
+    return text
+
+
+def save(args, deployment, state):
+    write(args.state_dir / "state.json", json.dumps(state).encode(), 0o600)
+    write(args.metrics, render(deployment, state).encode(), 0o644)
+
+
+def pin_of(data):
+    return tomllib.loads(data.decode())["aws"]["launch_template_version"]
+
+
+def fresh_work(args, files):
+    """A new work directory with these files, owned by the container user."""
+    work = args.state_dir / "work"
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(mode=0o700)
+    for name, data in files.items():
+        (work / name).write_bytes(data)
+        os.chown(work / name, CONTAINER_UID, CONTAINER_UID)
+    os.chown(work, CONTAINER_UID, CONTAINER_UID)
+    return work
+
+
+def worker_image(args, run, command, **options):
+    return run(
+        ["podman", "run", "--rm", "--replace", "--init", "--network", "ci-burst", "--name", CONTAINER,
+         "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=64m",
+         "--volume", f"{args.state_dir / 'work'}:/work:rw",
+         "--volume", f"{args.credentials}:/etc/ci-burst/aws:ro",
+         "--entrypoint", "python", IMAGE, SCRIPT, "--config", "/work/deployment.toml", *command],
+        **options,
+    )
+
+
+def lock_live(path, wait):
+    """The lock of worker_image.py and ci-burst-settings, on the file that holds the name."""
+    deadline = time.monotonic() + wait
+    while True:
+        handle = open(path, "rb")
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            # Every writer replaces the file, so a lock on a file that lost its name protects nothing.
+            if os.path.samestat(os.fstat(handle.fileno()), path.stat()):
+                return handle
+        except BlockingIOError:
+            pass
+        handle.close()
+        if time.monotonic() >= deadline:
+            raise RefreshError(f"the lock on {path} stays busy")
+        time.sleep(1)
+
+
+def publish(args, run, deployment, state, start_pin, version):
+    """Promote ``version`` on a copy of the current live file, and rename the copy into place."""
+    with lock_live(args.config, args.lock_wait):
+        before = args.config.read_bytes()
+        if pin_of(before) != start_pin:
+            raise RefreshError(f"the live pin is no longer {start_pin}")
+        work = fresh_work(args, {"deployment.toml": before})
+        # Its output names a rollback command with the paths of the container.
+        if worker_image(args, run, ["promote", str(version)], stdout=subprocess.PIPE).returncode:
+            raise RefreshError("promote failed")
+        like = args.config.stat()
+        staged = stage(args.config, (work / "deployment.toml").read_bytes(), stat.S_IMODE(like.st_mode),
+                       (like.st_uid, like.st_gid))
+        # For a writer that takes no lock, such as an editor.
+        if args.config.read_bytes() != before:
+            raise RefreshError(f"{args.config} changed during the publish")
+        previous = state["promoted_digest"]
+        state["promoted_digest"] = state["digest"]
+        save(args, deployment, state)
+        try:
+            os.replace(staged, args.config)
+        except OSError:
+            state["promoted_digest"] = previous
+            raise
+
+
+def refresh(args, run, now, deployment, state):
+    """One run under the schedule lock. Return its result, or raise when it failed."""
+    if not args.inputs.exists():
+        if state["last_check"] is not None:
+            raise RefreshError(f"{args.inputs} is gone")
+        return "no_inputs"
+    # Held from the copy to the end of the prune, so the prune reads the live pins.
+    with lock_live(args.config, args.lock_wait):
+        live = args.config.read_bytes()
+        pin = pin_of(live)
+        work = fresh_work(args, {"deployment.toml": live, "inputs.json": args.inputs.read_bytes()})
+        inputs = ["--inputs", "/work/inputs.json"]
+        done = worker_image(args, run, ["refresh", *inputs, "--check"], stdout=subprocess.PIPE, text=True)
+        print(done.stdout, end="", flush=True)
+        if done.returncode:
+            raise RefreshError("the check failed")
+        report = json.loads(done.stdout.splitlines()[-1])
+        checked = int(now())
+        if report["inputs_sha256"] != state["digest"]:
+            state.update(digest=report["inputs_sha256"], builds=0)
+        state.update(last_check=checked, mismatch_since=None if report["matches"] else state["mismatch_since"] or checked)
+        save(args, deployment, state)
+        if report["matches"]:
+            return "current"
+        if state["digest"] == state["promoted_digest"]:
+            return "held"
+        recent = state["last_build"] is not None and checked - state["last_build"] < args.min_hours * 3600
+        if recent or state["builds"] >= MAX_BUILDS:
+            return "waiting"
+        # On disk before the first change, so a killed run counts.
+        state.update(builds=state["builds"] + 1, last_build=checked, result="unfinished")
+        save(args, deployment, state)
+        code = worker_image(args, run, ["prune", "--keep", "1", "--apply"]).returncode
+        if code == 1:
+            print("prune ended with 1, see above; the run goes on", file=sys.stderr)
+        elif code:
+            raise RefreshError(f"prune ended with {code}")
+    code = worker_image(args, run, ["refresh", "--no-prune", *inputs]).returncode
+    version = pin_of((work / "deployment.toml").read_bytes())
+    # A moved pin means a tested image, also after exit 1 for a snapshot that stayed.
+    if version == pin:
+        raise RefreshError(f"refresh ended with {code} and did not move the pin")
+    publish(args, run, deployment, state, pin, version)
+    state["mismatch_since"] = None
+    directory = args.config.parent
+    rollback = ["podman", "run", "--rm", "--network", "none", "--user", "0", "--volume", f"{directory}:{directory}",
+                "--entrypoint", "python", IMAGE, SCRIPT, "--config", str(args.config), "promote", str(pin), "--rollback"]
+    print(f"promoted version {version}. To go back, on this host:\n{shlex.join(rollback)}")
+    return "promoted"
+
+
+def mark_failed(metrics):
+    """Keep the series of the last run, its check time included, and change only the result."""
+    if metrics.exists():
+        write(metrics, re.sub(rb'result="[a-z_]+"', b'result="failed"', metrics.read_bytes()), 0o644)
+
+
+def parse(argv):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--config", type=Path, default="/etc/ci-burst/deployment.toml")
+    parser.add_argument("--inputs", type=Path, default="/etc/ci-burst/image-inputs.json")
+    parser.add_argument("--credentials", type=Path, default="/etc/ci-burst/aws-image")
+    parser.add_argument("--state-dir", type=Path, default="/var/lib/ci-burst-image-refresh")
+    parser.add_argument("--metrics", type=Path, default="/var/lib/prometheus/node-exporter/ci-burst-image-refresh.prom")
+    parser.add_argument("--min-hours", type=float, default=6, help="least time between two builds")
+    parser.add_argument("--lock-wait", type=float, default=300, help="seconds to wait for the lock on the TOML")
+    args = parser.parse_args(argv)
+    args.config = args.config.resolve()
+    return args
+
+
+def main(argv=None, run=subprocess.run, now=time.time):
+    args = parse(argv)
+    args.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with open(args.state_dir / "lock", "ab") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("another run is at work; nothing was changed")
+            return 0
+        state = None
+        try:
+            state = load_state(args.state_dir / "state.json")
+            deployment = tomllib.loads(args.config.read_bytes().decode())["deployment"]
+        except (OSError, ValueError, KeyError) as error:
+            print(f"failed before any build: {error}", file=sys.stderr)
+            if state:
+                write(args.state_dir / "state.json", json.dumps({**state, "result": "failed"}).encode(), 0o600)
+            mark_failed(args.metrics)
+            return 1
+
+        def stop(*_):
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            run(["podman", "stop", "--ignore", "--time", str(STOP_SECONDS), CONTAINER], check=False)
+            raise RefreshError("stopped by SIGTERM")
+
+        signal.signal(signal.SIGTERM, stop)
+        try:
+            state["result"] = refresh(args, run, now, deployment, state)
+        except Exception as error:  # every failure must reach the state and the textfile
+            state["result"] = "failed"
+            print(f"failed: {error}", file=sys.stderr)
+        shutil.rmtree(args.state_dir / "work", ignore_errors=True)
+        save(args, deployment, state)
+        return 1 if state["result"] == "failed" else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

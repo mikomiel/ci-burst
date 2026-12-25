@@ -250,4 +250,29 @@ At the limit, the router's CloudWatch `NetworkIn` stays flat near 1.2 GB per
    [replace the router](#8-replacing-or-removing-the-router) with a fresh
    instance of the same size. It starts with full credits. Existing connections
    break during the change.
-4. Use a larger type only when measured traffic still needs it.
+4. Use a larger type only when measured traffic still needs it
+   ([Router sizes](#router-sizes)).
+
+### Router sizes
+
+The baseline is the bandwidth that the type keeps without network I/O credits,
+in each direction and for all workers together. The prices are on-demand Linux
+prices for `eu-north-1`, read from the public AWS price list on 2026-12-25, for
+730 hours and without tax. They do not include the public IPv4 address, the
+disk or the traffic. Check the price for your region before you choose.
+
+| Type | Baseline | USD per month |
+|---|---|---|
+| `t4g.nano` | 32 Mbit/s | 3.14 |
+| `t4g.micro` | 64 Mbit/s | 6.28 |
+| `t4g.small` | 128 Mbit/s | 12.56 |
+| `t4g.medium` | 256 Mbit/s | 25.11 |
+| `c6g.medium` | 500 Mbit/s | 26.64 |
+| `c7g.medium` | 520 Mbit/s | 28.25 |
+| `c8g.medium` | 520 Mbit/s | 31.06 |
+| `c6gn.medium` | 1600 Mbit/s | 33.95 |
+
+To change the type, stop the instance, change its type and start it again.
+Workers have no network path during the stop, so do this when no worker runs.
+The public address stays the same only when it is an Elastic IP address. The
+WireGuard and forwarding units start again at boot.

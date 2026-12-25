@@ -17,6 +17,7 @@ from pathlib import Path
 from unittest import mock
 
 import ci_burst.export as export_module
+from ci_burst import pause
 from ci_burst.aws import MAX_CONSOLE_BYTES, Aws
 from ci_burst.config import MAX_INSTANCES, load
 from ci_burst.errors import ConfigRefusal, ProviderRefusal
@@ -573,6 +574,31 @@ class ExporterTests(ExportCase):
         self.assertIn('deployment="test-deployment"', text)
         self.assertIn("ci_burst_export_last_run_timestamp_seconds", text)
         self.assertFalse(list(self.metrics.parent.glob(".ci-burst-*")))
+
+    def test_the_pause_series_follow_the_pause_state(self):
+        path = self.root / "pause" / "pause.json"
+        path.parent.mkdir()
+        exporter = self.build([], {})
+        now = int(NOW)
+        state = {"version": 1, "since": now - 60, "until": now + 600, "reason": 'the "core" \\ router'}
+        until = (
+            'ci_burst_pause_until_timestamp_seconds{deployment="test-deployment",'
+            f'reason="the \\"core\\" \\\\ router"}} {now + 600}'
+        )
+        cases = (
+            ("none", None, 0, []),
+            ("readable", json.dumps(state), 1, [until]),
+            ("ended", json.dumps(state | {"until": now}), 0, []),
+            ("unreadable", "{", 1, []),
+        )
+        for name, content, active, series in cases:
+            with self.subTest(name), mock.patch.object(pause, "PAUSE_FILE", path):
+                if content is not None:
+                    path.write_text(content)
+                self.run_export(exporter)
+                lines = self.metrics.read_text().splitlines()
+                self.assertIn(f'ci_burst_pause_active{{deployment="test-deployment"}} {active}', lines)
+                self.assertEqual([line for line in lines if line.startswith("ci_burst_pause_until")], series)
 
     def test_ledger_series_appear_when_the_ledger_exists(self):
         from ci_burst.ledger import Ledger

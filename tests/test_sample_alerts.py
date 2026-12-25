@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 from ci_burst.export import APPLY_DECISIONS, LEDGER_STATES, RunSummary, render_metrics
+from ci_burst.pause import Pause
 
 PAGE = Path(__file__).resolve().parents[1] / "docs" / "observation.md"
 
@@ -26,6 +27,7 @@ def published():
             ledger_operations=dict.fromkeys(LEDGER_STATES, 1),
             fleet={"observed_at": 1, "running_attempts": 0, "active_registrations": 0},
             apply_pass={"finished_at": 1, "decision": decision, "reason": "none", "unmet_demand": 1},
+            pause=Pause("paused", 1, "example"),
         )
         for name, labels in re.findall(r"^(\w+)\{(.*)\} ", render_metrics(summary, 1, 1), re.MULTILINE):
             series.setdefault(name, []).append(dict(re.findall(r'(\w+)="([^"]*)"', labels)))
@@ -50,8 +52,22 @@ class SampleAlertTests(unittest.TestCase):
                     f"{name}: {matcher}",
                 )
         every_label = {label for samples in series.values() for labels in samples for label in labels}
-        for group in re.findall(r"\bignoring\(([^)]*)\)", section):
+        for group in re.findall(r"\b(?:ignoring|on)\(([^)]*)\)", section):
             self.assertLessEqual({label.strip() for label in group.split(",")}, every_label)
+
+    def test_a_readable_pause_silences_both_parts_of_the_waiting_jobs_alert(self):
+        row = re.search(r"^\| Jobs wait and no worker comes \| `([^`]*)` \|", PAGE.read_text(), re.MULTILINE)
+        exclusion = " unless on(deployment) ci_burst_pause_until_timestamp_seconds"
+        self.assertTrue(row.group(1).endswith(exclusion), row.group(1))
+        condition = row.group(1).removesuffix(exclusion)
+        # ``unless`` binds tighter than ``or``: only one pair of parentheses around everything makes it cover both.
+        depth, closed_at = 0, []
+        for index, character in enumerate(condition):
+            depth += {"(": 1, ")": -1}.get(character, 0)
+            if depth == 0:
+                closed_at.append(index)
+        self.assertEqual(closed_at, [len(condition) - 1])
+        self.assertIn("ci_burst_apply_unmet_demand > 0 or (ci_burst_apply_last_decision unless", condition)
 
 
 if __name__ == "__main__":

@@ -27,15 +27,15 @@
 
 ## 3. Pull request C: display (after A, under about 400 net lines)
 
-- [ ] 3.1 Add the two pause series to `export`.
-- [ ] 3.2 Add the pause block and warning to `report` and the page, and refuse an `--output` path
+- [x] 3.1 Add the two pause series to `export`.
+- [x] 3.2 Add the pause block and warning to `report` and the page, and refuse an `--output` path
       in the pause directory.
-- [ ] 3.3 Change the sample alert in `docs/observation.md` and describe the page in
+- [x] 3.3 Change the sample alert in `docs/observation.md` and describe the page in
       `docs/panel.md`.
-- [ ] 3.4 Test: series for none, readable, ended and unreadable pause; the page shows and
+- [x] 3.4 Test: series for none, readable, ended and unreadable pause; the page shows and
       escapes the reason; an unreadable state warns without a refusal; the sample alert names
       only published series and excludes a readable pause from both parts of its condition.
-- [ ] 3.5 `npm run check:lint`, `npm run check:policy` and `npm run check:spec` pass, also
+- [x] 3.5 `npm run check:lint`, `npm run check:policy` and `npm run check:spec` pass, also
       for each earlier pull request.
 
 ## 4. Operator pilot (separate approval; billable; not product source work)

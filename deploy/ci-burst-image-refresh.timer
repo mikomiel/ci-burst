@@ -1,0 +1,12 @@
+# About one check each hour, counted from the end of the last run.
+[Unit]
+Description=Check the ci-burst worker image inputs about every hour
+
+[Timer]
+OnBootSec=10min
+OnUnitInactiveSec=1h
+AccuracySec=1min
+Unit=ci-burst-image-refresh.service
+
+[Install]
+WantedBy=timers.target

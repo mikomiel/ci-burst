@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Refresh reads its inputs from a data file
-With an inputs file option, refresh MUST take its `WARM_*` inputs and `WARM_CANARY_COMMAND` only from that JSON object. The key set MUST be closed and each value MUST be a string. It MUST refuse, before any cloud request, a missing or invalid file, another key, a value that is not a string, and an archive URL with a query string or user information. It MUST NOT run a command of the file on the host.
+With an inputs file option, refresh MUST take its `WARM_*` inputs and `WARM_CANARY_COMMAND` only from that JSON object. The key set MUST be closed and each value MUST be a string. It MUST refuse, before any cloud request, a missing or invalid file, another key, a repeated key, a value that is not a string, and an archive URL with a query string or user information. It MUST NOT run a command of the file on the host.
 
 #### Scenario: A presigned URL
 - **WHEN** the archive URL has a query string
@@ -158,3 +158,23 @@ The shipped example policy for image work MUST limit every write to resources wi
 #### Scenario: A resource of another owner
 - **WHEN** the person asks to terminate, image or delete a resource without the ownership tag
 - **THEN** the example policy does not allow the request
+
+### Requirement: Refresh is one repeatable command
+The refresh command MUST prune the old images unless an option keeps them, build the warm image, run the operator's canary command on a new machine started from that image and promote the version, in this order. It MUST NOT move the pin before the canary passed. The canary MUST run as the job account with the shared cache environment and MUST NOT register a runner.
+
+#### Scenario: The canary passes
+- **WHEN** the canary command succeeds on the new image
+- **THEN** the pin moves with its record for the rollback
+- **AND** the image that was pinned before stays
+
+#### Scenario: The canary fails
+- **WHEN** the canary command fails, or the run is interrupted before it passed
+- **THEN** the command deletes the new image, terminates the machine, changes no file and exits non-zero
+
+#### Scenario: The configuration is a copy
+- **WHEN** the controller's own configuration goes back to the version before the pin while the build runs
+- **THEN** the image of that version still exists, because no older image is deleted after the build started
+
+#### Scenario: An old snapshot stays
+- **WHEN** the clean-up of old images leaves a snapshot
+- **THEN** the refresh continues, and the command names the snapshot and exits non-zero

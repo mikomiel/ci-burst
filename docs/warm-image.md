@@ -189,8 +189,9 @@ the pinned template version; the options of `build` override them.
 
 - The canary proves that the image starts and that the command passes. It does not run
   the worker bootstrap or a job, so look at the first jobs on the new version.
-- After a rollback, a new `refresh` builds and pins the same inputs again. Correct the
-  cause first.
+- After a rollback, a new manual `refresh` builds and pins the same inputs again. Correct
+  the cause first. The [scheduled refresh](#scheduled-refresh) does the same, except when
+  it [holds](#rollback-reset-and-turning-off).
 - The base layer does not change. For a new operating system or toolchain, run
   `build base`, then `refresh --base-image <new-image>`. This option and `--volume-gib`
   always build.
@@ -205,7 +206,7 @@ the pinned template version; the options of `build` override them.
 `refresh --inputs <file>` reads its inputs from a JSON object and ignores those in the
 environment. The only keys are `WARM_SRC_URL`, `WARM_SRC_SHA256`, `WARM_COMMANDS`,
 `WARM_GATE_COMMAND`, `WARM_SRC_STRIP_COMPONENTS`, `WARM_LIFETIME_SECONDS` and
-`WARM_CANARY_COMMAND`. Each value is a string, a number too.
+`WARM_CANARY_COMMAND`. Each value is a string: put a number in quotes.
 
 ```json
 {
@@ -243,6 +244,124 @@ move or a builder at work. To test the pin, it makes a temporary directory besid
 and removes it, so it needs write access there.
 
 `refresh --no-prune` keeps the old images. Use it when you ran `prune` yourself before.
+
+### Scheduled refresh
+
+An optional timer runs `refresh` on the host of the controller. It is off until you
+enable it. The host program
+[`ci-burst-image-refresh.py`](../deploy/ci-burst-image-refresh.py) runs the script of the
+controller image in a container, on a copy of the deployment TOML. It needs Python 3.11
+or newer, the `ci-burst` podman network and the textfile directory of node-exporter
+(`/var/lib/prometheus/node-exporter`).
+
+#### Setup
+
+Create a separate AWS identity with the rights of
+[`image-build-policy.json`](../deploy/iam/image-build-policy.json); ci-burst creates none.
+
+**Prerequisite:** do not enable the schedule until the policy of this identity limits the
+tag keys. `LaunchOnlyTaggedBuilders` and `TagOnlyOnCreation` need the condition
+`ForAllValues:StringEquals` on `aws:TagKeys` with exactly `ci-burst:image-deployment`,
+`warm-source-sha256` and `warm-inputs-sha256`. Without it, the identity can also put the
+ownership tags of the controller on a machine.
+
+Put its `default` profile in `/etc/ci-burst/aws-image`, then install from a checkout:
+
+```sh
+install --directory -o root -g 10001 -m 0750 /etc/ci-burst/aws-image
+install -o root -g 10001 -m 0640 image-credentials /etc/ci-burst/aws-image/credentials
+install -m 0755 deploy/ci-burst-image-refresh.py /usr/local/sbin/ci-burst-image-refresh
+install -m 0644 deploy/ci-burst-image-refresh.service deploy/ci-burst-image-refresh.timer \
+  /etc/systemd/system/
+systemctl daemon-reload
+```
+
+The deployment of your main branch then delivers the [inputs file](#inputs-file-and-check)
+as `/etc/ci-burst/image-inputs.json`. It writes a new file beside it and renames that over
+the old one. Only that deployment and root may write the file or its directory: who can do
+so decides what the workers run. The program reads it as root, so mode `0600` is enough.
+
+```sh
+systemctl start --no-block ci-burst-image-refresh.service   # can build for hours
+journalctl -fu ci-burst-image-refresh.service
+systemctl enable --now ci-burst-image-refresh.timer
+```
+
+Install the program and the units again after an upgrade that changes them;
+`ci-burst-refresh` updates only the image.
+
+#### What one run does
+
+It locks the live TOML, copies it and asks `refresh --check` whether the pinned image has
+the inputs. If it does not and a build may start, it deletes old images
+(`prune --keep 1 --apply`) by the pins of that copy, and releases the lock. A snapshot that
+stays does not stop the run. Then it builds and tests on the copy
+(`refresh --no-prune`), so you can change settings meanwhile. Last, it locks the live TOML
+again, checks that its pin did not move, and applies `promote` to the current file, so
+your changes stay. It prints the command to go back. If a tool renders the TOML, put the
+new pin in its source.
+
+At least 6 hours pass between builds (`--min-hours`), and at most 2 builds start while
+the digest of the inputs stays the same. A failed or killed build counts. The result is
+one of:
+
+| Result | Meaning |
+|---|---|
+| `current` | The pinned image has the inputs. |
+| `promoted` | A tested image is pinned. |
+| `held` | You moved the pin away from the last scheduled promotion. |
+| `waiting` | The time or count limit applies. |
+| `no_inputs` | No inputs file, and no check has completed yet. |
+| `failed` | See the journal. The exit status is 1. |
+| `unfinished` | A build runs, or a run was killed during one. |
+
+A run that cannot get the first lock is `failed` and counts no attempt. When the pin moved
+during a build, or the second lock stays busy, the live file stays as it is and the new
+image remains until a later `prune`. A killed run can leave a builder;
+its lifetime timer ends it, and until then a run is `failed`.
+
+#### Rollback, reset and turning off
+
+- **Rollback:** run the printed command, `ci-burst-image-refresh --rollback <version>`. It
+  also works during a build, and that build then pins nothing.
+- **Hold:** after a rollback of the last scheduled promotion, the schedule records `held`
+  and does not build the same inputs again. New inputs end the hold. So the schedule
+  builds and pins again when the inputs changed before the rollback, as during a build,
+  or when you promoted the version by hand. To stop that, disable the timer until the
+  inputs are correct.
+- **Reset:** delete `/var/lib/ci-burst-image-refresh/state.json`. This ends the limits and
+  a hold, so the next run can build. An unreadable state file stops every run until then.
+- **Turn off:**
+
+  ```sh
+  systemctl disable --now ci-burst-image-refresh.timer
+  systemctl stop ci-burst-image-refresh.service   # or let the run end; stop ends its builder
+  rm -f /var/lib/prometheus/node-exporter/ci-burst-image-refresh.prom
+  ```
+
+#### Alerts
+
+Every series has the `deployment` label and the prefix `ci_burst_image_refresh_`.
+`last_result` also has the label `result`.
+
+| Alert | Condition |
+| --- | --- |
+| Image does not match | `time() - ci_burst_image_refresh_mismatch_since_timestamp_seconds > 86400` |
+| No completed check | `time() - ci_burst_image_refresh_last_check_timestamp_seconds > 43200` |
+
+No check runs during a build. The longest run is 10 hours (`TimeoutStartSec`), and the next
+one starts 1 hour after the last run ended, so two checks can be about 11 hours apart. The
+12 hours of the second alert leave a margin; raise them with either value.
+Neither alert can fire before the first completed check, so look at the result of the
+first run.
+
+#### What the policy does not limit
+
+The example identity can read template user data, launch from any image of the Region in
+the named subnet and security group, add any version to the worker template and delete
+tagged images, the pinned one included. It cannot put an instance profile on a builder,
+change the default template version or use a service outside EC2. It does **not** limit
+the instance type or count, so it is no cost bound.
 
 ### 1. Make the source archive and its digest
 

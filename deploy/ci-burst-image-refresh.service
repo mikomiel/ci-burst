@@ -1,0 +1,20 @@
+# One scheduled refresh of the warm worker image. Optional: nothing enables it.
+# docs/warm-image.md, "Scheduled refresh", owns setup.
+#
+# The build container has a stable name. KillMode=process sends SIGTERM to the
+# program alone, which stops the container and waits up to 180 seconds, so that
+# worker_image.py can terminate its builder. TimeoutStopSec is longer than that
+# wait. ExecStopPost removes a container that a killed program left.
+[Unit]
+Description=ci-burst scheduled worker image refresh
+Documentation=https://github.com/mikomiel/ci-burst/blob/main/docs/warm-image.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+TimeoutStartSec=36000
+TimeoutStopSec=240
+KillMode=process
+ExecStart=/usr/local/sbin/ci-burst-image-refresh
+ExecStopPost=-/usr/bin/podman rm --force --ignore --time 180 ci-burst-image-refresh

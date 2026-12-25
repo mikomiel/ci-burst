@@ -93,7 +93,7 @@ their source address. [router.md](router.md) owns what it is, how it is built
 and how a candidate is qualified. It is not part of the controller, and it reads
 one SSM parameter.
 
-## 3. Create the two control-plane identities
+## 3. Create the identities
 
 The controller never launches as your human identity. Create two IAM users
 with programmatic access and no console access:
@@ -144,9 +144,28 @@ attached policy, keep the previous document, attach the new one and confirm one
 launch. If the launch is refused with `UnauthorizedOperation`, attach the previous
 document again.
 
-Create one access key per user. The secret is shown once; write it straight
-into the credential file on the host that uses it (Step 4) and never into a
-repository, a terminal history, a chat or a ticket. Both keys are long-lived:
+Each user needs one access key, in the credential file on the host that uses it.
+[`create-identity.sh`](../deploy/iam/create-identity.sh) creates the user, the policy
+and the key, and sends the key from AWS to the host over SSH. The secret is shown once,
+and by hand it easily stays in a terminal history, a chat or a ticket; the script never
+prints it. Run it with your administrator login and root SSH access to the host:
+
+```sh
+cp deploy/iam/scaling-policy.json scaler.json   # put your own values in the copy
+deploy/iam/create-identity.sh ci-burst-scaler scaler.json <scaler-host> /etc/ci-burst/aws-scaling
+# The same with apply at the end does it.
+```
+
+| User | Directory on its host |
+| --- | --- |
+| `ci-burst-scaler` | `/etc/ci-burst/aws-scaling` |
+| `ci-burst-reaper` | `/etc/ci-burst/aws-cleanup` |
+| image builder, optional ([warm-image.md](warm-image.md#scheduled-refresh)) | `/etc/ci-burst/aws-image` |
+
+Without `apply` it prints the plan. It refuses example values, a policy of another
+account, an existing user and an existing directory, so it does not rotate a key. After a failure it removes what it
+created and names what it could not remove. Then check a right that the user must not
+have with the `simulate-principal-policy` command that it prints. The keys are long-lived:
 rotate them on your own schedule and record the rotation with the deployment.
 
 ## 4. Prepare the two hosts
@@ -164,21 +183,8 @@ cd /opt/ci-burst-src
 podman build --network=host --tag localhost/ci-burst:latest .
 ```
 
-Then follow [container.md](container.md) § "Prepare the host paths". On the
-scaler:
-
-```sh
-install -d -o root -g root -m 0755 /etc/ci-burst
-install -o root -g root -m 0644 deployment.toml /etc/ci-burst/deployment.toml
-install -d -o 10001 -g 10001 -m 0700 /var/lib/ci-burst
-install -d -o root -g 10001 -m 0750 /etc/ci-burst/aws-scaling
-install -o root -g 10001 -m 0640 scaling-credentials /etc/ci-burst/aws-scaling/credentials
-install -o root -g root -m 0600 forgejo.env /etc/ci-burst/forgejo.env
-```
-
-On the reaper host use the same commands without the state directory, the token
-file and the scaling directory, and install the reaper key as
-`/etc/ci-burst/aws-cleanup/credentials`.
+Then follow [container.md](container.md#prepare-the-host-paths), "Prepare the host paths",
+on each host.
 
 The credential files are standard AWS shared-credentials files:
 

@@ -470,7 +470,7 @@ The controller MUST treat a missing, unreadable, stale or malformed record as no
 - **THEN** the next pass reports `fresh` and evaluates the gate normally
 
 ### Requirement: The evidence is read from one file without side effects
-The controller MUST read the evidence only from `observed.json` in the `export` directory beside the ledger. It MUST NOT write, repair or delete that file. It MUST NOT make a provider or queue call to read it or to count its workers. The evidence read MUST NOT call the ledger. It MUST NOT block on the path and MUST read only a regular file that is not a link. The evidence state MUST be exactly one of `missing`, `unreadable`, `stale`, `malformed` or `fresh`, tested in that order.
+The controller MUST read the evidence only from `observed.json` in the `export` directory beside the ledger. It MUST NOT write, repair or delete that file. It MUST NOT make a provider or queue call to read it or to count its workers. A failed ledger read MUST stop the pass. It MUST NOT block on the path and MUST read only a regular file that is not a link. The evidence state MUST be exactly one of `missing`, `unreadable`, `stale`, `malformed` or `fresh`, tested in that order.
 
 #### Scenario: The record cannot be read
 - **WHEN** the file exists and cannot be opened or read
@@ -537,8 +537,12 @@ The controller MUST read the evidence only from `observed.json` in the `export` 
 
 #### Scenario: The gate counts against the ledger operations of this deployment
 - **WHEN** `plan` or `apply` decides on a record that holds futile workers
-- **THEN** the workers are counted against the operations of this deployment that the same pass reads from its open ledger
-- **AND** the gate makes no provider call and no queue call, and the evidence read makes no ledger call
+- **THEN** the workers are counted against the operations of this deployment that the same pass looks up in its open ledger
+- **AND** the gate makes no provider call and no queue call
+
+#### Scenario: The ledger lookup fails
+- **WHEN** the ledger cannot be read while the gate counts its workers
+- **THEN** the pass fails and no launch request is sent
 
 ### Requirement: The evidence read is bounded and decided from the open file
 The controller MUST take the type, the modification time and the size of the record from the open file and decide before it reads any content. It MUST read the open file itself, not through a buffered stream, and fetch at most 16 MiB plus one byte from it, and MUST treat a file above 16 MiB as `malformed`. It MUST refuse the JSON constants `NaN`, `Infinity` and `-Infinity`, and a JSON object that names a member twice, when it decodes the file, so a file that holds one is `malformed`.
@@ -885,3 +889,18 @@ Every decision that admission computes, whether it launches, waits or refuses fo
 #### Scenario: A code with no recorded meaning
 - **WHEN** the result carries a code that the table does not hold
 - **THEN** the output still names that code
+
+### Requirement: A timed pass does not read settled history
+`apply` MUST read only the ledger operations that are not settled, that the instance inventory names, that the budget window holds, or that the launch evidence counts. `export` MUST count the settled operations without reading their rows. Neither MUST delete a row.
+
+#### Scenario: Many settled operations
+- **WHEN** the ledger holds settled operations outside the budget window that no instance names
+- **THEN** `apply` and `export` read none of their rows
+
+#### Scenario: The instance of a settled operation still lives
+- **WHEN** the inventory names a settled operation
+- **THEN** `apply` reads that operation, reports the discrepancy and launches nothing
+
+#### Scenario: An unknown state
+- **WHEN** a row holds a state that the controller does not know
+- **THEN** it occupies the slot

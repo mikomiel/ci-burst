@@ -133,8 +133,6 @@ Prepare the scaler host:
 install -d -o root -g root -m 0755 /etc/ci-burst
 install -o root -g root -m 0644 deployment.toml /etc/ci-burst/deployment.toml
 install -d -o 10001 -g 10001 -m 0700 /var/lib/ci-burst
-install -d -o root -g 10001 -m 0750 /etc/ci-burst/aws-scaling
-install -o root -g 10001 -m 0640 scaling-credentials /etc/ci-burst/aws-scaling/credentials
 install -o root -g root -m 0600 forgejo.env /etc/ci-burst/forgejo.env
 ```
 
@@ -143,6 +141,17 @@ Prepare the independent cleanup host:
 ```sh
 install -d -o root -g root -m 0755 /etc/ci-burst
 install -o root -g root -m 0644 deployment.toml /etc/ci-burst/deployment.toml
+```
+
+`create-identity.sh` ([deployment.md](deployment.md#3-create-the-identities)) already
+installed the credential directory and file on each host. Only when you made a key
+another way, install it yourself, each on its own host:
+
+```sh
+# Scaler host
+install -d -o root -g 10001 -m 0750 /etc/ci-burst/aws-scaling
+install -o root -g 10001 -m 0640 scaling-credentials /etc/ci-burst/aws-scaling/credentials
+# Cleanup host
 install -d -o root -g 10001 -m 0750 /etc/ci-burst/aws-cleanup
 install -o root -g 10001 -m 0640 cleanup-credentials /etc/ci-burst/aws-cleanup/credentials
 ```

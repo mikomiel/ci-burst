@@ -125,10 +125,11 @@ aws ec2 modify-instance-attribute --region <region> \
   --no-source-dest-check --instance-id <instance-id>
 ```
 
-`t4g.nano` is enough for a fleet of this size, but it is one instance: it is a
-single point of failure for every worker's egress. If that matters, run one
-router per availability zone and point each candidate's route at the router in
-its own zone.
+`t4g.nano` is enough only when the workers download little
+([Network limit](#network-limit)). It is also one instance: a single point of
+failure for every worker's egress. If that matters, run one router per
+availability zone and point each candidate's route at the router in its own
+zone.
 
 ## 5. Point the route table at it
 
@@ -228,3 +229,25 @@ The rules are per-CIDR source NAT, so the router is not a general egress
 filter. It does not inspect, block or log traffic. If you need that, replace it
 with a NAT gateway or a firewall appliance. This component is the smallest
 thing that makes a private worker subnet work.
+
+### Network limit
+
+A `t4g.nano` has a network baseline of 0.032 Gbit/s (32 Mbit/s) in each
+direction, for all workers together. It can burst above that only while it has
+network I/O credits. An instance gets the maximum credits at launch, bursts
+typically for 5 to 60 minutes and earns credits while it uses less than its
+baseline
+([AWS: instance network bandwidth](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-instance-network-bandwidth.html)).
+So this size is enough only when the workers download little: keep job
+dependencies in the worker image.
+
+At the limit, the router's CloudWatch `NetworkIn` stays flat near 1.2 GB per
+5 minutes. Remedies, in this order:
+
+1. Put the downloads in the [worker image](warm-image.md).
+2. Run fewer workers at a time.
+3. As a temporary measure,
+   [replace the router](#8-replacing-or-removing-the-router) with a fresh
+   instance of the same size. It starts with full credits. Existing connections
+   break during the change.
+4. Use a larger type only when measured traffic still needs it.

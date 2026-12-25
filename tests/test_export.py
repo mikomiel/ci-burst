@@ -1557,7 +1557,7 @@ class ObservationRefusesOnlyWhenOwnedInstancesExceedTheLimitTests(ExportCase):
         self.assertTrue(self.metrics.exists())
         self.assertIn("ci_burst_export_last_run_timestamp_seconds", self.metrics.read_text())
 
-    def test_seventeen_live_workers_exceed_the_read_budget_and_refuse(self):
+    def test_more_live_workers_than_the_read_budget_refuse(self):
         owned = [
             instance(f"i-0123456789abcde{index:02x}")
             for index in range(MAX_CONSOLE_READS + 1)

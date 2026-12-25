@@ -75,11 +75,10 @@ current one with the new user data
 command), set `aws.launch_template_version` in the deployment TOML to the
 published number, then flip `PUBLISHED_TEMPLATE_VERSION`/`PUBLISHED_FILE_SHA256`
 to the pending pair and clear both pending values in a follow-up change.
-`check-prerequisites` reports template drift until the published version and the
-TOML agree. The contract test does not fail while the publication is pending: it
-compares the committed file with the recorded pending digest, so the pin stays
-exact and the drift is reported by the prerequisite check rather than by a red
-unit test.
+Until the TOML pins a version whose user data matches the committed file,
+`scripts/check_prerequisites.py` reports `template_bootstrap_drift`. The contract
+test still passes while the publication is pending, because it compares the
+committed file with the pending digest.
 
 A template that pins its network (`NetworkInterfaces` or a subnet) keeps that
 placement and cannot be used with the ordered zone-candidate list in Step 5:
@@ -237,17 +236,18 @@ qualification = "fixtures-only"
 labels = ["cloud-ci:host", "aws:host", "strong-ci:host", "linux-arm64:host"]
 
 [controller]
-# Optional, integer 1..16, default 1. A worker launched for one job occupies one
+# docs/configuration.md has the allowed range of each [controller] key.
+# Optional, default 1. A worker launched for one job occupies one
 # slot until it terminates.
 max_instances = 4
-# Optional pass budget in seconds, integer 30..290, default 240. It ends one
+# Optional pass budget in seconds, default 240. It ends one
 # apply pass with headroom below the shipped unit's TimeoutStartSec=300.
 pass_deadline_seconds = 240
-# Optional, integer 60..1800, default 300. A launch that is still booting or
+# Optional, default 300. A launch that is still booting or
 # running covers one waiting job for this long, so the next pass does not launch
 # another worker for the same job.
 claim_grace_seconds = 300
-# Optional, integer 0..3600, default 0 (off). A waiting job counts as demand for a
+# Optional, default 0 (off). A waiting job counts as demand for a
 # launch only after it has waited this long, so persistent runners can absorb short
 # waits. Forgejo, not ci-burst, decides which matching job a started worker claims.
 min_queue_wait_seconds = 0
@@ -281,33 +281,34 @@ database = "/var/lib/ci-burst/state.sqlite3"
 adapter sends the bare names (`cloud-ci`) as the queue filter. `[state]
 database` must be absolute and inside `/var/lib/ci-burst`. Keep
 `qualification = "fixtures-only"` until Step 7 is complete: it blocks `apply`.
-`controller.max_instances` is optional: it bounds the owned fleet to `1..16` and
-defaults to `1`, so a deployment that omits it keeps the original one-slot
-behaviour. Raise it only after one burst is understood; the allowance still caps
-every batch.
+[configuration.md](configuration.md) owns the allowed range of each `controller`
+setting.
+
+`controller.max_instances` is optional: it bounds the owned fleet and defaults to
+`1`, so a deployment that omits it keeps the original one-slot behaviour. Raise
+it only after one burst is understood; the allowance still caps every batch.
 Before you raise it, multiply the value by the vCPUs of the template's instance
 type and add other Spot use in the account. The provider refuses a launch above
 the Spot vCPU quota of the Region.
 [Fleet size and fan-out](admission.md#fleet-size-and-fan-out) owns the admission
 rule.
 
-`controller.pass_deadline_seconds` is optional: it bounds one `apply` pass to
-`30..290` seconds and defaults to `240`. A deployment that needs a longer pass
-must raise the unit's `TimeoutStartSec`; `pass_deadline_seconds` is not offered
-above `290`. The pass budget is not the worker lifetime: `apply` admits only when
+`controller.pass_deadline_seconds` is optional: it bounds one `apply` pass, in
+seconds, and defaults to `240`. The pass budget is not the worker lifetime:
+`apply` admits only when
 `aws.max_lifetime_seconds` is `3600`, the lifetime `deploy/runner/bootstrap.sh`
 arms on the instance (`WORKER_LIFETIME_MISMATCH` otherwise).
 [Scheduler, cleanup and rollback](scheduling.md#scheduler-cleanup-and-rollback)
 owns the full relation to the systemd unit and the transport timeouts.
 
 `controller.claim_grace_seconds` is optional: it is how long a launch covers one
-waiting job, an integer from `60` to `1800` that defaults to `300`, the claim
-window of the worker bootstrap. A value outside the range is refused as
-`CONFIG_INVALID`; there is no off value.
+waiting job. It defaults to `300`, the claim window of the worker bootstrap. A
+value outside the allowed range is refused as `CONFIG_INVALID`; there is no off
+value.
 [Claim grace](admission.md#claim-grace) owns the rule.
 
-`controller.min_queue_wait_seconds` is optional: an integer from `0` to `3600`,
-default `0` (off). `300` is the production suggestion. The controller measures the
+`controller.min_queue_wait_seconds` is optional and defaults to `0` (off). `300`
+is the production suggestion. The controller measures the
 wait from the first `apply` pass that saw the job (a resolution of 60 seconds) and
 keeps those times in `queue-seen.json` beside the ledger, so a restart keeps them;
 `plan` never writes it. [configuration.md](configuration.md) owns the rule.
@@ -408,9 +409,9 @@ It checks, from read-only describe calls:
   `VCpuInfo.DefaultVCpus`, `MemoryInfo.SizeInMiB` and the supported
   architectures
   (`instance_type_not_offered`, `instance_type_shape_mismatch`,
-  `image_architecture_unsupported`; an unreadable type or image read, or a
-  type described without vCPU or memory facts, is `instance_types_unavailable`
-  and exits 3). The check's operator identity
+  `image_architecture_unsupported`). A failed read of the types, offerings or
+  images, or a missing vCPU, memory or architecture fact, is
+  `instance_types_unavailable` and exits 3. The check's operator identity
   therefore also needs `ec2:DescribeInstanceTypes` and
   `ec2:DescribeInstanceTypeOfferings`;
 - every configured template version exists and still satisfies the controller's

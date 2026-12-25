@@ -14,7 +14,7 @@ import shlex
 import sys
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -46,6 +46,7 @@ class FakeEc2:
         self.template_data = {}
         self.images = [{"ImageId": "ami-pinned", "RootDeviceName": "/dev/xvda", "Tags": []}]
         self.builders = {}
+        self.launched_at = {}
         self.consoles = [WARM_READY]
         self.fail = {}
         self.snapshot_result = "success"
@@ -67,6 +68,15 @@ class FakeEc2:
 
     def arguments(self, wanted):
         return next(kwargs for name, kwargs in self.calls if name == wanted)
+
+    def start(self, name, state="running", age=0):
+        self.builders[name] = state
+        self.launched_at[name] = datetime.now(UTC) - timedelta(seconds=age)
+
+    def instance(self, name):
+        # A builder that a test only names is one from long ago.
+        launched = self.launched_at.get(name, datetime(2026, 1, 1, tzinfo=UTC))
+        return {"InstanceId": name, "State": {"Name": self.builders[name]}, "LaunchTime": launched}
 
     def get_waiter(self, name):
         waiter = mock.Mock()
@@ -91,15 +101,15 @@ class FakeEc2:
 
     def on_describe_instances(self, Filters=None, InstanceIds=None):
         found = [
-            {"InstanceId": name, "State": {"Name": state}}
+            self.instance(name)
             for name, state in self.builders.items()
             if (name in InstanceIds if InstanceIds else state in Filters[1]["Values"])
         ]
         return {"Reservations": [{"Instances": found}]}
 
     def on_run_instances(self, **kwargs):
-        self.builders["i-new"] = "running"
-        return {"Instances": [{"InstanceId": "i-new"}]}
+        self.start("i-new")
+        return {"Instances": [self.instance("i-new")]}
 
     def on_get_console_output(self, InstanceId, Latest):
         lines = self.consoles.pop(0) if len(self.consoles) > 1 else self.consoles[0]
@@ -254,6 +264,58 @@ class BuildTests(ScriptCase):
         self.assertLess(self.ec2.names().index("terminate_instances"), self.ec2.names().index("run_instances"))
         self.assertEqual(self.ec2.builders["i-old"], "terminated")
 
+    def test_a_builder_at_work_refuses_a_second_build(self):
+        short = {**WARM_ENV, "WARM_LIFETIME_SECONDS": "600"}
+        # The other run can have the longest lifetime, whatever the run that looks has.
+        for state, age, environ in (("pending", 0, WARM_ENV), ("running", 7200, short), ("running", 14300, WARM_ENV)):
+            with self.subTest(state=state, age=age):
+                self.ec2 = FakeEc2()
+                self.ec2.start("i-other", state, age=age)
+                self.assertEqual(self.build(environ=environ), 1, self.out.getvalue())
+                self.assertIn("builder i-other", self.out.getvalue())
+                self.assertIn("wait for that build", self.out.getvalue())
+                self.assertEqual(self.ec2.builders, {"i-other": state})
+                self.assertFalse({"run_instances", "terminate_instances"} & set(self.ec2.names()))
+
+    def test_a_builder_that_is_stopped_or_past_its_lifetime_is_terminated(self):
+        for state, age in (("stopped", 0), ("stopping", 0), ("running", 14401), ("pending", 14401)):
+            with self.subTest(state=state, age=age):
+                self.ec2 = FakeEc2()
+                self.ec2.start("i-old", state, age=age)
+                self.assertEqual(self.build(), 0, self.out.getvalue())
+                self.assertEqual(self.ec2.arguments("terminate_instances"), {"InstanceIds": ["i-old"]})
+                self.assertLess(self.ec2.names().index("terminate_instances"), self.ec2.names().index("run_instances"))
+
+    def test_the_clean_up_ends_only_the_builder_of_this_run(self):
+        def console(**_):
+            self.ec2.start("i-other")  # another run launched it after this one
+            return {"Output": "\r\n".join(WARM_READY)}
+
+        self.ec2.on_get_console_output = console
+        self.assertEqual(self.build(), 0, self.out.getvalue())
+        self.assertEqual(self.ec2.builders, {"i-new": "terminated", "i-other": "running"})
+
+    def test_of_two_launches_at_once_the_later_one_yields(self):
+        cases = {
+            "the other is earlier": ("i-zzz", 1, 1),
+            "the other is later": ("i-aaa", -1, 0),
+            "same time, the other has the smaller id": ("i-aaa", 0, 1),
+            "same time, the other has the larger id": ("i-zzz", 0, 0),
+        }
+        for label, (other, earlier_by, code) in cases.items():
+
+            def run_instances(**_):
+                self.ec2.start("i-new")
+                self.ec2.start(other)
+                self.ec2.launched_at[other] = self.ec2.launched_at["i-new"] - timedelta(seconds=earlier_by)
+                return {"Instances": [self.ec2.instance("i-new")]}
+
+            with self.subTest(label):
+                self.ec2 = FakeEc2()
+                self.ec2.on_run_instances = run_instances
+                self.assertEqual(self.build(), code, self.out.getvalue())
+                self.assertEqual(self.ec2.builders, {"i-new": "terminated", other: "running"})
+
     def test_a_missing_or_oversized_input_refuses_before_any_call(self):
         noise = "".join(random.Random(1).choices("abcdefghijklmnopqrstuvwxyz0123456789", k=20000))
         cases = [{**WARM_ENV, name: ""} for name in WARM_ENV if name.startswith("WARM_")]
@@ -344,6 +406,29 @@ class RefreshTests(ScriptCase):
             self.refresh(*option)
             # ami-next is neither pinned nor the newest, and the clean-up must leave it for the build.
             self.assertEqual(self.launches()[0]["ImageId"], "ami-next" if "ami-next" in option else "ami-new")
+
+    def test_a_builder_at_work_refuses_before_an_image_goes(self):
+        self.ec2.start("i-other")
+        self.assertEqual(self.refresh(), 1, self.out.getvalue())
+        self.assertIn("builder i-other", self.out.getvalue())
+        self.assertEqual(self.ec2.builders, {"i-other": "running"})
+        self.assertEqual(self.path.read_bytes(), self.before)
+        self.assertFalse({"deregister_image", "run_instances", "terminate_instances"} & set(self.ec2.names()))
+
+    def test_the_builder_of_this_run_does_not_stop_its_canary(self):
+        names = iter(["i-new", "i-canary"])
+
+        def run_instances(**_):
+            name = next(names)
+            self.ec2.start(name)
+            return {"Instances": [self.ec2.instance(name)]}
+
+        self.ec2.on_run_instances = run_instances
+        # EC2 can show the old state for a while after a termination.
+        self.ec2.on_terminate_instances = lambda InstanceIds: None
+        self.assertEqual(self.refresh(), 0, self.out.getvalue())
+        ended = [kwargs["InstanceIds"] for name, kwargs in self.ec2.calls if name == "terminate_instances"]
+        self.assertEqual(ended, [["i-new"], ["i-canary"]])
 
     def test_a_failed_canary_removes_the_image_and_keeps_the_pin(self):
         self.ec2.consoles = [WARM_READY, ["warm exiting rc=1; no image"]]

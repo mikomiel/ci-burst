@@ -9,6 +9,22 @@ The version, this file and the release tag are maintained by
 conventional commits on `main`; [CONTRIBUTING.md](CONTRIBUTING.md#releases)
 owns the release boundary. Do not edit a released section by hand.
 
+## [0.23.0](https://github.com/mikomiel/ci-burst/compare/v0.22.0...v0.23.0) (2026-12-25)
+
+
+### Added
+
+* **iam:** limit the tag keys of the image-build identity ([2f54de2](https://github.com/mikomiel/ci-burst/commit/2f54de2f92912c62d907aa54438ca2c4212e9512))
+* **image:** add an optional scheduled refresh of the worker image ([#365](https://github.com/mikomiel/ci-burst/issues/365)) ([2a25dd6](https://github.com/mikomiel/ci-burst/commit/2a25dd65a1f020be2ea31c68b0748ae637addd62))
+* **image:** read refresh inputs from a file and add a check ([#364](https://github.com/mikomiel/ci-burst/issues/364)) ([820b37b](https://github.com/mikomiel/ci-burst/commit/820b37bb47d86d7aa551a9ec2fbdf1e4a1d24433))
+* **router:** list the router sizes and add a script that changes the type ([#362](https://github.com/mikomiel/ci-burst/issues/362)) ([5b28590](https://github.com/mikomiel/ci-burst/commit/5b28590f785315f948a903eb43b0817fd6c351ac))
+
+
+### Fixed
+
+* **image:** refuse a second image build instead of ending the first ([#356](https://github.com/mikomiel/ci-burst/issues/356)) ([ebabdc0](https://github.com/mikomiel/ci-burst/commit/ebabdc0703fc3a54b2a334308af124cc56fadc69))
+* **runner:** end a worker whose job was cancelled ([#359](https://github.com/mikomiel/ci-burst/issues/359)) ([7b57819](https://github.com/mikomiel/ci-burst/commit/7b578191f45d16bb566ec9b26679d950a0fb1cfd))
+
 ## [0.22.0](https://github.com/mikomiel/ci-burst/compare/v0.21.0...v0.22.0) (2026-12-24)
 
 

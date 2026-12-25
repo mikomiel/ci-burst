@@ -41,6 +41,9 @@ python -m ci_burst close-intent --config deployment.toml --operation ID         
 python -m ci_burst close-intent --config deployment.toml --operation ID --apply  # ledger only
 ```
 
+`report --output` refuses a path in the directory of the ledger
+([rules](panel.md#the-report)).
+
 Exit codes of these commands: `0` for a completed decision; `2` for a refusal,
 which includes a provider error that a command does not turn into a decision;
 `1` for a `launch_failed`, `uncertain`, `cleanup_failed`, `cleanup_degraded` or

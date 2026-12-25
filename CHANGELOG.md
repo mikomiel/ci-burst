@@ -9,6 +9,17 @@ The version, this file and the release tag are maintained by
 conventional commits on `main`; [CONTRIBUTING.md](CONTRIBUTING.md#releases)
 owns the release boundary. Do not edit a released section by hand.
 
+## [0.24.1](https://github.com/mikomiel/ci-burst/compare/v0.24.0...v0.24.1) (2026-12-25)
+
+
+### Fixed
+
+* **export:** refuse an output path that is the ledger or the configuration ([#389](https://github.com/mikomiel/ci-burst/issues/389)) ([bd70550](https://github.com/mikomiel/ci-burst/commit/bd70550c5b53bdc6d7bc152ddc22f72a1c28f33f))
+* **image:** publish the pin from the host's own copy of the settings ([#413](https://github.com/mikomiel/ci-burst/issues/413)) ([296f942](https://github.com/mikomiel/ci-burst/commit/296f9429fa0235e4be6c51edeef10eebe942f8ef)), refs [#391](https://github.com/mikomiel/ci-burst/issues/391)
+* read state files and the forge token strictly ([#414](https://github.com/mikomiel/ci-burst/issues/414)) ([8dccadb](https://github.com/mikomiel/ci-burst/commit/8dccadb01fc7017b699f59e51aa794eccecda636))
+* **settings:** say that a setting can be missing ([#376](https://github.com/mikomiel/ci-burst/issues/376)) ([55f53af](https://github.com/mikomiel/ci-burst/commit/55f53af12a440c00aa25eaae3028e6baa3f76ead))
+* **status:** report unknown usage as null when the ledger is unreadable ([#390](https://github.com/mikomiel/ci-burst/issues/390)) ([8465343](https://github.com/mikomiel/ci-burst/commit/8465343af37ae18169cc805aacfdbabba101f94d))
+
 ## [0.24.0](https://github.com/mikomiel/ci-burst/compare/v0.23.0...v0.24.0) (2026-12-25)
 
 

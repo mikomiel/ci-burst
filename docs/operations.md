@@ -59,6 +59,12 @@ the only launch path; `reap` never needs Forgejo or the scaling ledger;
 `close-intent --apply` changes one ledger row and nothing at the provider
 ([Close an unresolved launch](troubleshooting.md#close-an-unresolved-launch)).
 
+The scaler host also has one program outside the image,
+`ci-burst-pause pause --reason TEXT --until TIME` and `ci-burst-pause resume`.
+It stops launch requests for a limited time
+([Pause and resume](container.md#pause-and-resume)); it is not the emergency
+stop.
+
 ## Pages
 
 When something is wrong, run `ci-burst explain` and open

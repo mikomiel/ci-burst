@@ -97,9 +97,9 @@ def pin_of(data):
     return tomllib.loads(data.decode())["aws"]["launch_template_version"]
 
 
-def fresh_work(args, files):
+def fresh_work(args, name, files):
     """A new work directory with these files, owned by the container user."""
-    work = args.state_dir / "work"
+    work = args.state_dir / name
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(mode=0o700)
     for name, data in files.items():
@@ -109,11 +109,12 @@ def fresh_work(args, files):
     return work
 
 
-def worker_image(args, run, command, **options):
+def worker_image(args, run, work, command, **options):
+    container = CONTAINER if work.name == "work" else f"{CONTAINER}-{work.name}"
     return run(
-        ["podman", "run", "--rm", "--replace", "--init", "--network", "ci-burst", "--name", CONTAINER,
+        ["podman", "run", "--rm", "--replace", "--init", "--network", "ci-burst", "--name", container,
          "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=64m",
-         "--volume", f"{args.state_dir / 'work'}:/work:rw",
+         "--volume", f"{work}:/work:rw",
          "--volume", f"{args.credentials}:/etc/ci-burst/aws:ro",
          "--entrypoint", "python", IMAGE, SCRIPT, "--config", "/work/deployment.toml", *command],
         **options,
@@ -138,30 +139,52 @@ def lock_live(path, wait):
         time.sleep(1)
 
 
-def publish(args, run, deployment, state, start_pin, version):
-    """Promote ``version`` on a copy of the current live file, and rename the copy into place."""
+def replace_live(args, run, name, command, before_rename=lambda: None, start_pin=None):
+    """Run ``promote`` on a copy of the current live file, and rename the copy into place."""
     with lock_live(args.config, args.lock_wait):
         before = args.config.read_bytes()
-        if pin_of(before) != start_pin:
+        if start_pin is not None and pin_of(before) != start_pin:
             raise RefreshError(f"the live pin is no longer {start_pin}")
-        work = fresh_work(args, {"deployment.toml": before})
+        work = fresh_work(args, name, {"deployment.toml": before})
         # Its output names a rollback command with the paths of the container.
-        if worker_image(args, run, ["promote", str(version)], stdout=subprocess.PIPE).returncode:
-            raise RefreshError("promote failed")
+        done = worker_image(args, run, work, ["promote", *command], stdout=subprocess.PIPE, text=True)
+        if done.returncode:
+            raise RefreshError(f"promote failed: {done.stdout}")
         like = args.config.stat()
         staged = stage(args.config, (work / "deployment.toml").read_bytes(), stat.S_IMODE(like.st_mode),
                        (like.st_uid, like.st_gid))
         # For a writer that takes no lock, such as an editor.
         if args.config.read_bytes() != before:
             raise RefreshError(f"{args.config} changed during the publish")
-        previous = state["promoted_digest"]
+        before_rename()
+        os.replace(staged, args.config)
+
+
+def publish(args, run, deployment, state, start_pin, version):
+    previous = state["promoted_digest"]
+
+    def record():
         state["promoted_digest"] = state["digest"]
         save(args, deployment, state)
-        try:
-            os.replace(staged, args.config)
-        except OSError:
-            state["promoted_digest"] = previous
-            raise
+
+    try:
+        replace_live(args, run, "work", [str(version)], record, start_pin)
+    except OSError:
+        state["promoted_digest"] = previous
+        raise
+
+
+def rollback(args, run):
+    """Pin an older version. It has its own work directory and container, so it can run beside a build."""
+    try:
+        replace_live(args, run, "rollback", [str(args.rollback), "--rollback"])
+    except (OSError, ValueError, KeyError, RefreshError) as error:
+        print(f"failed: {error}", file=sys.stderr)
+        return 1
+    finally:
+        shutil.rmtree(args.state_dir / "rollback", ignore_errors=True)
+    print(f"{args.config} pins version {args.rollback}")
+    return 0
 
 
 def refresh(args, run, now, deployment, state):
@@ -174,9 +197,9 @@ def refresh(args, run, now, deployment, state):
     with lock_live(args.config, args.lock_wait):
         live = args.config.read_bytes()
         pin = pin_of(live)
-        work = fresh_work(args, {"deployment.toml": live, "inputs.json": args.inputs.read_bytes()})
+        work = fresh_work(args, "work", {"deployment.toml": live, "inputs.json": args.inputs.read_bytes()})
         inputs = ["--inputs", "/work/inputs.json"]
-        done = worker_image(args, run, ["refresh", *inputs, "--check"], stdout=subprocess.PIPE, text=True)
+        done = worker_image(args, run, work, ["refresh", *inputs, "--check"], stdout=subprocess.PIPE, text=True)
         print(done.stdout, end="", flush=True)
         if done.returncode:
             raise RefreshError("the check failed")
@@ -196,22 +219,19 @@ def refresh(args, run, now, deployment, state):
         # On disk before the first change, so a killed run counts.
         state.update(builds=state["builds"] + 1, last_build=checked, result="unfinished")
         save(args, deployment, state)
-        code = worker_image(args, run, ["prune", "--keep", "1", "--apply"]).returncode
+        code = worker_image(args, run, work, ["prune", "--keep", "1", "--apply"]).returncode
         if code == 1:
             print("prune ended with 1, see above; the run goes on", file=sys.stderr)
         elif code:
             raise RefreshError(f"prune ended with {code}")
-    code = worker_image(args, run, ["refresh", "--no-prune", *inputs]).returncode
+    code = worker_image(args, run, work, ["refresh", "--no-prune", *inputs]).returncode
     version = pin_of((work / "deployment.toml").read_bytes())
     # A moved pin means a tested image, also after exit 1 for a snapshot that stayed.
     if version == pin:
         raise RefreshError(f"refresh ended with {code} and did not move the pin")
     publish(args, run, deployment, state, pin, version)
     state["mismatch_since"] = None
-    directory = args.config.parent
-    rollback = ["podman", "run", "--rm", "--network", "none", "--user", "0", "--volume", f"{directory}:{directory}",
-                "--entrypoint", "python", IMAGE, SCRIPT, "--config", str(args.config), "promote", str(pin), "--rollback"]
-    print(f"promoted version {version}. To go back, on this host:\n{shlex.join(rollback)}")
+    print(f"promoted version {version}. To go back, on this host:\n{args.command} --rollback {pin}")
     return "promoted"
 
 
@@ -230,7 +250,10 @@ def parse(argv):
     parser.add_argument("--metrics", type=Path, default="/var/lib/prometheus/node-exporter/ci-burst-image-refresh.prom")
     parser.add_argument("--min-hours", type=float, default=6, help="least time between two builds")
     parser.add_argument("--lock-wait", type=float, default=300, help="seconds to wait for the lock on the TOML")
+    parser.add_argument("--rollback", type=int, metavar="VERSION", help="pin this older version and end")
+    argv = sys.argv[1:] if argv is None else argv
     args = parser.parse_args(argv)
+    args.command = shlex.join([sys.argv[0], *argv])
     args.config = args.config.resolve()
     return args
 
@@ -238,6 +261,8 @@ def parse(argv):
 def main(argv=None, run=subprocess.run, now=time.time):
     args = parse(argv)
     args.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if args.rollback is not None:
+        return rollback(args, run)
     with open(args.state_dir / "lock", "ab") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

@@ -84,9 +84,9 @@ class ImageRefreshTests(unittest.TestCase):
         self.metrics = self.root / "refresh.prom"
         self.podman, self.output = Podman(), ""
 
-    def refresh(self, hour=0):
+    def refresh(self, hour=0, *options):
         argv = ["--config", str(self.live), "--inputs", str(self.inputs), "--credentials", str(self.root / "aws"),
-                "--state-dir", str(self.root / "state"), "--metrics", str(self.metrics), "--lock-wait", "0"]
+                "--state-dir", str(self.root / "state"), "--metrics", str(self.metrics), "--lock-wait", "0", *options]
         output = io.StringIO()
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
             code = image_refresh.main(argv, run=self.podman, now=lambda: 1_000_000 + hour * HOUR)
@@ -219,6 +219,33 @@ class ImageRefreshTests(unittest.TestCase):
         self.assert_result("waiting")
         self.assertEqual(self.state()["builds"], 1)
 
+    def test_a_rollback_beside_a_build_touches_only_the_live_pin(self):
+        self.refresh()
+        state, build = self.state_file.read_text(), self.root / "state" / "work"
+        build.mkdir()
+        with open(self.root / "state" / "lock", "ab") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)  # a scheduled run is at work
+            self.assertEqual(self.refresh(1, "--rollback", "3"), 0, self.output)
+        self.assertEqual(self.live.read_text(), TOML)
+        self.assertEqual(self.state_file.read_text(), state)
+        self.assertTrue(build.is_dir())
+        argv = self.podman.calls[-1]
+        self.assertEqual(argv[-3:], ["promote", "3", "--rollback"])
+        self.assertEqual(argv[argv.index("--name") + 1], "ci-burst-image-refresh-rollback")
+        volumes = [argv[i + 1] for i, word in enumerate(argv) if word == "--volume"]
+        self.assertEqual(volumes[0], f"{self.root / 'state' / 'rollback'}:/work:rw")
+        self.assertEqual(len(volumes), 2)
+        self.refresh(7)
+        self.assert_result("held")
+
+    def test_a_refused_rollback_changes_nothing(self):
+        def refuse():
+            raise OSError("synthetic refusal")
+
+        self.podman.during["promote"] = refuse
+        self.assertEqual(self.refresh(0, "--rollback", "2"), 1)
+        self.assertEqual(self.live.read_text(), TOML)
+
     def test_a_failed_rename_restores_the_promoted_digest(self):
         replace = os.replace
 
@@ -322,8 +349,7 @@ class ImageRefreshTests(unittest.TestCase):
         owner = self.live.stat()
         fchown.assert_called_once_with(mock.ANY, owner.st_uid, owner.st_gid)
         self.assertFalse(work.exists())
-        self.assertIn(f"--volume {self.root}:{self.root}", self.output)
-        self.assertIn(f"--config {self.live} promote 3 --rollback", self.output)
+        self.assertRegex(self.output, r"--lock-wait 0 --rollback 3\n")
 
 
 if __name__ == "__main__":

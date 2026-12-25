@@ -11,6 +11,7 @@ Installed from the checkout:
 """
 
 import argparse
+import contextlib
 import fcntl
 import json
 import os
@@ -103,7 +104,7 @@ def read_old(path):
             raise ValueError("too large")
         state = json.loads(raw.decode("utf-8"))
         since, until, reason = state["since"], state["until"], state["reason"]
-        if not 0 < until - since <= MAX_PAUSE_SECONDS or not valid_reason(reason):
+        if state["version"] != STATE_VERSION or not 0 < until - since <= MAX_PAUSE_SECONDS or not valid_reason(reason):
             raise ValueError("not valid")
         utc(until)
     except FileNotFoundError:
@@ -113,39 +114,61 @@ def read_old(path):
     return until, reason
 
 
+def sync(directory):
+    """Make the committed change durable. Its failure is a warning, because the change is already in force."""
+    try:
+        os.fsync(directory)
+    except OSError as error:
+        print(f"ci-burst-pause: warning: the change is made but may not survive a power loss: {error}",
+              file=sys.stderr)
+
+
+@contextlib.contextmanager
 def locked_directory():
-    """Open the state directory and take the lock of ``pause`` and ``resume`` on it."""
+    """Open the state directory and hold the lock of ``pause`` and ``resume`` on it."""
     directory = os.open(STATE_DIR, os.O_RDONLY | os.O_DIRECTORY)
-    fcntl.flock(directory, fcntl.LOCK_EX)
-    return directory
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        yield directory
+    finally:
+        os.close(directory)
 
 
-def write_state(state, now):
-    """Replace the state file whole. Return the line about the pause that it replaced, or ``None``."""
+def write_state(reason, end):
+    """Replace the state file whole. Return its end and the line about the pause that it replaced, or ``None``."""
     path = STATE_DIR / STATE_NAME
     staged = STATE_DIR / f".{STATE_NAME}.new"
     try:
         STATE_DIR.mkdir(exist_ok=True)
-        directory = locked_directory()
-        # The controller runs as another user and must reach the file, whatever the umask is.
-        os.fchmod(directory, 0o755)
-        try:
-            old = read_old(path)
-            replaced = f"Replaced the pause until {utc(old[0])}: {old[1]}" if old and now < old[0] else None
-        except ValueError:
-            replaced = "Replaced an unreadable pause state."
-        staged.unlink(missing_ok=True)
-        with open(staged, "xb") as output:
-            os.fchmod(output.fileno(), 0o644)
-            output.write(json.dumps(state).encode())
-            output.flush()
-            os.fsync(output.fileno())
-        os.replace(staged, path)
+        with locked_directory() as directory:
+            # The controller runs as another user and must reach the file, whatever the umask is.
+            os.fchmod(directory, 0o755)
+            # The checks of the host and the lock take time, and an end in the past would be no pause. One reading
+            # checks the end and becomes ``since``.
+            now = int(time.time())
+            until = end_time(end, now)
+            state = {"version": STATE_VERSION, "since": now, "until": until, "reason": reason}
+            try:
+                old = read_old(path)
+                replaced = f"Replaced the pause until {utc(old[0])}: {old[1]}" if old and now < old[0] else None
+            except ValueError:
+                replaced = "Replaced an unreadable pause state."
+            try:
+                staged.unlink(missing_ok=True)
+                with open(staged, "xb") as output:
+                    os.fchmod(output.fileno(), 0o644)
+                    output.write(json.dumps(state).encode())
+                    output.flush()
+                    os.fsync(output.fileno())
+                os.replace(staged, path)
+            except OSError:
+                with contextlib.suppress(OSError):
+                    staged.unlink()
+                raise
+            sync(directory)
     except OSError as error:
         raise Refusal(f"cannot write {path}: {error}") from error
-    os.fsync(directory)
-    os.close(directory)
-    return replaced
+    return until, replaced
 
 
 def pass_report(run):
@@ -161,11 +184,9 @@ def pass_report(run):
 def pause(args, run):
     if not valid_reason(args.reason):
         raise Refusal(f"--reason must be 1 to {MAX_REASON_LENGTH} printable characters on one line, not only spaces")
-    # One clock reading checks the end and becomes ``since``.
-    now = int(time.time())
-    until = end_time(args.until, now)
+    end_time(args.until, int(time.time()))
     check_host(run)
-    replaced = write_state({"version": STATE_VERSION, "since": now, "until": until, "reason": args.reason}, now)
+    until, replaced = write_state(args.reason, args.until)
     if replaced:
         print(replaced)
     print(f"Paused until {utc(until)}: {args.reason}")
@@ -181,15 +202,14 @@ def pause(args, run):
 def resume(_args, _run):
     path = STATE_DIR / STATE_NAME
     try:
-        directory = locked_directory()
-        path.unlink()
+        with locked_directory() as directory:
+            path.unlink()
+            sync(directory)
     except FileNotFoundError:
         print("not paused")
         return
     except OSError as error:
         raise Refusal(f"cannot remove {path}: {error}") from error
-    os.fsync(directory)
-    os.close(directory)
     print("The pause was removed.")
 
 

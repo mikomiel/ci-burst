@@ -109,6 +109,25 @@ class PauseProgramTests(unittest.TestCase):
                 self.assertIn("nothing was changed", err)
                 self.assertFalse(self.directory.exists())
 
+    def test_refuses_an_end_that_passes_during_the_checks_of_the_host(self):
+        self.pause("first")
+        clock = [NOW]
+        host = self.host
+
+        def slow(argv, **options):
+            clock[0] += 30
+            return host(argv, **options)
+
+        self.host = slow
+        with mock.patch.object(program.time, "time", lambda: clock[0]):
+            status, out, err = self.pause("second", at(60))
+            self.assertEqual((status, out), (2, ""))
+            self.assertIn("must be in the future", err)
+            self.assertEqual(self.read().text, "first")
+            clock[0] = NOW
+            self.assertEqual(self.pause("third", at(61))[0], 0)
+        self.assertEqual(json.loads(self.file.read_bytes())["since"], NOW + 60)
+
     def test_refuses_an_old_unit_and_an_old_image(self):
         for name, mount in (("no unit", None), ("no mount", "/var/lib/ci-burst:/var/lib/ci-burst:rw"),
                             ("writable", MOUNT.replace(":ro", ":rw")), ("file only", "/var/lib/ci-burst-pause/pause.json:/var/lib/ci-burst-pause/pause.json:ro")):
@@ -146,6 +165,8 @@ class PauseProgramTests(unittest.TestCase):
     def test_replaces_and_removes_an_unreadable_file(self):
         self.directory.mkdir()
         for name, damage in (("not JSON", lambda: self.file.write_text("{")),
+                             ("version", lambda: self.file.write_text(json.dumps(
+                                 {"version": 2, "since": NOW, "until": NOW + 60, "reason": "x"}))),
                              ("link", lambda: self.file.symlink_to("elsewhere")),
                              ("fifo", lambda: os.mkfifo(self.file))):
             for command in ("pause", "resume"):
@@ -166,6 +187,7 @@ class PauseProgramTests(unittest.TestCase):
             status, _, err = self.pause("second")
         self.assertEqual(status, 2)
         self.assertIn("disk full", err)
+        self.assertEqual(os.listdir(self.directory), ["pause.json"])
         self.assertEqual(self.read().text, "first")
 
     def test_resume_removes_the_pause_and_accepts_that_there_is_none(self):

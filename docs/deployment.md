@@ -564,6 +564,7 @@ podman run --rm --init --network ci-burst --name ci-burst-manual --read-only \
   --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m \
   --volume /etc/ci-burst/deployment.toml:/etc/ci-burst/deployment.toml:ro \
   --volume /var/lib/ci-burst:/var/lib/ci-burst:rw \
+  --volume /var/lib/ci-burst-pause:/var/lib/ci-burst-pause:ro \
   --volume /etc/ci-burst/aws-scaling:/etc/ci-burst/aws:ro \
   --env-file /etc/ci-burst/forgejo.env \
   localhost/ci-burst:latest plan --config /etc/ci-burst/deployment.toml

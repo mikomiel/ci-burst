@@ -41,12 +41,6 @@ python -m ci_burst close-intent --config deployment.toml --operation ID         
 python -m ci_burst close-intent --config deployment.toml --operation ID --apply  # ledger only
 ```
 
-The scaler host also has one program outside the image,
-`ci-burst-pause pause --reason TEXT --until TIME` and `ci-burst-pause resume`.
-It stops launch requests for a limited time
-([Pause and resume](container.md#pause-and-resume)); it is not the emergency
-stop.
-
 Exit codes of these commands: `0` for a completed decision; `2` for a refusal,
 which includes a provider error that a command does not turn into a decision;
 `1` for a `launch_failed`, `uncertain`, `cleanup_failed`, `cleanup_degraded` or
@@ -64,6 +58,12 @@ the only launch path; `reap` never needs Forgejo or the scaling ledger;
 `prune-registrations --apply` is the only path that deletes a runner registration;
 `close-intent --apply` changes one ledger row and nothing at the provider
 ([Close an unresolved launch](troubleshooting.md#close-an-unresolved-launch)).
+
+The scaler host also has one program outside the image,
+`ci-burst-pause pause --reason TEXT --until TIME` and `ci-burst-pause resume`.
+It stops launch requests for a limited time
+([Pause and resume](container.md#pause-and-resume)); it is not the emergency
+stop.
 
 ## Pages
 

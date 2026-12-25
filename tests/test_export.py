@@ -4034,7 +4034,7 @@ class ExportCliTests(unittest.TestCase):
 
 
 class ExportOutputPathTests(unittest.TestCase):
-    """An output option that names an input of the run refuses the run."""
+    """An output option that names an input of the run, or a directory, refuses the run."""
 
     def setUp(self):
         self._directory = tempfile.TemporaryDirectory()
@@ -4058,8 +4058,8 @@ class ExportOutputPathTests(unittest.TestCase):
     def tree(self):
         return {str(path): path.read_bytes() if path.is_file() else None for path in self.root.rglob("*")}
 
-    def test_an_output_that_is_an_input_is_refused_before_any_work(self):
-        targets = [self.config_path, self.database]
+    def test_an_output_that_is_an_input_or_a_directory_is_refused_before_any_work(self):
+        targets = [self.config_path, self.database, self.state, self.root / "new" / ".."]
         targets += [Path(f"{self.database}{suffix}") for suffix in ("-wal", "-shm", "-journal", ".lock")]
         for number, source in enumerate((self.config_path, self.database)):
             targets += [self.root / f"symbolic-{number}", self.root / f"hard-{number}"]
@@ -4068,7 +4068,7 @@ class ExportOutputPathTests(unittest.TestCase):
         # A companion that does not exist yet, by a dangling link and through a linked directory.
         (self.root / "dangling").symlink_to(f"{self.database}-wal")
         (self.root / "linked").symlink_to(self.state)
-        targets += [self.root / "dangling", self.root / "linked" / f"{self.database.name}-wal"]
+        targets += [self.root / "dangling", self.root / "linked", self.root / "linked" / f"{self.database.name}-wal"]
         before = self.tree()
         for option in ("--metrics-file", "--events-file", "--state-file"):
             for target in targets:
@@ -4080,6 +4080,10 @@ class ExportOutputPathTests(unittest.TestCase):
                     self.assertIn(option, result["error"]["detail"])
                     self.assertEqual(aws.calls, [])
                     self.assertEqual(self.tree(), before)
+
+    def test_an_empty_metrics_path_is_refused(self):
+        code, result, aws = self.run_cli("--metrics-file", "")
+        self.assertEqual((code, result["error"]["reason"], aws.calls), (2, "OUTPUT_REFUSED", []))
 
     def test_a_companion_of_a_linked_ledger_is_refused(self):
         real = self.root / "real.sqlite3"

@@ -1353,7 +1353,7 @@ def _events_for(instance, record, now, deployment):
 
 
 def refuse_outputs(config, outputs):
-    """Refuse an output that is the configuration or a file of the ledger.
+    """Refuse an output that is a directory, the configuration or a file of the ledger.
 
     The directory of the ledger is not refused: the shipped unit writes there.
     """
@@ -1364,6 +1364,8 @@ def refuse_outputs(config, outputs):
         for suffix in ("", "-wal", "-shm", "-journal", ".lock")
     ]
     for option, path in outputs.items():
+        if os.path.isdir(os.path.realpath(path)):
+            raise Refusal("OUTPUT_REFUSED", f"{option} is a directory")
         if any(_same_file(path, other) for other in inputs):
             raise Refusal("OUTPUT_REFUSED", f"{option} is the configuration or a file of the ledger")
 

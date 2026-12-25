@@ -329,6 +329,7 @@ class PageUnitTests(unittest.TestCase):
             [
                 "/etc/ci-burst/deployment.toml:/etc/ci-burst/deployment.toml:ro",
                 "/var/lib/ci-burst:/var/lib/ci-burst:ro",
+                "/var/lib/ci-burst-pause:/var/lib/ci-burst-pause:ro",
                 "/var/lib/ci-burst-page:/var/lib/ci-burst-page:rw",
             ],
         )
@@ -343,6 +344,20 @@ class PageUnitTests(unittest.TestCase):
         self.assertNotIn("execstartpost", service)
         for absent in ("--env", "--publish", "--privileged", "--cap-add", "/aws"):
             self.assertNotIn(absent, service["execstart"])
+
+
+class PauseMountTests(unittest.TestCase):
+    def test_each_unit_that_reads_the_pause_creates_and_mounts_its_directory_read_only(self):
+        for name in ("apply", "export", "page"):
+            with self.subTest(unit=name):
+                service = unit(f"ci-burst-{name}.service")["Service"]
+                self.assertEqual(service["statedirectory"], "ci-burst-pause")
+                self.assertEqual(service["statedirectorymode"], "0755")
+                argv = shlex.split(service["execstart"].replace("\\\n", " "))
+                self.assertEqual(
+                    [word for word in argv if "ci-burst-pause" in word],
+                    ["/var/lib/ci-burst-pause:/var/lib/ci-burst-pause:ro"],
+                )
 
 
 class ImageRefreshUnitTests(unittest.TestCase):

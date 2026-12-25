@@ -15,13 +15,13 @@
 
 ## 2. Pull request B: program and units (after A, under about 400 net lines)
 
-- [ ] 2.1 Add `deploy/ci-burst-pause.py` with `pause` and `resume`.
-- [ ] 2.2 Add `StateDirectory` to `ci-burst-apply.service`, `ci-burst-export.service` and
+- [x] 2.1 Add `deploy/ci-burst-pause.py` with `pause` and `resume`.
+- [x] 2.2 Add `StateDirectory` to `ci-burst-apply.service`, `ci-burst-export.service` and
       `ci-burst-page.service`, and the read-only directory mount to each.
-- [ ] 2.3 Test: each refused time and reason; the reader accepts what the program writes;
+- [x] 2.3 Test: each refused time and reason; the reader accepts what the program writes;
       replace and repair; resume without a pause; pause and resume without the state directory; an old unit and an old image refuse; each
       report of a pass in progress; units mount the directory read-only.
-- [ ] 2.4 Document in `docs/container.md` install, use, the mount in the manual command, what
+- [x] 2.4 Document in `docs/container.md` install, use, the mount in the manual command, what
       a pause does not stop, the image rollback note and that "Rollback" stays the emergency
       stop. Add the program to `docs/operations.md`.
 

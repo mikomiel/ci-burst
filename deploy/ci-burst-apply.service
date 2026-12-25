@@ -37,12 +37,16 @@ After=network-online.target
 Type=oneshot
 TimeoutStartSec=300
 TimeoutStopSec=15
+# The operator pause file (docs/container.md, "Pause and resume"). podman needs the mount source.
+StateDirectory=ci-burst-pause
+StateDirectoryMode=0755
 KillMode=process
 ExecStart=/usr/bin/podman run --rm --replace --init --network ci-burst --name ci-burst-apply \
     --read-only \
     --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m \
     --volume /etc/ci-burst/deployment.toml:/etc/ci-burst/deployment.toml:ro \
     --volume /var/lib/ci-burst:/var/lib/ci-burst:rw \
+    --volume /var/lib/ci-burst-pause:/var/lib/ci-burst-pause:ro \
     --volume /etc/ci-burst/aws-scaling:/etc/ci-burst/aws:ro \
     --env-file /etc/ci-burst/forgejo.env \
     localhost/ci-burst:latest apply --config /etc/ci-burst/deployment.toml

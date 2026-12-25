@@ -17,12 +17,16 @@ Documentation=https://github.com/mikomiel/ci-burst/blob/main/docs/panel.md
 Type=oneshot
 TimeoutStartSec=120
 TimeoutStopSec=15
+# The operator pause file (docs/container.md, "Pause and resume"). podman needs the mount source.
+StateDirectory=ci-burst-pause
+StateDirectoryMode=0755
 KillMode=process
 ExecStart=/usr/bin/podman run --rm --replace --init --network none --name ci-burst-page \
     --read-only \
     --tmpfs /tmp:rw,nosuid,nodev,noexec,size=32m \
     --volume /etc/ci-burst/deployment.toml:/etc/ci-burst/deployment.toml:ro \
     --volume /var/lib/ci-burst:/var/lib/ci-burst:ro \
+    --volume /var/lib/ci-burst-pause:/var/lib/ci-burst-pause:ro \
     --volume /var/lib/ci-burst-page:/var/lib/ci-burst-page:rw \
     localhost/ci-burst:latest report --config /etc/ci-burst/deployment.toml \
         --format html --output /var/lib/ci-burst-page/index.html

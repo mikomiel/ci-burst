@@ -43,6 +43,13 @@ the anchored window's `allowance`, `spend`, `committed`, `remaining` and
 `launches`, the number of `busy_instances`, and the `hourly_ceiling` at that
 limit (`(max_spot_price + incidental_per_hour) × max_instances`).
 
+When status cannot open the ledger file or does not support its schema, it sets
+`state.invalid`. It then reports `null` for `budget.spend`, `budget.committed`, `budget.remaining`,
+`budget.launches`, `budget.busy_instances`, `slot.busy` and `slot.instances`,
+because this usage is unknown. `slot.operations` is then empty, and
+`slot.discrepancies` does not prove that an instance is unrecorded. When no ledger file exists, these values are zero
+or `false`, except `budget.remaining`, which equals the allowance.
+
 ## Cleanup result
 
 `reap --apply` is the independent expiry path. It reads the owned inventory once

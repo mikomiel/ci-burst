@@ -401,6 +401,32 @@ What the runner 13.2.1 does in the `one-job` mode, from its source at the tag
   `timeout` or `setsid`, survives the cancel. Without the `SIGKILL` above, the report
   waits for it, and Forgejo can get no result before the instance is gone.
 
+### The end of a cancelled job
+
+When a job is cancelled, Forgejo deletes the registration of the ephemeral runner at
+once. The runner 13.2.1 then gets an authentication error and not a cancellation, so
+without help it runs the cancelled job to its end. The bootstrap reads the live output
+of the runner for these two errors:
+
+```text
+msg="ReportLog error: unauthenticated: unregistered runner"
+msg="ReportState error: unauthenticated: unregistered runner"
+```
+
+When they repeat for 30 seconds with no gap of more than 10 seconds, the bootstrap
+prints `bootstrap registration-gone: ending the job` and sends `SIGTERM` to the
+runner. After 10 more seconds it sends `SIGKILL` to every process of the `runner`
+account that is left, the runner included. The worker then shuts down and starts no
+other poll. One such line, a short burst or a different error, for example
+`uploading final logs failed` at the end of a normal job, does nothing.
+
+`export` does not read this marker. It publishes the usual `job-process` event:
+`completed` with status 0 when the runner ended after `SIGTERM`, or `timeout` with
+status 137 when it needed `SIGKILL`. Neither is the job result.
+
+A new runner version can change the text of the errors. The cancelled job then runs to
+its end, as without this check.
+
 ### The claim window
 
 After `register` returns, the bootstrap does not block in the runner while it

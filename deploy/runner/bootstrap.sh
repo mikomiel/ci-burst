@@ -120,13 +120,11 @@ if [ -e /proc/net/if_inet6 ]; then
   ip6tables -I OUTPUT -d fd00:ec2::254 -m owner ! --uid-owner 0 -j REJECT
 fi
 
-# A job step runs as the job account, and so does the runner whose status and
-# output decide whether a poll was empty. Limit ptrace to descendants before the
-# first poll, so a step cannot attach to its parent runner, write its memory and
-# make it print the no-task message. The image's kernel default allows that. A
-# limit that is already stricter is kept. A worker that cannot confirm the limit
-# polls once, as before the claim window: a forged empty poll then ends the
-# worker instead of starting another poll.
+# A job step runs as the same account as the runner, whose status and output decide
+# whether a poll was empty. Limit ptrace to descendants, so a step cannot attach to its
+# parent runner, write its memory and make it print the no-task message. The image's
+# kernel default allows that. A worker that cannot confirm the limit polls once: a
+# forged empty poll then ends the worker instead of starting another poll.
 PTRACE_LIMITED=no
 PTRACE_SCOPE=$(cat /proc/sys/kernel/yama/ptrace_scope 2>/dev/null) || PTRACE_SCOPE=""
 if [ "$PTRACE_SCOPE" = 0 ]; then
@@ -138,18 +136,12 @@ case "$PTRACE_SCOPE" in
   *) echo "WARNING: ptrace not limited, polling once" ;;
 esac
 
-# AWS sends a two-minute notice before it reclaims a Spot instance. The job
-# account cannot reach the metadata service (the REJECT rules above), so root
-# reads the notice here. On a notice the worker publishes one fixed marker on
-# this console and then tries to end the one job within a bounded window; the
-# controller turns that marker into a worker-event. The marker says the notice
-# was observed, not that the job ended: it is printed before the first attempt. It is
-# deliberately not a job step: the head controls its own steps, so the evidence
-# has to come from the worker.
-#
-# A worker that cannot read the notice behaves exactly as before - the instance
-# lifetime and the job timeout still bound it - so a failed metadata read is not
-# fatal.
+# AWS sends a two-minute notice before it reclaims a Spot instance. The job account
+# cannot reach the metadata service, so root reads the notice here. The controller turns
+# the marker into a worker-event. The marker says that the notice was observed, not that
+# the job ended. It is deliberately not a job step: the head controls its own steps, so
+# the evidence has to come from the worker. A failed metadata read is not fatal: the
+# instance lifetime and the job timeout still bound the worker.
 #
 # The flag stops the claim loop: a poll after the notice could claim a job that the
 # instance cannot finish. Only root can write in /run.
@@ -250,6 +242,33 @@ report_runner_end() {
   done
   echo "bootstrap spot-runner outcome=$outcome"
 }
+# The server deletes the registration when a job is cancelled. The runner then gets no
+# cancellation: it runs the job to its end and logs these errors each second. A short
+# burst is normal at the end of a job, so only 30 seconds without a gap of more than 10
+# count. The pattern starts at msg=" because the runner escapes a quote inside a message.
+registration_watch() {
+  local now first=0 last=0
+  # This shell must not hold the pipe to head open: the poll would wait for it.
+  exec >&9 9>&-
+  # grep reads all output, so a slow loop cannot block the runner.
+  grep -aE --line-buffered 'msg="Report(Log|State) error: unauthenticated: unregistered runner"' \
+    | while read -r _; do
+      now=$(uptime_seconds)
+      [ "$((now - last))" -le 10 ] || first=$now
+      last=$now
+      [ "$((now - first))" -ge 30 ] || continue
+      echo "bootstrap registration-gone: ending the job"
+      # The claim loop starts no poll after this flag.
+      touch "$SPOT_NOTICE" || true
+      end_one_job || true
+      # The runner may retry its last report for long, so the next signal includes it.
+      for _ in 1 2 3; do
+        sleep 10
+        RUNNER_PID="" end_leftovers
+      done
+      break
+    done
+}
 spot_watch && report_runner_end &
 SPOT_WATCH_PID=$!
 
@@ -273,11 +292,10 @@ run_poll() {
       CI_PROFILE_CACHE_ROOT=/var/lib/forgejo-runner/cache/validation \
       /usr/local/bin/forgejo-runner one-job -c /etc/forgejo-runner/config.yml
 }
-# True while a process still holds the job account's uid as its real, effective,
-# saved or filesystem uid. The uid is read from each status file, not taken from
-# the owner of the process directory: a process that clears its dumpable flag has
-# a root-owned directory but keeps its own credentials. A process table that
-# cannot be read at all counts as alive, so a doubt ends the claim loop.
+# True while a process holds the job account's uid in any of its four uids. The uid is
+# not taken from the owner of the process directory: a process that clears its dumpable
+# flag has a root-owned directory but keeps its own credentials. A process table that
+# cannot be read counts as alive, so a doubt ends the claim loop.
 job_account_alive() {
   local uid status key real effective saved fsuid seen=no
   uid=$(id -u runner) || return 0
@@ -297,13 +315,10 @@ job_account_alive() {
   [ "$seen" = yes ] || return 0
   return 1
 }
-# A poll is empty only when it ended with the documented status, its capture holds
-# the documented message as a complete line (the message and one line feed, no
-# other byte), and no process of the job account is left. The status must be from
-# 2 to 123 because the runner of a claimed job can also end with 0, 1, 124 or a
-# status of 128 or more. The capture is read here, after the pipeline has ended.
-# Every other outcome, including a capture that is missing, oversized or
-# unreadable, is a finished attempt: a doubt ends the loop and never extends it.
+# A poll is empty only with the documented status, the documented message as a complete
+# line and no process of the job account left. The status must be from 2 to 123 because
+# the runner of a claimed job can also end with 0, 1, 124 or a status of 128 or more.
+# Every other outcome is a finished attempt: a doubt ends the loop and never extends it.
 poll_is_empty() {
   local status=$1 size data LC_ALL=C
   [ "$status" -ge 2 ] && [ "$status" -le 123 ] || return 1
@@ -328,21 +343,16 @@ claim_deadline_passed() {
   ! { [ "$(date +%s)" -lt "$CLAIM_DEADLINE" ] \
     && [ "$(uptime_seconds)" -lt "$((JOB_END_UPTIME_SECONDS - 60))" ]; }
 }
-# The claim window passed with no task. No job ran, so this path prints neither the
-# job step nor a one-job marker, and it never returns into the code after the loop.
-# It leaves through the exit trap with status 0, so a window that ended on schedule
-# does not read as a failure.
+# No job ran, so this path prints neither the job step nor a one-job marker. A window
+# that ended on schedule must not read as a failure, so the status is 0.
 claim_timeout() {
   echo "STEP claim-timeout up=$(uptime_seconds)s"
   exit 0
 }
-# The claim loop. Descriptor 9 is a copy of the console. Each poll's output goes
-# to the console while the poll runs, and to a capture that is read once the poll
-# has ended. tee keeps draining after the capture reaches its bound, so the
-# capture never stops or blocks the runner, and the runner does not inherit the
-# copy. The poll's own status is the first pipeline status. The deadline is
-# checked before the first poll, after an empty poll and again after the pause,
-# never during a poll.
+# The claim loop. Descriptor 9 is a copy of the console, which the runner does not
+# inherit. tee -p keeps draining after the capture reaches its bound or the watcher
+# ends, so neither stops the runner. The deadline is never checked during a poll,
+# which may hold a job.
 exec 9>&1
 CAPTURE=$(mktemp /run/runner-capture.XXXXXX) || CAPTURE=""
 claim_deadline_passed && claim_timeout
@@ -351,7 +361,7 @@ while :; do
   [ ! -e "$SPOT_NOTICE" ] || exit 0
   POLL_STATUSES=(0)
   run_poll 9>&- 2>&1 \
-    | tee -pa /dev/fd/9 \
+    | tee -pa /dev/fd/9 >(registration_watch) \
     | head -c "$((CAPTURE_LIMIT_BYTES + 1))" > "${CAPTURE:-/dev/null}" \
     || POLL_STATUSES=("${PIPESTATUS[@]}")
   JOB_RC=${POLL_STATUSES[0]:-1}

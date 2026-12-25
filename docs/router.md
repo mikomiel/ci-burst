@@ -56,6 +56,7 @@ roughly three retry windows and shuts itself down.
 | File | Role |
 | --- | --- |
 | [`deploy/router/userdata.sh`](../deploy/router/userdata.sh) | first-boot script; the EC2 instance's user data |
+| [`deploy/router/change-type.sh`](../deploy/router/change-type.sh) | changes the [size of the router](#router-sizes) and returns to the old type after a failure |
 | [`deploy/router/iam-policy.json`](../deploy/router/iam-policy.json) | the router's only permission: read one SSM parameter |
 
 The script carries no deployment value and no secret, so the same bytes work in
@@ -272,7 +273,25 @@ disk or the traffic. Check the price for your region before you choose.
 | `c8g.medium` | 520 Mbit/s | 31.06 |
 | `c6gn.medium` | 1600 Mbit/s | 33.95 |
 
-To change the type, stop the instance, change its type and start it again.
-Workers have no network path during the stop, so do this when no worker runs.
+Choose a larger type when the router stays at its baseline after the downloads
+went into the worker image. Every download then takes longer, and each worker is
+billed for the time that it waits.
+
+To change the type:
+
+1. [Stop new workers](container.md#rollback) and wait until no worker and no image
+   builder runs. They have no network path while the router is stopped.
+2. Run [`change-type.sh`](../deploy/router/change-type.sh) from the checkout, with
+   your own AWS login. It refuses while another instance of the VPC is live or
+   when the new type has another architecture. After a failed change it starts
+   the router with the old type.
+
+   ```sh
+   AWS_REGION=<region> deploy/router/change-type.sh <instance-id> t4g.micro
+   ```
+
+3. Start one worker as a test and then admit new workers again. The WireGuard and
+   forwarding units start at boot, but the instance status does not prove the path.
+
 The public address stays the same only when it is an Elastic IP address. The
-WireGuard and forwarding units start again at boot.
+script says when it changed.

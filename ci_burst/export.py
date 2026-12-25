@@ -147,7 +147,7 @@ OPERATION_PATTERN = re.compile(r"^[0-9a-f]{32}$")
 #: in events; a tag or a record that fails these patterns is not one of ours.
 #: The instance type uses the configuration's own grammar (``_instance_type``).
 INSTANCE_PATTERN = re.compile(r"^i-[0-9a-f]{8,17}$")
-ZONE_PATTERN = re.compile(r"^[a-z]{2}-[a-z]+-[0-9][a-z]$")
+ZONE_PATTERN = re.compile(r"^[a-z]{2}(?:-[a-z]+)+-[0-9][a-z]$")
 
 #: The provider states a worker can be in. Anything else is not published.
 INSTANCE_STATES = frozenset(

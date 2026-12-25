@@ -735,6 +735,7 @@ conditions). Reverting the source is a reviewed change, not a history rewrite.
 | `ZONE_CANDIDATES_INVALID` | a zone candidate is malformed, repeated or empty |
 | `INSTANCE_TYPES_INVALID` | the instance-type list is malformed, repeated, empty or longer than four |
 | `FORGEJO_TOKEN_MISSING` | the env-file is not mounted or lacks the variable |
+| `FORGEJO_TOKEN_INVALID` | the token holds a space, a line break or another character that is not printable ASCII |
 | `FORGEJO_CONTRACT_UNQUALIFIED` | `qualification` is still `fixtures-only`; `apply` is refused |
 | `WORKER_LIFETIME_MISMATCH` | `aws.max_lifetime_seconds` is not `3600`, the lifetime the worker bootstrap arms; the controller refuses `apply` before it takes the writer lock or opens the ledger |
 | `FORGEJO_UNEXPECTED_SHAPE` | the endpoint returned something other than an array or `null` |

@@ -23,6 +23,8 @@
 - [x] 2.5 Document in `docs/warm-image.md` setup, inputs file permissions, identity, reset,
       rollback, the two alerts, what the policy does not limit and how to turn it off.
 - [x] 2.6 `npm run check:lint`, `npm run check:policy` and `npm run check:spec` pass.
+- [x] 2.7 Make the live file on the host and read only the version from the build copy. Test
+      changed keys, link, FIFO, large file, rollback and equality with `worker_image.py`.
 
 ## 3. Pull request C: policy (maintainer merge)
 

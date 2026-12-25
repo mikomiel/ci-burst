@@ -394,6 +394,13 @@ class ExporterTests(ExportCase):
         self.assertEqual(register["zone"], "eu-central-1a")
         self.assertEqual(result["events_emitted"], len(events))
 
+    def test_a_zone_of_a_multi_segment_region_is_published(self):
+        exporter = self.build(
+            [instance("i-0123456789abcdef0", zone="us-gov-west-1a")], {"i-0123456789abcdef0": CLEAN_BOOT}
+        )
+        self.run_export(exporter)
+        self.assertEqual({event["zone"] for event in self.events_read()}, {"us-gov-west-1a"})
+
     def test_an_instance_type_is_published_on_every_event_kind(self):
         typed = dataclasses.replace(
             instance("i-0123456789abcdef0", state="terminated", zone="eu-central-1a"),

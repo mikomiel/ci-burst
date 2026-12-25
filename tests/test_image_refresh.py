@@ -238,6 +238,17 @@ class ImageRefreshTests(unittest.TestCase):
         self.refresh(7)
         self.assert_result("held")
 
+    def test_a_rollback_during_a_build_stops_its_pin_but_not_the_new_inputs(self):
+        self.refresh()
+        self.podman.digest, self.podman.version = "b", 5
+        self.podman.during["build"] = lambda: self.refresh(7, "--rollback", "3")
+        self.refresh(7)
+        self.assert_result("failed")
+        self.assertEqual(self.live.read_text(), TOML)
+        self.podman.during = {}
+        self.refresh(14)
+        self.assert_result("promoted")
+
     def test_a_refused_rollback_changes_nothing(self):
         def refuse():
             raise OSError("synthetic refusal")

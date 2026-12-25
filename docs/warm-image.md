@@ -190,8 +190,8 @@ the pinned template version; the options of `build` override them.
 - The canary proves that the image starts and that the command passes. It does not run
   the worker bootstrap or a job, so look at the first jobs on the new version.
 - After a rollback, a new manual `refresh` builds and pins the same inputs again. Correct
-  the cause first. The [scheduled refresh](#scheduled-refresh) does the same, unless it
-  promoted the version itself.
+  the cause first. The [scheduled refresh](#scheduled-refresh) does the same, except when
+  it [holds](#rollback-reset-and-turning-off).
 - The base layer does not change. For a new operating system or toolchain, run
   `build base`, then `refresh --base-image <new-image>`. This option and `--volume-gib`
   always build.
@@ -323,9 +323,12 @@ its lifetime timer ends it, and until then a run is `failed`.
 #### Rollback, reset and turning off
 
 - **Rollback:** run the printed command, `ci-burst-image-refresh --rollback <version>`. It
-  also works during a build. The schedule then records `held` and builds nothing until the
-  inputs change. It does not hold after a rollback of a version that you promoted by hand:
-  disable the timer until the inputs are correct.
+  also works during a build, and that build then pins nothing.
+- **Hold:** after a rollback of the last scheduled promotion, the schedule records `held`
+  and does not build the same inputs again. New inputs end the hold. So the schedule
+  builds and pins again when the inputs changed before the rollback, as during a build,
+  or when you promoted the version by hand. To stop that, disable the timer until the
+  inputs are correct.
 - **Reset:** delete `/var/lib/ci-burst-image-refresh/state.json`. This ends the limits and
   a hold, so the next run can build. An unreadable state file stops every run until then.
 - **Turn off:**

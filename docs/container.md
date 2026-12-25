@@ -39,7 +39,7 @@ CI build; neither needs a credential.
 
 The container is not a scheduler. Forgejo owns job assignment and results;
 ci-burst launches up to the configured `controller.max_instances` Spot instances
-per deployment (an integer in 1..16, default 1).
+per deployment ([configuration.md](configuration.md) has its range and default).
 
 ## Prerequisites
 
@@ -514,11 +514,11 @@ systemctl list-timers 'ci-burst-*'
 If the host cannot use podman's named network, install
 `deploy/ci-burst-reap-host-network.conf` beside the reap unit at the same time and
 keep `CI_BURST_SMOKE_NETWORK=host` in the refresh drop-in; see the networking
-The cleanup drop-in also sets `CI_BURST_TARGET=reaper` and its own
-`CI_BURST_UNITS` list; do not install it on the controller.
-
 paragraph below. Without that drop-in, remove the line so the smoke uses the
 shipped unit's network.
+
+The cleanup drop-in also sets `CI_BURST_TARGET=reaper` and its own
+`CI_BURST_UNITS` list; do not install it on the controller.
 
 The drop-in is what makes the same unit safe on both hosts: the smoke runs
 `reap` without `--apply` (it reads this host's configuration, reaches the cleanup

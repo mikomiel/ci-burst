@@ -153,7 +153,8 @@ A worker that vanished before a read observed a final state or an exit marker is
 in neither counter, if it showed no registration. `ci_burst_spend_micros`, `ci_burst_committed_micros`,
 `ci_burst_allowance_micros` and `ci_burst_remaining_micros` come from the
 read-only ledger, are gauges in micro-units, and are omitted — with a
-`ledger_omitted` note in the JSON result — when it cannot be read.
+`ledger_omitted` note in the JSON result — when it cannot be read. The result
+then also carries `fleet_omitted` and `apply_pass_omitted`.
 `ci_burst_export_last_run_timestamp_seconds` is what a consumer uses to detect a
 stopped exporter, and a consumer sees a new value only after the textfile reaches
 the collector. `export` saves the dedupe record under the modification time that
@@ -257,6 +258,8 @@ candidates, live evidence cannot be covered in one run and the command refuses
 
 An instance without the ownership tags — a hand-launched canary — is invisible
 here on purpose; read its console directly with the provider CLI instead.
+When the provider lists no owned instance, the run continues and notes
+`no_owned_instances`.
 
 What the command reads from the provider, the ledger and its record is validated
 before it is published. An ownership tag that is not one this deployment generated
@@ -385,7 +388,9 @@ newest row. `export` emits `ci_burst_fleet_active_registrations`,
 `ci_burst_fleet_running_attempts` and `ci_burst_fleet_idle_registrations` as
 gauges, plus `ci_burst_fleet_observation_timestamp_seconds`; a snapshot older
 than fifteen minutes is not published as current (`fleet_stale` in the result)
-and only its timestamp remains, so an alert can fire on staleness itself.
+and only its timestamp remains, so an alert can fire on staleness itself. When
+the ledger holds no snapshot, or the read of it fails, `export` notes
+`fleet_omitted` and publishes no fleet series.
 
 ## Last apply pass
 

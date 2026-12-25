@@ -430,7 +430,8 @@ still opens the file.
 
 ## Operator pause
 
-`export` also publishes the operator pause:
+`export` also publishes the operator pause
+([Pause and resume](container.md#pause-and-resume)):
 
 | Series | Value |
 | --- | --- |

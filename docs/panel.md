@@ -10,8 +10,9 @@ python -m ci_burst report --config deployment.toml [--format json|html] [--outpu
 ```
 
 `report` reads the deployment TOML, the ledger, the directory of `export`
-beside it and the operator pause file in `/var/lib/ci-burst-pause`. It makes no cloud or queue call and needs no credential and no
-network. The default format is JSON. The page shows, in this order:
+beside it and the [operator pause](container.md#pause-and-resume) file in
+`/var/lib/ci-burst-pause`. It makes no cloud or queue call and needs no
+credential and no network. The default format is JSON. The page shows, in this order:
 
 1. When it was made, the workers in use out of the limit, and warnings. Workers
    in use are the ledger rows that have not ended, unresolved launches included.

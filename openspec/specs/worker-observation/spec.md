@@ -186,7 +186,7 @@ The command MUST persist what it has already emitted, MUST prune those per-insta
 - **AND** the record carries neither the records nor the modification time of a link's target
 
 #### Scenario: An event file that cannot be read fails the run
-- **WHEN** the first save of a run finds an event file that it cannot read, or a link, a FIFO or a directory at the event path, whether or not the run has new events
+- **WHEN** the first save of a run finds an event file that it cannot read, or a link or a FIFO at the event path, or a directory that appeared there after the run started, whether or not the run has new events
 - **THEN** the command exits 1 before it replaces the event file, the record or the textfile
 - **AND** it opens the path without blocking, so a FIFO with no writer cannot stop it
 - **AND** only a missing event file is an empty stream
@@ -644,3 +644,14 @@ An operator who runs `export` outside the unit MUST pass a `--state-file` in a d
 - **WHEN** an operator runs `export` outside the unit
 - **THEN** the state file is in a directory of its own
 - **AND** the unit's history gets no record of that run
+
+### Requirement: Export refuses an unsafe output path
+`export` MUST refuse with `OUTPUT_REFUSED` and exit code 2 when an output option names a directory, the configuration file, the ledger, or the `-wal`, `-shm`, `-journal` or `.lock` file of the ledger. It MUST name the option, and MUST refuse before it reads the ledger or the provider or writes a file. A symbolic or hard link counts as the file it leads to.
+
+#### Scenario: An option names the ledger
+- **WHEN** `--metrics-file`, `--events-file` or `--state-file` names the ledger or a link to it
+- **THEN** the command refuses and the ledger keeps its bytes
+
+#### Scenario: An option names another file beside the ledger
+- **WHEN** an output option names a file in the directory of the ledger that is not one of its files
+- **THEN** the command accepts it

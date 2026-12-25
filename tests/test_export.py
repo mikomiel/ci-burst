@@ -4033,6 +4033,75 @@ class ExportCliTests(unittest.TestCase):
         self.assertIsInstance(exporter.aws, Aws)
 
 
+class ExportOutputPathTests(unittest.TestCase):
+    """An output option that names an input of the run, or a directory, refuses the run."""
+
+    def setUp(self):
+        self._directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self._directory.cleanup)
+        self.root = Path(self._directory.name)
+        self.state = self.root / "state"
+        self.state.mkdir()
+        self.database = self.state / "state.sqlite3"
+        self.database.write_bytes(b"ledger")
+        self.config_path = write_config(self.root, config={"state": {"database": str(self.database)}})
+
+    def run_cli(self, *options):
+        from ci_burst.cli import main
+
+        aws = FakeAws(instances=[])
+        buffer = io.StringIO()
+        with mock.patch("ci_burst.export.Aws", return_value=aws), redirect_stdout(buffer):
+            code = main(["export", "--config", str(self.config_path), *options])
+        return code, json.loads(buffer.getvalue()), aws
+
+    def tree(self):
+        return {str(path): path.read_bytes() if path.is_file() else None for path in self.root.rglob("*")}
+
+    def test_an_output_that_is_an_input_or_a_directory_is_refused_before_any_work(self):
+        targets = [self.config_path, self.database, self.state, self.root / "new" / ".."]
+        targets += [Path(f"{self.database}{suffix}") for suffix in ("-wal", "-shm", "-journal", ".lock")]
+        for number, source in enumerate((self.config_path, self.database)):
+            targets += [self.root / f"symbolic-{number}", self.root / f"hard-{number}"]
+            targets[-2].symlink_to(source)
+            os.link(source, targets[-1])
+        # A companion that does not exist yet, by a dangling link and through a linked directory.
+        (self.root / "dangling").symlink_to(f"{self.database}-wal")
+        (self.root / "linked").symlink_to(self.state)
+        targets += [self.root / "dangling", self.root / "linked", self.root / "linked" / f"{self.database.name}-wal"]
+        before = self.tree()
+        for option in ("--metrics-file", "--events-file", "--state-file"):
+            for target in targets:
+                with self.subTest(option=option, target=target.name):
+                    outputs = {name: str(self.root / "out" / name[2:]) for name in ("--metrics-file", "--events-file", "--state-file")}
+                    outputs[option] = str(target)
+                    code, result, aws = self.run_cli(*(part for pair in outputs.items() for part in pair))
+                    self.assertEqual((code, result["error"]["reason"]), (2, "OUTPUT_REFUSED"))
+                    self.assertIn(option, result["error"]["detail"])
+                    self.assertEqual(aws.calls, [])
+                    self.assertEqual(self.tree(), before)
+
+    def test_an_empty_metrics_path_is_refused(self):
+        code, result, aws = self.run_cli("--metrics-file", "")
+        self.assertEqual((code, result["error"]["reason"], aws.calls), (2, "OUTPUT_REFUSED", []))
+
+    def test_a_companion_of_a_linked_ledger_is_refused(self):
+        real = self.root / "real.sqlite3"
+        self.database.rename(real)
+        self.database.symlink_to(real)
+        for target in (f"{real}-journal", f"{self.database}.lock"):
+            with self.subTest(target=target):
+                code, result, _ = self.run_cli("--metrics-file", target)
+                self.assertEqual((code, result["error"]["reason"]), (2, "OUTPUT_REFUSED"))
+
+    def test_the_default_paths_and_the_directory_of_the_ledger_are_accepted(self):
+        for metrics in (self.state / "export" / "ci-burst.prom", self.state / "ci-burst.prom"):
+            for attempt in ("new files", "existing files"):
+                with self.subTest(metrics=metrics, attempt=attempt):
+                    code, result, _ = self.run_cli("--metrics-file", str(metrics))
+                    self.assertEqual((code, result["decision"]), (0, "reported"))
+
+
 class ApplyPassMetricTests(ExportCase):
     """The textfile carries the record of the last finished ``apply`` pass, in fixed codes."""
 

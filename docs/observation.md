@@ -17,6 +17,12 @@ python -m ci_burst export --config deployment.toml --state-file PATH \
 `worker-events.ndjson` in `<ledger directory>/export/`: the unit's files.
 A run also keeps the [configuration history](panel.md) beside the state file.
 
+`export` refuses (`OUTPUT_REFUSED`, exit 2), before it reads the ledger or the
+provider or writes a file, when `--metrics-file`, `--events-file` or
+`--state-file` is a directory, the configuration file, the ledger, or its
+`-wal`, `-shm`, `-journal` or `.lock` file. A symbolic or hard link to one of
+them is refused too. Other files in the ledger directory are accepted.
+
 **One writer.** A set of export files (the record, the configuration history, the
 event file, the metrics textfile and the collector file that the unit publishes it to) has one writer:
 the shipped unit `ci-burst-export.service`. For a manual export of that set, run
@@ -36,8 +42,7 @@ it reads or replaces any file.
 
 Each run reads the event file without blocking and without following a link.
 Only a missing event file is an empty stream; a run that cannot read an existing
-one, or finds a link, a FIFO or a directory there, exits 1 before it replaces
-any file.
+one, or finds a link or a FIFO there, exits 1 before it replaces any file.
 
 ### The event stream
 

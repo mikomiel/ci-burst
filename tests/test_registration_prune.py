@@ -1,5 +1,6 @@
 """The registration prune: identity is the id and uuid, age counts from first sight, a dry run is the default."""
 
+import contextlib
 import json
 import os
 import tempfile
@@ -12,7 +13,7 @@ from ci_burst.errors import ConfigRefusal, ObservationRefusal
 from ci_burst.forgejo import Registration
 from ci_burst.registration_prune import STATE_FILE, prune
 
-from support import Clock, write_config
+from support import Clock, fed_fifo, write_config
 
 THRESHOLD = WORKER_LIFETIME_SECONDS + 600  # the default margin
 REFUSAL = ObservationRefusal("FORGEJO_UNEXPECTED_STATUS", "HTTP 403")
@@ -223,6 +224,23 @@ class PruneTests(unittest.TestCase):
                 self.assertEqual((report["state_reset"], report["candidates"]), (True, 0))
                 self.assertEqual(self.stored()["1"]["first_seen"], int(self.clock.now))
         self.assertFalse(self.run_prune(listing(reg(1)))["state_reset"])
+
+    def test_a_link_a_fifo_or_an_oversized_state_is_replaced(self):
+        content = json.dumps({"version": 1, "seen": {}}).encode()
+        target = self.root / "elsewhere.json"
+        target.write_bytes(content)
+        for name in ("a link", "a fifo", "above 16 MiB"):
+            with self.subTest(name):
+                self.state.unlink(missing_ok=True)
+                if name == "a link":
+                    self.state.symlink_to(target)
+                elif name == "above 16 MiB":
+                    self.state.write_bytes(content.ljust(16 * 1024 * 1024 + 1))
+                feed = fed_fifo(self.state, content) if name == "a fifo" else contextlib.nullcontext()
+                with feed:
+                    report = self.run_prune(listing(reg(1)))
+                self.assertTrue(report["state_reset"])
+                self.assertEqual(self.stored()["1"]["first_seen"], int(self.clock.now))
 
     def test_without_the_table_nothing_is_read_or_written(self):
         config = load(write_config(self.root))

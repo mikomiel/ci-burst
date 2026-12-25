@@ -6,8 +6,10 @@ token or a network. Every fake records calls, which lets tests assert that a
 planning path performed no mutation.
 """
 
+import contextlib
 import json
 import os
+import threading
 from pathlib import Path
 
 from ci_burst import pause
@@ -18,6 +20,30 @@ from ci_burst.forgejo import Attempt, Observation, Runners
 
 #: No test reads the pause state of the machine it runs on. This path does not exist.
 pause.PAUSE_FILE = Path(__file__).parent / "no-pause-directory" / "pause.json"
+
+
+@contextlib.contextmanager
+def fed_fifo(path, content):
+    """Make a FIFO at ``path``. A reader that blocks on it gets ``content`` after 2 s and fails the test."""
+    os.mkfifo(path)
+    blocked = []
+
+    def feed():
+        with contextlib.suppress(OSError):
+            descriptor = os.open(path, os.O_WRONLY | os.O_NONBLOCK)  # opens only for a waiting reader
+            blocked.append(path)
+            os.write(descriptor, content)
+            os.close(descriptor)
+
+    timer = threading.Timer(2, feed)
+    timer.start()
+    try:
+        yield
+    finally:
+        timer.cancel()
+        timer.join()
+    if blocked:
+        raise AssertionError(f"the read of {path} blocked")
 
 
 class Clock:

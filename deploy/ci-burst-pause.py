@@ -53,6 +53,8 @@ def valid_reason(text):
 
 
 def end_time(text, now):
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
     try:
         parsed = datetime.fromisoformat(text)
     except ValueError:

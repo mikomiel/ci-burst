@@ -1,15 +1,35 @@
 # Contributing
 
-ci-burst is implemented and released. The OpenSpec change that delivered it is
-archived, and the next behavioural change needs its own proposal before
-implementation. Keep changes small and testable without a private platform,
-cloud account or production credentials.
+Keep changes small and testable without a private platform, cloud account or
+production credentials.
+
+## Your first pull request
+
+1. Fork the repository and make a branch from `main`.
+2. Make one small change. A bug fix or a docs fix needs no issue. For a
+   behaviour change, open an issue first.
+3. Run the [checks](#checks).
+4. Open a pull request against `main`. Start the title with `fix:`, `feat:`,
+   `perf:`, `docs:`, `test:`, `ci:`, `chore:` or `refactor:`.
+5. Wait. For a first contribution, CI starts only after the maintainer approves
+   the run. The review bot (`ecomwizards-gandalf[bot]`, a GitHub App) does not
+   start by itself: a maintainer starts it, also for a fork.
+
+A merge needs green checks, an approval of the current head, a branch that is up
+to date with `main` and no open review thread
+([Review and merge](#review-and-merge)). A new commit needs a new approval.
+
+A behaviour change also needs an OpenSpec change before the implementation:
+`proposal.md`, `design.md`, `tasks.md` and `specs/<capability>/spec.md` in
+`openspec/changes/<id>/`. [`openspec/changes/`](openspec/changes/) has examples.
+
+Parts of this project are written with AI agents. A pull request written with an
+AI tool is welcome when its author understands and has tested it.
 
 ## Reporting an issue
 
-Open an issue before a behaviour change; a bug fix can go straight to a pull
-request. Use the issue form and keep reports synthetic: no cloud account
-identifiers, queue or host names, or credentials.
+Use the issue form and keep reports synthetic: no cloud account identifiers,
+queue or host names, or credentials.
 
 ## Pull requests
 
@@ -44,63 +64,40 @@ Write a fact in one place. Every other place links to it and does not repeat it.
 
 ## Review and merge
 
-After maintainer-controlled activation, main requires the exact-head
-`planning`, `public-content`, `review` and `dependency-review` checks.
-`dependency-review` fails a pull request that introduces a known-vulnerable
-dependency. The `review` status comes
-from the trusted default-branch publisher and is distinct from its publisher
-job completing successfully. Native approval requirements remain additional
-constraints: a posted App approval is not proof that GitHub counted it.
-A human maintainer can click Merge only when all effective rules pass;
-repository automation can merge eligible ordinary PRs under the same rules.
+[merge-guard](https://github.com/mikomiel/merge-guard) is live, and
+[`.github/merge-guard.toml`](.github/merge-guard.toml) owns the merge policy.
+`main` requires the exact-head `planning`, `public-content`, `dependency-review`
+and `review` checks. `dependency-review` fails a pull request that introduces a
+known-vulnerable dependency. The `review` status comes from the trusted
+default-branch publisher and is distinct from its publisher job completing
+successfully. Native approval requirements remain additional constraints: a
+posted App approval is not proof that GitHub counted it.
+
+- An approval comes from the review bot or from a maintainer (write access or
+  higher) who is not the author of the pull request. Its last line must be
+  `Reviewed-Head: <full head SHA>`, and it must not be edited later. A new head
+  needs a new approval, and so does a change of the base branch.
+- A change request from an eligible reviewer blocks the merge. A dismissed
+  approval or unreadable evidence is a refusal. There is no dependency-bot
+  review exemption.
+- A maintainer can click Merge only when all effective rules pass. Automation
+  merges only with the review bot's own approval of the current head.
 
 Automation's merge scope is exactly the ordinary-path allowlist: `README.md`,
-`CHANGELOG.md` and the named OpenSpec documents. Changes under `ci_burst/`,
-`docs/`, `tests/`, `.github/` and dependency files such as `pyproject.toml`,
-`package.json`, `package-lock.json`, `release-please-config.json` and
-`.release-please-manifest.json` are merged by a person. That is the
-intended scope, not a gap.
+`CHANGELOG.md` and the named OpenSpec proposal, design, tasks, metadata and
+capability-spec files. A person merges everything else, such as `ci_burst/`,
+`docs/`, `tests/`, `.github/`, workflows, scripts, agent instructions and
+dependency or packaging files. That is the intended scope, not a gap. Unknown
+paths are not implicitly safe. A rename counts with both its names, and an incomplete file
+list is a refusal. New ordinary areas require a reviewed policy
+change and tests.
 
-`scripts/pr_policy.py` is the shared rule owner. It accepts the pinned Gandalf
-bot identity or a different human reviewer whose write/maintain/admin access
-was verified through GitHub. The verified-maintainer fallback serves the
-manual merge path; unattended merges still require Gandalf itself at the
-current head. Outstanding change requests from eligible reviewers block both
-paths. Dismissal or unreadable evidence is a refusal. Comments do not erase
-decisive reviews. There is no dependency-bot review exemption.
-
-The one review exemption is the generated release-please pull request: the
-publisher records the `review` status as success only for the fixed
-`release-please--branches--main--components--ci-burst` branch, opened by the
-token owner, changing only `CHANGELOG.md`, `pyproject.toml`,
-`ci_burst/__init__.py`, `uv.lock` and `.release-please-manifest.json`, each as an
-in-place modification (an addition, deletion or rename keeps the normal review). Any
-other branch, author or path keeps the normal review requirement, and an
-explicit `CHANGES_REQUESTED` from an eligible reviewer still fails the release
-PR: the exemption removes the approval requirement, not a veto. Release-please
-derives that branch from the package name and the base branch, so changing
-either requires updating `scripts/pr_policy.py`; until then the exemption fails
-closed. The release artifact is generated from already-merged commits, still
-needs the same exact-head CI, and its sensitive paths keep it out of unattended
-merging: a maintainer merges it.
-
-The publisher and merger run only trusted default-branch scripts. Neither
-executes PR-head code or consumes PR-produced artifacts with a write token.
-The merger checks complete API results, both CI checks from GitHub Actions,
-the official `review` status, the immutable base/head file comparison and
-fresh refs/reviews/checks before a head-pinned squash merge. It admits at most
-one merge per run and verifies the remote result. A timeout is not permission
-to repeat a merge blindly.
-
-The ordinary-path allowlist in `scripts/pr_policy.py` is enforced, not
-advisory. Unknown paths need a human decision; they are not implicitly safe.
-The allowlist admits only root README/changelog and the named OpenSpec proposal,
-design, tasks, metadata and capability-spec files. Arbitrary Markdown is not
-implicitly ordinary: new documentation areas and agent-instruction variants
-still require a human. Workflows, scripts wherever introduced, tests and
-dependency/packaging definitions are not admitted. New ordinary areas require a
-reviewed policy change and tests. Both rename endpoints count; an incomplete
-file list cannot clear the guard.
+The publisher and merger run only trusted default-branch definitions. Neither
+executes PR-head code or consumes PR-produced artifacts with a write token. The
+merger admits at most one head-pinned squash merge per run. A timeout is not
+permission to repeat a merge blindly. A commit status is a stored assertion: a
+human click relies on the last published evaluation, and a withdrawn approval
+may take until the next successful sweep to appear.
 
 ### The merge automation switch
 
@@ -112,59 +109,30 @@ Exactly one of the two runs:
 | unset, or not `true` | `review-gate`, `automerge` | `scripts/pr_policy.py` |
 | `true` | `merge-guard review`, `merge-guard merge` | `.github/merge-guard.toml` |
 
-Only the maintainer changes the variable. Both policies have the same ordinary
-paths. With `true`, two rules differ from the text above:
-
-- Every approval, also one from a maintainer, must end with the line
-  `Reviewed-Head: <full head SHA>` and must not be edited later. A new head needs
-  a new approval, and so does a change of the base branch.
-- The release pull request has no exemption. It needs an approval too.
-
-When the policy changes, change both files until the previous automation is
-removed.
-
-### Status freshness and failure behavior
-
-A commit status is a stored assertion, not an atomic live review query.
-CI completion, a review event and a five-minute sweep refresh the
-`review` status. A human click relies on the last published evaluation; a
-withdrawal may take until the next successful sweep to appear. Automation
-independently reads the reviews again immediately before its merge request.
-An unchanged draft keeps its own pending verdict without invalidating an
-unrelated ready PR. An unreadable snapshot revokes known heads and fails the
-job. Negative status updates are attempted before new successes, and one
-per-head publication failure does not suppress other known revocations. Any
-failed revocation fails the run without publishing new successes. If PR
-enumeration itself fails, no head can be revoked; the job fails loudly rather
-than claiming a fresh evaluation.
+Only the maintainer changes the variable. The first row is the previous
+automation, which [#60](https://github.com/mikomiel/ci-burst/issues/60) removes.
+Its rules differ: for example, it needs no approval for the release pull request.
+Until then, both policies have the same ordinary paths, and a policy change edits
+both files.
 
 ### Maintainer-controlled activation and rollback
 
-Source tests do not establish an active merge gate. Use this order:
-
-1. Keep existing protection while the policy PR receives green exact-head CI
-   and independent review. Land it through an authorised maintainer/bootstrap
-   path; an authoring agent does not self-merge or invent a green status.
-2. Verify the default-branch publisher runs successfully and posts `review`
-   on the exact current PR head. Verify a changed or unapproved head is refused.
-3. Require `planning`, `public-content`, `dependency-review` and the semantic
-   `review` status from GitHub Actions (App 15368). Preserve the configured native approval count,
-   stale-review dismissal, strict freshness, administrator enforcement,
-   conversation resolution and force-push/deletion bans. If the App approval
-   does not satisfy the native count, stop for a separate owner policy decision;
-   do not lower the count or broaden App permissions to work around it.
-4. Read the effective rules back. Check a valid owner-click path and one
-   ordinary reviewed automation candidate; sensitive policy PRs remain human.
-   The repository's `allow_auto_merge` capability can be enabled without
-   arming a merge. An authoring agent must not place a standing `--auto` order;
-   this workflow owns its bounded, freshly checked merge request.
+Source tests do not establish an active merge gate. Protection of `main` requires
+the four checks from GitHub Actions (App 15368), the configured native approval
+count, stale-review dismissal, strict freshness, administrator enforcement,
+conversation resolution and force-push/deletion bans. If the App approval does
+not satisfy the native count, stop for a separate owner policy decision; do not
+lower the count or broaden App permissions to work around it. The repository's
+`allow_auto_merge` capability can be enabled without arming a merge. An authoring
+agent must not place a standing `--auto` order.
 
 If activation fails, retain or restore the native maintainer-review requirement
-and disable the automerge workflow. Preserve CI, state truth and published
-history. Revert defective source through a reviewed PR. Never lower protection
-merely to get the policy PR merged.
+and disable the merge workflow. Preserve CI, state truth and published history.
+Revert defective source through a reviewed PR. Never lower protection merely to
+get a policy PR merged.
 
-Local observation is safe and does not publish statuses or merge:
+Local observation with the previous automation is safe and does not publish
+statuses or merge:
 
 ```sh
 python3 scripts/github_pr_automation.py review
@@ -178,8 +146,7 @@ a release, deployment or cloud resource.
 ## Response expectations
 
 This is a spare-time project with one maintainer. Expect an acknowledgement
-within a few days, not an immediate review. A new commit restarts CI and the
-review cycle; an approval from before the latest commit does not count.
+within a few days, not an immediate review.
 
 ## Releases
 
@@ -215,10 +182,8 @@ commits are hidden and do not open a release pull request by themselves, unless
 the commit is breaking. release-please opens a release pull request only when
 its changelog entry is non-empty, so those hidden sections are what keep a
 documentation-only or CI-only merge from releasing. The release pull request
-needs CI but not the independent review status: the publisher recognises its
-generated shape (above) and records the status itself. It always changes a
-sensitive path, so the merge policy never auto-merges it: a maintainer merges
-it.
+needs CI and an approval like every other one. It always changes a sensitive
+path, so the merge policy never auto-merges it: a maintainer merges it.
 
 A version names a release, not a working copy. Between releases `pyproject.toml`
 and `ci_burst/__init__.py` carry the last released version, and that is the
@@ -245,10 +210,14 @@ Use Node.js 22.20+, Python 3.12+, uv and the committed lockfiles:
 
 ```sh
 npm ci --ignore-scripts
+uv sync --frozen
+export PATH="$PWD/.venv/bin:$PATH"
 npm run check:lint
 npm run check:policy
 npm run check:spec
 ```
+
+Without the `uv sync` and `export` lines, tests that need boto3 are skipped.
 
 Policy tests use synthetic API snapshots and transport substitutes, not a
 GitHub write token. The pinned YAML parser is a development-only dependency

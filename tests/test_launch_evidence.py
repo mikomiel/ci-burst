@@ -2,6 +2,7 @@ import contextlib
 import functools
 import json
 import os
+import sqlite3
 import tempfile
 import threading
 import unittest
@@ -111,6 +112,17 @@ class EvidenceStateTests(ReaderCase):
         with mock.patch("ci_burst.launch_evidence.json.loads", side_effect=RuntimeError("boom")):
             evidence = self.read()
         self.assertEqual(evidence.as_dict(), {"state": "unreadable", "considered": 0, "futile": 0})
+
+    def test_a_lookup_gets_the_workers_inside_the_window_and_its_ledger_failure_is_raised(self):
+        self.write([futile(index=1), futile(index=2), futile(FUTILE_LAUNCH_WINDOW_SECONDS + 1, index=3)])
+        lookup = mock.Mock(return_value={operation_hex(1): None})
+        evidence = read_launch_evidence(self.path, NOW, lookup)
+        lookup.assert_called_once_with({operation_hex(1), operation_hex(2)})
+        self.assertEqual(evidence.as_dict(), {"state": "fresh", "considered": 1, "futile": 1})
+        # An unreadable ledger must not open the gate as an unreadable record does.
+        lookup.side_effect = sqlite3.DatabaseError("malformed")
+        with self.assertRaises(sqlite3.DatabaseError):
+            read_launch_evidence(self.path, NOW, lookup)
 
     def test_the_file_at_the_staleness_bound_is_fresh(self):
         self.write([futile(index=index) for index in range(3)], mtime=NOW - EVIDENCE_MAX_AGE_SECONDS)

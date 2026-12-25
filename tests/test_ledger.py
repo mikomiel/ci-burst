@@ -994,6 +994,28 @@ class MigrationTests(unittest.TestCase):
                     leftover.unlink()
 
 
+class CreatedIndexTests(LedgerTestCase):
+    def indexed(self):
+        connection = sqlite3.connect(self.path)
+        try:
+            names = [row[1] for row in connection.execute("PRAGMA index_list(operations)")]
+            return "operations_created" in names, connection.execute("PRAGMA user_version").fetchone()[0]
+        finally:
+            connection.close()
+
+    def test_a_file_of_an_earlier_release_gets_the_index_without_a_new_schema_version(self):
+        operation = self.add()
+        self.ledger._connection.execute("DROP INDEX operations_created")
+        self.ledger.close()
+        self.ledger.connect(create=False, read_only=True)
+        self.assertEqual(self.ledger.window_launches(operation.reservation_window, 86400), 1)
+        self.assertEqual(self.indexed(), (False, 5))
+        self.ledger.close()
+        self.ledger.connect()
+        self.assertEqual(self.indexed(), (True, 5))
+        self.assertEqual(self.ledger.operations(), [operation])
+
+
 class ApplyPassTests(LedgerTestCase):
     def contents(self):
         connection = sqlite3.connect(self.path)

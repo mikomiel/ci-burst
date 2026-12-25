@@ -14,10 +14,19 @@ SCRIPT = Path(__file__).resolve().parents[1] / "deploy" / "router" / "change-typ
 STUB = """#!/bin/bash
 cd "$STUB_DIR"
 echo "$*" >>calls
+if [ -s fault ] && [[ "$*" == *"$(head -1 fault)"* ]]; then
+  action=$(tail -1 fault); : >fault
+  case "$action" in
+    fail) exit 1 ;;
+    accepted) echo running >state; exit 1 ;;
+    *) kill -s "$action" "$PPID" ;;
+  esac
+fi
 case "$*" in
   *describe-instance-types*x86.large*) echo x86_64 ;;
   *describe-instance-types*) echo arm64 ;;
-  *Name=vpc-id,Values=vpc-1*) cat live ;;
+  *Name=vpc-id,Values=vpc-1*)
+    while read -r id state; do [[ "$*" != *"$state"* ]] || echo "$id"; done <live ;;
   *].InstanceType) cat type ;;
   *].State.Name) cat state ;;
   *].VpcId) echo vpc-1 ;;
@@ -41,7 +50,7 @@ class ChangeTypeTests(unittest.TestCase):
         self.root = Path(directory.name)
         (self.root / "aws").write_text(STUB)
         (self.root / "aws").chmod(0o755)
-        self.put(type="t4g.nano", state="running", live="i-router", address="192.0.2.1", refused="none", calls="")
+        self.put(type="t4g.nano", state="running", live="i-router running", address="192.0.2.1", refused="none", calls="")
 
     def put(self, **files):
         for name, text in files.items():
@@ -69,13 +78,15 @@ class ChangeTypeTests(unittest.TestCase):
         self.assertNotIn("address changed", result.stdout)
 
     def test_a_live_instance_in_the_vpc_refuses(self):
-        self.put(live="i-router\ti-worker")
-        self.assert_untouched(self.run_script("i-router", "t4g.micro"), "i-worker is live")
+        for state in ("pending", "running", "stopping"):
+            with self.subTest(state):
+                self.put(live=f"i-router running\ni-worker {state}")
+                self.assert_untouched(self.run_script("i-router", "t4g.micro"), "i-worker is live")
 
     def test_only_the_named_idle_instance_is_accepted(self):
-        self.put(live="i-router\ti-builder")
+        self.put(live="i-router running\ni-builder running")
         self.assertEqual(self.run_script("i-router", "t4g.micro", "i-builder").returncode, 0)
-        self.put(live="i-router\ti-builder\ti-build", type="t4g.nano", calls="")
+        self.put(live="i-router running\ni-builder running\ni-build running", type="t4g.nano", calls="")
         self.assert_untouched(self.run_script("i-router", "t4g.micro", "i-builder"), "i-build is live")
 
     def test_another_architecture_refuses(self):
@@ -85,12 +96,37 @@ class ChangeTypeTests(unittest.TestCase):
         self.put(state="stopped")
         self.assert_untouched(self.run_script("i-router", "t4g.micro"), "is stopped")
 
-    def test_a_failed_change_starts_the_old_type(self):
-        self.put(refused="t4g.micro")
+    def test_a_failure_or_a_signal_leaves_the_router_running(self):
+        old, new = "t4g.nano", "t4g.micro"
+        for call, action, expected in (
+            ("stop-instances", "fail", old),
+            ("wait instance-stopped", "fail", old),
+            ("modify-instance-attribute", "fail", old),
+            ("start-instances", "fail", old),
+            ("start-instances", "accepted", new),
+            ("wait instance-stopped", "INT", old),
+            ("wait instance-stopped", "TERM", old),
+            ("wait instance-stopped", "HUP", old),
+        ):
+            with self.subTest(call=call, action=action):
+                self.put(type=old, state="running", address="192.0.2.1", fault=f"{call}\n{action}")
+                result = self.run_script("i-router", new)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(self.router(), (expected, "running"))
+                self.assertIn(f"is running with the type {expected}", result.stderr)
+
+    def test_a_refused_return_reports_the_real_type(self):
+        self.put(fault="start-instances\nfail", refused="t4g.nano")
         result = self.run_script("i-router", "t4g.micro")
         self.assertEqual(result.returncode, 1)
-        self.assertIn("starting the router with t4g.nano", result.stderr)
-        self.assertEqual(self.router(), ("t4g.nano", "running"))
+        self.assertIn("is running with the type t4g.micro", result.stderr)
+
+    def test_failed_status_checks_are_an_error(self):
+        self.put(fault="instance-status-ok\nfail", next_address="192.0.2.2")
+        result = self.run_script("i-router", "t4g.micro")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("status checks did not pass", result.stderr)
+        self.assertIn("to 192.0.2.2", result.stdout)
 
     def test_the_same_type_changes_nothing(self):
         result = self.run_script("i-router", "t4g.nano")
@@ -100,6 +136,8 @@ class ChangeTypeTests(unittest.TestCase):
     def test_a_new_public_address_is_reported(self):
         self.put(next_address="192.0.2.2")
         self.assertIn("from 192.0.2.1 to 192.0.2.2", self.run_script("i-router", "t4g.micro").stdout)
+        self.put(type="t4g.nano", state="running", address="192.0.2.1", refused="t4g.micro")
+        self.assertIn("from 192.0.2.1 to 192.0.2.2", self.run_script("i-router", "t4g.micro").stderr)
 
 
 if __name__ == "__main__":

@@ -30,7 +30,7 @@ architecture() {
 old=$(router_field InstanceType)
 [ "$old" != "$type" ] || { echo "The router already has the type $type."; exit 0; }
 state=$(router_field State.Name)
-[ "$state" = running ] || fail "the router is $state and not running"
+[ "$state" = running ] || fail "the router is $state; start it before you change its type"
 [ "$(architecture "$old")" = "$(architecture "$type")" ] || fail "$type has another architecture than $old"
 
 vpc=$(router_field VpcId)
@@ -44,27 +44,45 @@ for instance in $live; do
 done
 address=$(router_field PublicIpAddress)
 
-undo() {
+# Read the result from AWS: a call can fail here after AWS accepted it.
+report() {
+  aws ec2 wait instance-running --instance-ids "$router" || true
+  echo "The router is $(router_field State.Name) with the type $(router_field InstanceType)."
+  local now
+  now=$(router_field PublicIpAddress)
+  [ "$now" = "$address" ] ||
+    echo "The public address changed from $address to $now: update every peer that uses it."
+}
+
+# Also runs after Ctrl-C or a lost session, so that the router does not stay stopped.
+recover() {
   trap - ERR
-  echo "change-type: the change failed; starting the router with $old" >&2
-  aws ec2 wait instance-stopped --instance-ids "$router" || true
-  aws ec2 modify-instance-attribute --instance-id "$router" --instance-type "Value=$old" || true
-  aws ec2 start-instances --instance-ids "$router" --output text >/dev/null ||
-    echo "change-type: the router did not start: start $router by hand" >&2
+  trap '' INT TERM HUP
+  set +e
+  echo "change-type: the change did not finish; making sure that the router runs" >&2
+  case "$(router_field State.Name)" in
+    running | pending) ;;
+    *)
+      aws ec2 wait instance-stopped --instance-ids "$router"
+      aws ec2 modify-instance-attribute --instance-id "$router" --instance-type "Value=$old"
+      aws ec2 start-instances --instance-ids "$router" --output text >/dev/null ||
+        echo "change-type: the start failed: start $router by hand" >&2
+      ;;
+  esac
+  report >&2
   exit 1
 }
-trap undo ERR
+trap recover ERR INT TERM HUP
 echo "Stopping the router ($old)"
 aws ec2 stop-instances --instance-ids "$router" --output text >/dev/null
 aws ec2 wait instance-stopped --instance-ids "$router"
 aws ec2 modify-instance-attribute --instance-id "$router" --instance-type "Value=$type"
 echo "Starting the router ($type)"
 aws ec2 start-instances --instance-ids "$router" --output text >/dev/null
-trap - ERR
-aws ec2 wait instance-status-ok --instance-ids "$router"
+trap - ERR INT TERM HUP
 
-new_address=$(router_field PublicIpAddress)
-[ "$new_address" = "$address" ] ||
-  echo "The public address changed from $address to $new_address: update every peer that uses it."
-echo "The router has the type $type. Start one worker as a test: the instance status does not prove the network path."
+report
+aws ec2 wait instance-status-ok --instance-ids "$router" ||
+  { echo "change-type: the status checks did not pass; to go back, run this script with $old" >&2; exit 1; }
+echo "Start one worker as a test: the instance status does not prove the network path."
 echo "To go back, run this script again with $old."

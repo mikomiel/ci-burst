@@ -56,7 +56,7 @@ roughly three retry windows and shuts itself down.
 | File | Role |
 | --- | --- |
 | [`deploy/router/userdata.sh`](../deploy/router/userdata.sh) | first-boot script; the EC2 instance's user data |
-| [`deploy/router/change-type.sh`](../deploy/router/change-type.sh) | changes the [size of the router](#router-sizes) and returns to the old type after a failure |
+| [`deploy/router/change-type.sh`](../deploy/router/change-type.sh) | changes the [size of the router](#router-sizes) and keeps the router running after a failure |
 | [`deploy/router/iam-policy.json`](../deploy/router/iam-policy.json) | the router's only permission: read one SSM parameter |
 
 The script carries no deployment value and no secret, so the same bytes work in
@@ -283,8 +283,10 @@ To change the type:
    builder runs. They have no network path while the router is stopped.
 2. Run [`change-type.sh`](../deploy/router/change-type.sh) from the checkout, with
    your own AWS login. It refuses while another instance of the VPC is live or
-   when the new type has another architecture. After a failed change it starts
-   the router with the old type.
+   when the new type has another architecture. After a failure or an interruption
+   it makes sure that the router runs, with the old type when the new one did not
+   start. The last lines show the type and the state that AWS reports. If the
+   script was killed, start the instance by hand.
 
    ```sh
    AWS_REGION=<region> deploy/router/change-type.sh <instance-id> t4g.micro

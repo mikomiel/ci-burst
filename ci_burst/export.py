@@ -1352,6 +1352,34 @@ def _events_for(instance, record, now, deployment):
     return events
 
 
+def refuse_outputs(config, outputs):
+    """Refuse an output that is a directory, the configuration or a file of the ledger.
+
+    The directory of the ledger is not refused: the shipped unit writes there.
+    """
+    database = config.state.database
+    inputs = [config.path] + [
+        Path(f"{name}{suffix}")
+        for name in (database, os.path.realpath(database))
+        for suffix in ("", "-wal", "-shm", "-journal", ".lock")
+    ]
+    for option, path in outputs.items():
+        if os.path.isdir(os.path.realpath(path)):
+            raise Refusal("OUTPUT_REFUSED", f"{option} is a directory")
+        if any(_same_file(path, other) for other in inputs):
+            raise Refusal("OUTPUT_REFUSED", f"{option} is the configuration or a file of the ledger")
+
+
+def _same_file(first, second):
+    """Whether two paths name one file: by resolved name, or by identity for a hard link."""
+    if os.path.realpath(first) == os.path.realpath(second):
+        return True
+    try:
+        return os.path.samefile(first, second)
+    except OSError:
+        return False
+
+
 def _config_snapshot(config):
     """Return what one record of the configuration history holds.
 

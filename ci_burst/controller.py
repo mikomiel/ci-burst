@@ -51,6 +51,7 @@ from .forgejo import ForgejoObserver
 from .launch_evidence import read_launch_evidence
 from .ledger import Ledger, current_window
 from .money import format_money
+from .pause import read_pause
 
 WRITER_TOPOLOGY = "one deployment, one controller host, one durable ledger, one writer"
 
@@ -233,6 +234,7 @@ class Controller:
         result["inventory_note"] = (
             "apply reconciles the cloud inventory; plan reads no instance inventory and does not resume or reconcile"
         )
+        pause = self._pause(result)
         state = self._read_state()
         result["state"] = state
         if state.get("invalid"):
@@ -257,7 +259,7 @@ class Controller:
         result["observation"] = observation.as_dict()
         aged_at = self.clock() if self.config.controller.min_queue_wait_seconds else None  # see ``apply``
         held = self._queue_wait(observation, result, aged_at, record=False)
-        decision, _ = self._decide(observation, slot, None, aged_at, held=held)
+        decision, _ = self._decide(observation, slot, None, aged_at, held=held, pause=pause)
         result.update(decision)
         if result["decision"] == "launch_ready":
             result["decision"] = "would_launch"
@@ -286,6 +288,7 @@ class Controller:
 
     def _apply_pass(self, result, deadline):
         """Run one pass on the open ledger and return ``result`` with its outcome."""
+        pause = self._pause(result)
         if self._deadline_reached(deadline):
             return self._deferred(result, PHASE_INVENTORY)
         account = self.aws.account_id()
@@ -316,7 +319,8 @@ class Controller:
             return result
         if self._deadline_reached(deadline):
             return self._deferred(result, PHASE_RESUME)
-        if self._resume(slot, result):
+        # A resume ends the pass, so while paused it would only keep expiry from running.
+        if pause is None and self._resume(slot, result):
             return result
         if self._deadline_reached(deadline):
             return self._deferred(result, PHASE_EXPIRE)
@@ -341,8 +345,13 @@ class Controller:
         # With the wait off there is no write and no reading here: ``_recent_launches`` reads the clock itself.
         aged_at = self.clock() if self.config.controller.min_queue_wait_seconds else None
         held = self._queue_wait(observation, result, aged_at, record=True)
+        # A pause that this pass has seen holds until the pass ends: it skipped the resume, so an
+        # admission after the end of the pause could replace an unresolved intent.
+        pause = pause or self._pause(result)
         try:
-            decision, plans = self._decide(observation, slot, account, aged_at, deadline=deadline, held=held)
+            decision, plans = self._decide(
+                observation, slot, account, aged_at, deadline=deadline, held=held, pause=pause
+            )
         except DeadlineRefusal:
             return self._deferred(result, PHASE_ADMISSION)
         # Every earlier mutating phase returns on its own action and the
@@ -608,6 +617,13 @@ class Controller:
             "cost_scope": COST_SCOPE_NOTE,
         }
 
+    def _pause(self, result):
+        """Read the operator pause, and report the one in force in ``result``."""
+        pause = read_pause(self.clock)
+        if pause is not None:
+            result["pause"] = pause.as_dict()
+        return pause
+
     def _deadline_reached(self, deadline):
         return deadline is not None and self.clock() >= deadline
 
@@ -869,7 +885,7 @@ class Controller:
                 raise StateRefusal("QUEUE_SEEN_UNWRITABLE", type(error).__name__) from None
         return sum(1 for key in keys if math.floor(aged_at) - seen[key] < wait)
 
-    def _decide(self, observation, slot, account, aged_at, *, deadline=None, held=0):
+    def _decide(self, observation, slot, account, aged_at, *, deadline=None, held=0, pause=None):
         """Return the decision block and the ordered candidate plans behind it.
 
         ``account`` is the resolved account, or ``None`` when the command knows
@@ -878,6 +894,7 @@ class Controller:
         (``_queue_wait``); ``demand`` counts the rest.
         ``aged_at`` is the one clock reading that the hold and the claim grace age by; with the wait off it is
         ``None`` and ``_recent_launches`` reads the clock.
+        ``pause`` is the operator pause that the pass has read, or ``None``.
         """
         self._check_deadline(deadline, PHASE_ADMISSION)
         reasons, notes = [], []
@@ -905,6 +922,10 @@ class Controller:
         if slot.get("discrepancies"):
             decision["decision"] = "refused"
             reasons.append("owned_state_discrepancy")
+            return decision, ()
+        if pause is not None:
+            decision["decision"] = "wait"
+            reasons.append(pause.reason)
             return decision, ()
         if free <= 0:
             decision["decision"] = "wait"
@@ -1182,8 +1203,10 @@ class Controller:
                     # launch failure instead, unless only the pass deadline
                     # stopped it.
                     decision = "launched" if "phases_deferred" in attempt else "launch_failed"
+                elif "pause" in attempt and len(launches) > 1:
+                    decision = "launched"
                 result["decision"] = decision
-                for key in ("reasons", "refusal", "phases_deferred"):
+                for key in ("reasons", "refusal", "phases_deferred", "pause"):
                     if key in attempt:
                         result[key] = attempt[key]
                 result["attempts"] = attempts
@@ -1278,6 +1301,10 @@ class Controller:
                         "outcome": "accepted",
                     }
                 )
+                result["attempts"] = attempts
+                return
+            if outcome == "paused":
+                # No request went to this pool, so it gets no attempt record.
                 result["attempts"] = attempts
                 return
             attempt = {
@@ -1399,6 +1426,8 @@ class Controller:
             result["reasons"] = attempt["reasons"]
         else:
             result.pop("reasons", None)
+        if "pause" in attempt:
+            result["pause"] = attempt["pause"]
         if "refusal" in attempt:
             result["refusal"] = attempt["refusal"]
 
@@ -1407,8 +1436,18 @@ class Controller:
 
         Returns an outcome string and, for a deferred capacity rejection, the
         refusal the caller may still act on. Every other outcome is already
-        final in ``result``.
+        final in ``result``. The pause is read here, directly before the request, because every
+        launch path ends here: while paused nothing is sent and the outcome is ``paused``.
         """
+        pause = self._pause(result)
+        if pause is not None:
+            if first_attempt:
+                # Only a definite capacity rejection can come before this, so nothing was created.
+                self.ledger.fail_without_reservation(operation.id, detail=pause.reason)
+            result["decision"] = "wait"
+            result["reasons"] = [pause.reason]
+            result["operation"] = operation.id
+            return "paused", None
         try:
             instance_ids = self.aws.run_spot(request)
         except ProviderRefusal as refusal:

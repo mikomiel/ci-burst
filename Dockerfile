@@ -50,6 +50,9 @@ RUN pip install uv==0.13.8 \
       --inexact --no-cache --compile-bytecode \
  && pip uninstall --yes uv
 
+# This version reads the operator pause file. The host program refuses to pause without the label.
+LABEL ci-burst.pause-file=1
+
 USER 10001:10001
 
 # No CMD: a run always names its command, for example

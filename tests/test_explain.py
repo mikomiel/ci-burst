@@ -17,7 +17,7 @@ from support import FakeAws, FakeObserver, observation_demand, quote, write_conf
 
 ROOT = Path(__file__).resolve().parents[1]
 #: The controller and the adapters whose refusals it reports.
-SOURCES = ("controller.py", "aws.py", "forgejo.py", "ledger.py", "config.py", "errors.py")
+SOURCES = ("controller.py", "aws.py", "forgejo.py", "ledger.py", "config.py", "errors.py", "pause.py")
 
 
 def _strings(node):

@@ -36,6 +36,10 @@ Two earlier reads of the same function prevent useless ledger writes and give th
 - `_decide` returns `wait` with `paused` or `pause_unreadable` after the discrepancy check
   and before every other check. No price or template is read and no intent is written.
 
+A pause that a pass has seen holds until that pass ends, also when the end time passes in
+between. The pass skipped `_resume`, so a new worker could otherwise replace an unresolved
+intent.
+
 The pass still reconciles, expires, reads the queue, writes `queue-seen.json`, takes the
 fleet snapshot and records its outcome. So the alerts for a finished pass and for the fleet
 snapshot keep working. The recorded unmet demand is the real one. The `apply` exit status is

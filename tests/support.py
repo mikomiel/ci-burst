@@ -10,10 +10,14 @@ import json
 import os
 from pathlib import Path
 
+from ci_burst import pause
 from ci_burst.aws import Instance, SpotQuote, Template
 from ci_burst.errors import DeadlineRefusal
 from ci_burst.export import STATE_VERSION
 from ci_burst.forgejo import Attempt, Observation, Runners
+
+#: No test reads the pause state of the machine it runs on. This path does not exist.
+pause.PAUSE_FILE = Path(__file__).parent / "no-pause-directory" / "pause.json"
 
 
 class Clock:

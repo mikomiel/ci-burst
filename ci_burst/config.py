@@ -103,11 +103,9 @@ class ControllerConfig:
     reservation against the same allowance.
 
     ``pass_deadline_seconds`` bounds one ``apply`` pass, including its provider
-    reads. Its accepted range (30..290) keeps the complete range below the
-    shipped unit's ``TimeoutStartSec=300``, so a pass reports an incomplete
-    result instead of being killed at the unit's outer bound. A deployment that
-    needs a longer pass must raise the unit timeout; a larger value is not
-    offered here. ``reap``, ``status`` and ``export`` keep their own behaviour
+    reads. Its accepted range is 30..290. The default leaves room below the
+    shipped unit's ``TimeoutStartSec=300`` for a call in flight; a value near
+    290 does not (docs/scheduling.md). ``reap``, ``status`` and ``export`` keep their own behaviour
     and do not take it.
 
     ``claim_grace_seconds`` is how long a launch that is still booting or

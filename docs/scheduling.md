@@ -43,8 +43,10 @@ Three different times bound one admission pass:
   return after the budget; the next check reports the overrun.
 - `TimeoutStartSec=300` on the shipped apply unit is the outer systemd bound.
   It covers the container start, the pass budget and the call in flight when the
-  budget ends, which can take 40 seconds. The default budget of `240` leaves
-  room for them. A budget near the maximum of `290` does not: systemd can then
+  budget ends. A stalled AWS call can take 40 seconds, and a stalled queue read
+  can take longer than `forgejo.timeout_seconds` (default 10), which bounds each
+  transport step. The default budget of `240` leaves room for them. Keep
+  `forgejo.timeout_seconds` at 40 or less. A budget near the maximum of `290` does not: systemd can then
   kill the unit before the controller prints its result. A later pass resolves
   an intent that such a pass wrote. For a budget above `240`, raise this timeout
   too.

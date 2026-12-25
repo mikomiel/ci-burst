@@ -266,11 +266,12 @@ controller on a machine.
 
 [`create-identity.sh`](../deploy/iam/create-identity.sh) creates the user and puts its
 `default` profile in `/etc/ci-burst/aws-image` on the controller host. Run it on your own
-machine with a copy of the policy that has your values; without `apply` it prints the plan:
+machine with a copy of the policy that has your values. This prints the plan; the same
+command with `apply` at the end does it:
 
 ```sh
 deploy/iam/create-identity.sh ci-burst-image-refresh image-build.json <controller-host> \
-  /etc/ci-burst/aws-image apply
+  /etc/ci-burst/aws-image
 ```
 
 Then install from a checkout on the controller host:

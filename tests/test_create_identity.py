@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 DEPLOY = Path(__file__).resolve().parents[1] / "deploy" / "iam"
-SECRET = "stub-secret-value"
+MARKER = "stub-marker-value"
 AWS = f"""#!/bin/bash
 cd "$STUB_DIR"
 echo "aws $*" >>calls
@@ -22,7 +22,7 @@ case "$*" in
   "iam create-policy "*) [ ! -e policy ] || exit 1; touch policy ;;
   "iam create-user "*) touch user ;;
   "iam attach-user-policy "*) touch attachment ;;
-  "iam create-access-key "*) touch key; printf 'stub-key-id\\t{SECRET}\\n' ;;
+  "iam create-access-key "*) touch key; printf 'stub-key-id\\t{MARKER}\\n' ;;
   "iam delete-access-key "*"--access-key-id stub-key-id") rm key ;;
   "iam detach-user-policy "*) rm attachment ;;
   "iam delete-user "*) [ ! -e key ] && [ ! -e attachment ] && rm user ;;
@@ -35,7 +35,8 @@ cd "$STUB_DIR"
 echo "ssh $*" >>calls
 case "$2" in
   "test ! -e "*) exit "$(cat reach)" ;;
-  *"install -d "*) mkdir host; cat >host/credentials; [ ! -e lost ] ;;
+  *"install -d "*) mkdir host; cat >host/credentials
+    [ ! -e stop ] || kill -TERM "$PPID"; [ ! -e lost ] ;;
   "rm -f "*) rm -rf host ;;
   *) echo "unexpected: $*" >&2; exit 9 ;;
 esac
@@ -64,7 +65,7 @@ class CreateIdentityTests(unittest.TestCase):
         command = [DEPLOY / "create-identity.sh", user, policy or self.root / "policy.json", "host", directory, *last]
         result = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=30)
         self.assertNotIn("unexpected", result.stderr)
-        self.assertNotIn(SECRET, result.stdout + result.stderr + (self.root / "calls").read_text())
+        self.assertNotIn(MARKER, result.stdout + result.stderr + (self.root / "calls").read_text())
         return result
 
     def left(self):
@@ -75,7 +76,7 @@ class CreateIdentityTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.left(), {"policy", "user", "attachment", "key", "host"})
         self.assertEqual((self.root / "host/credentials").read_text(),
-                         f"[default]\naws_access_key_id = stub-key-id\naws_secret_access_key = {SECRET}\n")
+                         f"[default]\naws_access_key_id = stub-key-id\naws_secret_access_key = {MARKER}\n")
 
     def test_without_apply_it_only_prints_the_plan(self):
         result = self.run_script()
@@ -117,6 +118,11 @@ class CreateIdentityTests(unittest.TestCase):
         with self.subTest("the host fails after it took the key"):
             self.setUp()
             (self.root / "lost").touch()
+            self.assertEqual(self.run_script("apply").returncode, 1)
+            self.assertEqual(self.left(), set())
+        with self.subTest("a signal stops the run after the host took the key"):
+            self.setUp()
+            (self.root / "stop").touch()
             self.assertEqual(self.run_script("apply").returncode, 1)
             self.assertEqual(self.left(), set())
         with self.subTest("a policy of the same name was there before"):

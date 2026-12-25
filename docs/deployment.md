@@ -162,8 +162,8 @@ deploy/iam/create-identity.sh ci-burst-scaler scaler.json <scaler-host> /etc/ci-
 | `ci-burst-reaper` | `/etc/ci-burst/aws-cleanup` |
 | image builder, optional ([warm-image.md](warm-image.md#scheduled-refresh)) | `/etc/ci-burst/aws-image` |
 
-Without `apply` it prints the plan. It refuses example values, an existing user and an
-existing directory, so it does not rotate a key. After a failure it removes what it
+Without `apply` it prints the plan. It refuses example values, a policy of another
+account, an existing user and an existing directory, so it does not rotate a key. After a failure it removes what it
 created and names what it could not remove. Then check a right that the user must not
 have with the `simulate-principal-policy` command that it prints. The keys are long-lived:
 rotate them on your own schedule and record the rotation with the deployment.
@@ -183,22 +183,8 @@ cd /opt/ci-burst-src
 podman build --network=host --tag localhost/ci-burst:latest .
 ```
 
-Then follow [container.md](container.md) § "Prepare the host paths". On the
-scaler:
-
-```sh
-install -d -o root -g root -m 0755 /etc/ci-burst
-install -o root -g root -m 0644 deployment.toml /etc/ci-burst/deployment.toml
-install -d -o 10001 -g 10001 -m 0700 /var/lib/ci-burst
-# Only when you did not use create-identity.sh:
-install -d -o root -g 10001 -m 0750 /etc/ci-burst/aws-scaling
-install -o root -g 10001 -m 0640 scaling-credentials /etc/ci-burst/aws-scaling/credentials
-install -o root -g root -m 0600 forgejo.env /etc/ci-burst/forgejo.env
-```
-
-On the reaper host use the same commands without the state directory, the token
-file and the scaling directory, and install the reaper key as
-`/etc/ci-burst/aws-cleanup/credentials`.
+Then follow [container.md](container.md#prepare-the-host-paths), "Prepare the host paths",
+on each host.
 
 The credential files are standard AWS shared-credentials files:
 

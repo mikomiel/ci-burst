@@ -9,6 +9,21 @@ The version, this file and the release tag are maintained by
 conventional commits on `main`; [CONTRIBUTING.md](CONTRIBUTING.md#releases)
 owns the release boundary. Do not edit a released section by hand.
 
+## [0.24.0](https://github.com/mikomiel/ci-burst/compare/v0.23.0...v0.24.0) (2026-12-25)
+
+
+### Added
+
+* **controller:** send no launch request during an operator pause ([#372](https://github.com/mikomiel/ci-burst/issues/372)) ([a99f5d4](https://github.com/mikomiel/ci-burst/commit/a99f5d4fe16ff1bdc93bc9e8631137752a8b1b37))
+* **deploy:** add a script that creates an AWS identity and installs its key ([#368](https://github.com/mikomiel/ci-burst/issues/368)) ([8606980](https://github.com/mikomiel/ci-burst/commit/8606980231d1007fa3e0cf2849397b1a5e296272))
+* **deploy:** pause and resume launches with a host program ([#373](https://github.com/mikomiel/ci-burst/issues/373)) ([74957f9](https://github.com/mikomiel/ci-burst/commit/74957f912a6195f40ad23c82c9f8c61337fc6e35))
+* **report:** show the operator pause in metrics, page and sample alert ([#374](https://github.com/mikomiel/ci-burst/issues/374)) ([3f97552](https://github.com/mikomiel/ci-burst/commit/3f97552b7dc1c4d4541950a99e747b0ea3b296fb))
+
+
+### Performance
+
+* **controller:** do not read settled operations in a timed pass ([#370](https://github.com/mikomiel/ci-burst/issues/370)) ([005e2fe](https://github.com/mikomiel/ci-burst/commit/005e2fee5c7c431e9de7f1af5e355f3b941a845f))
+
 ## [0.23.0](https://github.com/mikomiel/ci-burst/compare/v0.22.0...v0.23.0) (2026-12-25)
 
 

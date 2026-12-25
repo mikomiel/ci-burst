@@ -10,7 +10,7 @@ never place credentials on a worker.
 - **Scaling identity**: read instance, template, Spot-price and Spot-request data;
   launch up to the configured fleet size, only as tagged Spot instances from the
   template's image; create the ownership tags; request termination.
-  [deployment.md](deployment.md#3-create-the-two-control-plane-identities) owns the
+  [deployment.md](deployment.md#3-create-the-identities) owns the
   example policy and its limits; an operator applies it.
   It needs no IAM administration, image creation, VPC construction or secret
   access.

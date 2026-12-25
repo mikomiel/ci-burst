@@ -264,11 +264,18 @@ Create a separate AWS identity with the rights of
 example does not. Without it, the identity can also put the ownership tags of the
 controller on a machine.
 
-Put its `default` profile in `/etc/ci-burst/aws-image`, then install from a checkout:
+[`create-identity.sh`](../deploy/iam/create-identity.sh) creates the user and puts its
+`default` profile in `/etc/ci-burst/aws-image` on the controller host. Run it on your own
+machine with a copy of the policy that has your values; without `apply` it prints the plan:
 
 ```sh
-install --directory -o root -g 10001 -m 0750 /etc/ci-burst/aws-image
-install -o root -g 10001 -m 0640 image-credentials /etc/ci-burst/aws-image/credentials
+deploy/iam/create-identity.sh ci-burst-image-refresh image-build.json <controller-host> \
+  /etc/ci-burst/aws-image apply
+```
+
+Then install from a checkout on the controller host:
+
+```sh
 install -m 0755 deploy/ci-burst-image-refresh.py /usr/local/sbin/ci-burst-image-refresh
 install -m 0644 deploy/ci-burst-image-refresh.service deploy/ci-burst-image-refresh.timer \
   /etc/systemd/system/

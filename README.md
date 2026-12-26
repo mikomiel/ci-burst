@@ -62,8 +62,8 @@ Use something else when:
 
 Other limits:
 
-- It supports only the runner-jobs API of Forgejo 17.0.1. Another version needs a
-  [code change](docs/contracts.md#qualifying-live-support), not only a check.
+- It is built for the runner-jobs API of Forgejo 17.0.1. It does not check the version
+  of your server, so [run `plan` after an upgrade](docs/contracts.md#queue-contract).
 - It runs one machine at a time by default and at most sixteen.
 - Jobs run directly on the machine, not in a container. The supplied image
   recipe is for arm64.

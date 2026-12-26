@@ -1115,7 +1115,9 @@ class Controller:
         whose quote is still fresh; earlier pools in that rotation are recorded
         as skipped. Rotating inside the preferred type keeps the batch spread
         across zones, while a later type is reached only by a definite capacity
-        rejection, so the order stays the preference. A worker is committed only
+        rejection, so the order stays the preference. A pool rejected for
+        capacity leaves the list for the rest of this pass, so later workers
+        rotate over the remaining pools. A worker is committed only
         before the pass deadline, which ends long before the shared expiry. The
         send itself never takes the deadline: once a request may have been
         accepted, the uncertain reconciliation path owns the outcome. A launch
@@ -1123,15 +1125,6 @@ class Controller:
         already launched stay in place.
         """
         eligible = [plan for plan in plans if plan.eligible]
-        preferred = eligible[0].instance_type
-        block = 0
-        while block < len(eligible) and eligible[block].instance_type == preferred:
-            block += 1
-        # A configured type list makes the first block the preferred type, so
-        # rotation stays inside it and the later blocks remain fallbacks. Without
-        # a list each candidate's type comes from its own template version, which
-        # is not a preference order: keep the original whole-list rotation.
-        width = block if self.config.aws.instance_types else len(eligible)
         launches = []
         result["launches"] = launches
         for index in range(decision["launch_count"]):
@@ -1140,6 +1133,15 @@ class Controller:
                 if launches:
                     result["decision"] = "launched"
                 return result
+            preferred = eligible[0].instance_type
+            block = 0
+            while block < len(eligible) and eligible[block].instance_type == preferred:
+                block += 1
+            # A configured type list makes the first block the preferred type, so
+            # rotation stays inside it and the later blocks remain fallbacks.
+            # Without a list each candidate's type comes from its own template
+            # version, which is not a preference order: rotate the whole list.
+            width = block if self.config.aws.instance_types else len(eligible)
             start = index % width
             rotated = eligible[start:width] + eligible[:start] + eligible[width:]
             # With a configured list only the preferred block may supply the
@@ -1219,6 +1221,17 @@ class Controller:
                         result[key] = attempt[key]
                 result["attempts"] = attempts
                 return result
+            # This worker was accepted, so at least its own pool remains.
+            exhausted = {
+                (item["zone"], item["instance_type"])
+                for item in attempts
+                if item["outcome"] == "capacity_rejected"
+            }
+            eligible = [
+                plan
+                for plan in eligible
+                if (plan.candidate.availability_zone, plan.instance_type) not in exhausted
+            ]
         result["decision"] = "launched"
         return result
 

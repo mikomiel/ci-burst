@@ -69,6 +69,14 @@ class RouterArtefactTests(unittest.TestCase):
         self.assertIn("RemainAfterExit=yes", self.text)
         self.assertIn("ExecStart=/usr/local/sbin/ci-burst-router-forward", self.text)
 
+    def test_only_the_forwarding_script_turns_forwarding_on(self):
+        # A sysctl.d file would turn it on at each boot before the rules exist.
+        outside = self.text.replace(forward_script(self.text), "")
+        self.assertNotIn("ip_forward", without_comments(outside))
+
+    def test_user_data_fits_the_ec2_limit(self):
+        self.assertLessEqual(ARTEFACT.stat().st_size, 16 * 1024)
+
     def test_the_rule_helper_puts_the_table_before_the_command(self):
         # -C and -A take the chain immediately; a table selector after them is
         # parsed as the chain name. The helper must keep the order fixed.
@@ -106,42 +114,44 @@ class RouterForwardingTests(unittest.TestCase):
             "ip",
             'case "$*" in\n'
             '  "route show default") echo "default via 192.0.2.1 dev eth0" ;;\n'
-            '  "link show wg0") [ -n "${WG_PRESENT:-}" ] && exit 0; exit 1 ;;\n'
+            '  "link show wg0") exit 1 ;;\n'
             "esac\n"
             "exit 0\n",
         )
-        write_stub(self.bin, "sysctl", "exit 0\n")
+        write_stub(self.bin, "sysctl", 'printf "sysctl %s\\n" "$*" >> "$IPTABLES_LOG"\n')
         write_stub(
             self.bin,
             "iptables",
             'printf "%s\\n" "$*" >> "$IPTABLES_LOG"\n'
             'case "$*" in\n'
             '  *" -C "*) exit "${IPTABLES_CHECK_EXIT:-1}" ;;\n'
+            '  *"${IPTABLES_FAIL_ON:-no such call}"*) exit 1 ;;\n'
             "esac\n"
             "exit 0\n",
         )
 
-    def run_forward(self, check_exit="1", wireguard=True):
+    def run_forward(self, check_exit="1", fail_on=""):
         environment = dict(os.environ)
-        environment.pop("WG_PRESENT", None)
         environment.update(
             {
                 "PATH": f"{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin",
                 "IPTABLES_LOG": str(self.log),
                 "IPTABLES_CHECK_EXIT": check_exit,
+                "IPTABLES_FAIL_ON": fail_on,
                 "CI_BURST_ROUTER_CIDR_FILE": str(self.cidrs),
             }
         )
-        if wireguard:
-            environment["WG_PRESENT"] = "1"
         return subprocess.run(
             ["bash", str(self.script)], env=environment, capture_output=True, text=True, check=False
         )
 
-    def appended(self):
-        return [line for line in self.log.read_text().splitlines() if " -A " in f" {line} "]
+    def calls(self):
+        return self.log.read_text().splitlines()
 
-    def test_every_cidr_is_masqueraded_on_both_interfaces(self):
+    def appended(self):
+        return [line for line in self.calls() if " -A " in f" {line} "]
+
+    def test_every_cidr_gets_both_interfaces_while_the_tunnel_is_absent(self):
         completed = self.run_forward()
         self.assertEqual(completed.returncode, 0, completed.stderr)
         appended = self.appended()
@@ -151,18 +161,29 @@ class RouterForwardingTests(unittest.TestCase):
             self.assertIn(f"-t filter -A FORWARD -s {cidr} -o eth0 -j ACCEPT", appended)
             self.assertIn(f"-t filter -A FORWARD -s {cidr} -o wg0 -j ACCEPT", appended)
 
-    def test_without_wireguard_only_the_default_interface_is_configured(self):
-        completed = self.run_forward(wireguard=False)
+    def test_forwarding_starts_only_after_the_rules_and_the_drop_policy(self):
+        completed = self.run_forward()
         self.assertEqual(completed.returncode, 0, completed.stderr)
-        appended = self.appended()
-        for cidr in ("192.0.2.0/24", "198.51.100.0/24"):
-            self.assertIn(f"-t nat -A POSTROUTING -s {cidr} -o eth0 -j MASQUERADE", appended)
-            self.assertFalse([line for line in appended if "-o wg0" in line])
+        calls = self.calls()
+        self.assertIn("-P FORWARD DROP", calls)
+        policy = calls.index("-P FORWARD DROP")
+        self.assertLess(max(calls.index(line) for line in self.appended()), policy)
+        self.assertLess(policy, calls.index("sysctl -q -w net.ipv4.ip_forward=1"))
+
+    def test_a_failed_rule_or_policy_leaves_forwarding_off(self):
+        for call in ("-A FORWARD -s 198.51.100.0/24 -o wg0", "-P FORWARD DROP"):
+            with self.subTest(call=call):
+                self.log.write_text("")
+                completed = self.run_forward(fail_on=call)
+                self.assertNotEqual(completed.returncode, 0)
+                self.assertTrue([line for line in self.calls() if call in line])
+                self.assertFalse([line for line in self.calls() if "ip_forward" in line])
 
     def test_existing_rules_are_not_appended_again(self):
         completed = self.run_forward(check_exit="0")
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertEqual(self.appended(), [])
+        self.assertIn("-P FORWARD DROP", self.calls())
 
 
 if __name__ == "__main__":

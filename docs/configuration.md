@@ -55,6 +55,14 @@ a `controller` value that is not an integer in its range above, a
 malformed zone-candidate list (`ZONE_CANDIDATES_INVALID`) and a malformed
 instance-type list (`INSTANCE_TYPES_INVALID`) are refused.
 
+`controller.claim_grace_seconds` is how long a recent launch covers one waiting job
+([Claim grace](admission.md#claim-grace)), so a job that arrives within this time can
+wait for that worker. To choose it, read `<seconds>` in the `STEP register up=<seconds>s`
+console line of several of your own workers: it is the time from boot until the
+registration succeeded. Add the time from the launch request to the boot and one `apply`
+interval as margin, and stay above the slowest worker; too low a value can start a
+second worker for the same job.
+
 `controller.min_queue_wait_seconds` holds a job back from a launch until it has
 waited that many seconds in the Forgejo queue, so persistent runners can absorb a
 short wait. Forgejo gives a job no queued-at time, so the controller measures the

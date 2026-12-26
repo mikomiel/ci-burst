@@ -155,10 +155,33 @@ Each user needs one access key, in the credential file on the host that uses it.
 [`create-identity.sh`](../deploy/iam/create-identity.sh) creates the user, the policy
 and the key, and sends the key from AWS to the host over SSH. The secret is shown once,
 and by hand it easily stays in a terminal history, a chat or a ticket; the script never
-prints it. Run it with your administrator login and root SSH access to the host:
+prints it. Run it with your administrator login and root SSH access to the host.
+
+First fill copies of the policies with your values. This example covers
+`scaling-policy.json`, `cleanup-policy.json` and the optional
+`image-build-policy.json`; leave the files in `deploy/iam/` unchanged. Replace each
+`<...>` and run it in the root of the checkout:
 
 ```sh
-cp deploy/iam/scaling-policy.json scaler.json   # put your own values in the copy
+fill() {
+  sed -e 's|123456789012|<account-id>|g' \
+      -e 's|eu-central-1|<region>|g' \
+      -e 's|lt-0123456789abcdef0|<launch-template-id>|g' \
+      -e 's|subnet-0123456789abcdef0|<subnet-id>|g' \
+      -e 's|sg-0123456789abcdef0|<security-group-id>|g' \
+      -e 's|example-ci-burst|<deployment>|g' \
+      -e 's|role/forgejo-runner|role/<worker-role>|g' \
+      "deploy/iam/$1"
+}
+fill scaling-policy.json >scaler.json
+fill cleanup-policy.json >reaper.json
+fill image-build-policy.json >image-build.json
+```
+
+With more than one subnet, add one subnet ARN line for each further subnet to the
+`RunInstances` resources in `scaler.json`. Then create the identity:
+
+```sh
 deploy/iam/create-identity.sh ci-burst-scaler scaler.json <scaler-host> /etc/ci-burst/aws-scaling
 # The same with apply at the end does it.
 ```

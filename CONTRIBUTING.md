@@ -241,9 +241,9 @@ An ignore file is not a secret scanner.
 
 `deploy/runner/bootstrap.sh` is the one deliberate exception: it is the source
 of the user data published to this deployment's launch template, so its SSM
-parameter name and label set are literals rather than example values. The
-Forgejo URL is not in the file: `${FORGEJO_BASE_URL:?}` stands for it, and the
-publish command fills it in. The file carries no credential, no private address
+parameter name is a literal rather than an example value. The Forgejo URL and the
+labels are not in the file: `${FORGEJO_BASE_URL:?}` and `${WORKER_LABELS:?}` stand
+for them, and the publish command fills them in. The file carries no credential, no private address
 and no account id; every other file keeps the reserved example domains.
 
 ## Evidence and live tests

@@ -81,7 +81,7 @@ aws ssm get-parameter --region "$REGION" --name "$PARAM" \
   --instance ${FORGEJO_BASE_URL:?} \
   --token "$(cat "$TOKEN_FILE")" \
   --name "burst-$(hostname)" \
-  --labels cloud-ci:host,aws:host,strong-ci:host,linux-arm64:host \
+  --labels ${WORKER_LABELS:?} \
   --ephemeral
 CLAIM_DEADLINE=$(( $(date +%s) + CLAIM_WINDOW_SECONDS ))
 cleanup_token

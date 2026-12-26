@@ -18,7 +18,7 @@ contract = "forgejo-17.0.1-runners-jobs"
 qualification = "fixtures-only"
 
 [worker]
-# The same list that the worker bootstrap registers.
+# The publish command fills this list into the worker bootstrap.
 labels = ["cloud-ci:host", "aws:host", "strong-ci:host", "linux-arm64:host"]
 
 [aws]

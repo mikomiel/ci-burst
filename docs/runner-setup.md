@@ -202,7 +202,7 @@ Set these values:
 | Setting | Value |
 | --- | --- |
 | Image | an image matching the instance architecture, with cloud-init and the runner preinstalled (see [The worker image](#the-worker-image)) |
-| Instance type | sized like your existing runners; arm64 images need `t4g`/`c7g`/`m7g`/`r7g`. A deployment may also list further types in `aws.instance_types`, within the [instance type rule](configuration.md#instance-type-rule) |
+| Instance type | sized like your existing runners; arm64 images need `t4g`/`c7g`/`c8g`/`m7g`/`m8g`/`r7g`/`r8g`. A deployment may also list further types in `aws.instance_types`, within the [instance type rule](configuration.md#instance-type-rule) |
 | IAM instance profile | `forgejo-runner` |
 | Metadata options | IMDSv2 required (`HttpTokens=required`), hop limit 1 |
 | Network | the subnet and security group from section 3 |

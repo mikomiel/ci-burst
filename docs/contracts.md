@@ -7,6 +7,10 @@ Part of the [operator contract](operations.md).
 The qualified contract is `forgejo-17.0.1-runners-jobs`:
 `GET /api/v1/repos/{owner}/{repo}/actions/runners/jobs`, authenticated with
 the operator's token, returning one JSON array of `ActionRunJob` records.
+The name says from which Forgejo version the shape of this response was read, and
+nothing compares it with the version of your server. After an upgrade, run
+`ci-burst plan` while a job waits: this read-only check refuses a response that
+it cannot read.
 
 A record is eligible demand only when:
 

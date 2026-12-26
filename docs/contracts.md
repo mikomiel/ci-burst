@@ -262,9 +262,10 @@ Accepted risk, stated plainly:
 - a label change on a running deployment is a coordinated change, not one edit.
   A label that the controller counts and a worker does not register commits cost
   to a job that the worker cannot take. To add a label, publish a template
-  version with the new bootstrap and canary it. The operator then moves
-  every configured pin by hand, also a pin of one zone, because
-  [`promote`](warm-image.md#canary-and-cutover) refuses a bootstrap change. Then add the label to `[worker].labels`. Only then use it in
-  `runs-on`. To remove a label, first stop its use in `runs-on`, then remove it
-  from `[worker].labels`, then publish, canary and pin a bootstrap without it.
+  version filled with the new list and canary it. The operator then puts the same
+  list in `[worker].labels` and moves every configured pin, also a pin of one zone,
+  in one edit. The pins move by hand, because
+  [`promote`](warm-image.md#canary-and-cutover) refuses a bootstrap change. Only then
+  use the label in `runs-on`. To remove a label, first stop its use in `runs-on`,
+  then do the same steps with the shorter list.
   This section and the deployment example record the set.

@@ -651,7 +651,8 @@ terminated instance before it replaces the pin.
 
 ### Labels choose an executor
 
-The bootstrap is the single owner of the advertised label set.
+`[worker].labels` is the owner of the advertised label set
+([Worker bootstrap](#worker-bootstrap)).
 [contracts.md § The routing decision](contracts.md#the-routing-decision) gives
 the meaning of each label. Each one has the runner's `name:executor` form:
 

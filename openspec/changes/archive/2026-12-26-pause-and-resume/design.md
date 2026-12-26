@@ -151,9 +151,10 @@ The display can be late by one timer period of `export` (1 minute) or `page` (5 
 No container gets a new credential or a writable path. Root on the host can pause and
 resume. A compromised `apply` container cannot change the state.
 
-No host run exists. The `StateDirectory` creation, the read-only mount and the
-`systemctl show` check are not proven before the pilot. On a host with SELinux enforcing, the
-mount needs the shared label, as the deployment TOML does.
+The pilot on one host proved the `StateDirectory` creation, the read-only mount and that
+`pause` accepts a unit with the mount. It did not prove the refusal for an old unit, because
+the program and the units were installed together; only unit tests cover that refusal. On a host with SELinux enforcing, the mount needs the
+shared label, as the deployment TOML does.
 
 ## Open questions
 

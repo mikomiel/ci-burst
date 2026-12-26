@@ -655,3 +655,10 @@ An operator who runs `export` outside the unit MUST pass a `--state-file` in a d
 #### Scenario: An option names another file beside the ledger
 - **WHEN** an output option names a file in the directory of the ledger that is not one of its files
 - **THEN** the command accepts it
+
+### Requirement: Console grant covers owned instances only
+The shipped example scaler policy MUST allow `ec2:GetConsoleOutput` only on an instance whose `ci-burst:managed` tag is `true` and whose `ci-burst:deployment` tag equals the deployment name.
+
+#### Scenario: An instance without the deployment's tags
+- **WHEN** the scaler identity asks for the console of an instance that lacks either tag value
+- **THEN** the shipped policy does not allow the read

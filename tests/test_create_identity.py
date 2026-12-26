@@ -60,9 +60,10 @@ class CreateIdentityTests(unittest.TestCase):
                      "Resource": f"arn:aws:ec2:eu-north-1:{account}:instance/*"}
         (self.root / "policy.json").write_text(json.dumps({"Statement": [statement]}))
 
-    def run_script(self, *last, user="builder", policy=None, directory="/etc/ci-burst/aws-image"):
+    def run_script(self, *last, user="builder", policy=None, host="host",
+                   directory="/etc/ci-burst/aws-image"):
         environment = {**os.environ, "PATH": f"{self.root}:{os.environ['PATH']}", "STUB_DIR": str(self.root)}
-        command = [DEPLOY / "create-identity.sh", user, policy or self.root / "policy.json", "host", directory, *last]
+        command = [DEPLOY / "create-identity.sh", user, policy or self.root / "policy.json", host, directory, *last]
         result = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=30)
         self.assertNotIn("unexpected", result.stderr)
         self.assertNotIn(MARKER, result.stdout + result.stderr + (self.root / "calls").read_text())
@@ -83,6 +84,18 @@ class CreateIdentityTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Allow S: ec2:RunInstances", result.stdout)
         self.assertEqual(self.left(), set())
+
+    def test_digits_in_a_longer_resource_id_are_not_an_account(self):
+        path = self.root / "policy.json"
+        path.write_text(path.read_text().replace("instance/*", "instance/i-444455556666abcde"))
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_it_refuses_an_ssh_host_that_starts_with_a_hyphen(self):
+        result = self.run_script("apply", host="-host")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("the SSH host", result.stderr)
+        self.assertEqual((self.root / "calls").read_text(), "")
 
     def test_it_refuses_before_the_first_change(self):
         def put(name, text=""):

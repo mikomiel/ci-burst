@@ -62,6 +62,7 @@ stops a run.
 import contextlib
 import fcntl
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -1353,7 +1354,7 @@ def _events_for(instance, record, now, deployment):
 
 
 def refuse_outputs(config, outputs):
-    """Refuse an output that is a directory, the configuration or a file of the ledger.
+    """Refuse directories, protected inputs and files shared by output options.
 
     The directory of the ledger is not refused: the shipped unit writes there.
     """
@@ -1368,6 +1369,9 @@ def refuse_outputs(config, outputs):
             raise Refusal("OUTPUT_REFUSED", f"{option} is a directory")
         if any(_same_file(path, other) for other in inputs):
             raise Refusal("OUTPUT_REFUSED", f"{option} is the configuration or a file of the ledger")
+    for (first, path), (second, other) in itertools.combinations(outputs.items(), 2):
+        if _same_file(path, other):
+            raise Refusal("OUTPUT_REFUSED", f"{first} and {second} name the same file")
 
 
 def _same_file(first, second):

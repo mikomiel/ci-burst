@@ -24,7 +24,7 @@ Placeholders use `example` values. Replace every one with your own.
 | `eu-central-1` / `eu-central-1a` | your Region and availability zone |
 | `forgejo.example.com` | your Forgejo hostname |
 | `owner/repository` | the repository whose jobs the runner may take |
-| `cloud-ci` | the label of any cloud worker, in the bootstrap's `--labels` and `[worker].labels` |
+| `cloud-ci` | the label of any cloud worker, in `[worker].labels` and, filled in from there, in the bootstrap's `--labels` |
 | `vpc-...`, `subnet-...`, `sg-...`, `ami-...` | your network and image ids |
 
 ## Threat model
@@ -281,8 +281,8 @@ history recorded in the image directory describe the maintainers' deployment,
 not a prerequisite for yours; an independent operator supplies a base image and
 `RUFF_VERSION` and records the result with their own deployment. The bootstrap
 file here is the source of the recorded deployment's template user data. Only
-the Forgejo URL is a placeholder; if your deployment needs other values, fork it
-and publish your own version (see [Worker bootstrap](#worker-bootstrap)).
+the Forgejo URL and the labels are placeholders; if your deployment needs other
+values changed, fork it and publish your own version (see [Worker bootstrap](#worker-bootstrap)).
 
 An optional warm-cache layer, added on top of this image so jobs do not download
 their packages on every worker, is described in [warm-image.md](warm-image.md).
@@ -291,7 +291,7 @@ their packages on every worker, is described in [warm-image.md](warm-image.md).
 
 User data (no secret in it). The bootstrap is the repository-owned file
 [`deploy/runner/bootstrap.sh`](../deploy/runner/bootstrap.sh). With the Forgejo
-URL filled in, it is the bytes published as the recorded deployment's template
+URL and the labels filled in, it is the bytes published as the recorded deployment's template
 version. The byte hash pinned in
 [`tests/test_runner_bootstrap.py`](../tests/test_runner_bootstrap.py) describes
 the repository file only; it does not describe or validate a version you
@@ -301,30 +301,43 @@ blocks the metadata service for every account except root, polls for a task duri
 bounded claim window ([The claim window](#the-claim-window)), runs at most one job
 and always terminates the instance.
 
-The file has one placeholder, `${FORGEJO_BASE_URL:?}`, for the Forgejo URL. The
-publish command replaces it with `[forgejo].base_url` of the deployment TOML, so
-the workers use the same URL as the controller. If it is not replaced, the shell
-ends the bootstrap before the registration and the worker shuts down.
+The file has two placeholders. The publish command replaces them with values of the
+deployment TOML, so the workers and the controller use the same ones. If one is not
+replaced, the shell ends the bootstrap before the registration and the worker shuts
+down.
 
-The labels and the parameter name are literal in the file. That is deliberate: a
-deployment that needs different values edits the file, publishes a new template
+| Placeholder | Value |
+| --- | --- |
+| `${FORGEJO_BASE_URL:?}` | `[forgejo].base_url` |
+| `${WORKER_LABELS:?}` | the items of `[worker].labels`, joined with commas, without quotes or spaces |
+
+`[worker].labels` is the only owner of the labels. Write each item there in the form
+that the runner registers, `name:host`. Nothing adds the executor `:host` later: the
+publish command and `check-prerequisites` use the items as they are, and the
+controller removes the executor when it compares the names with a job. For
+`labels = ["cloud-ci:host", "aws:host"]`, the value is `cloud-ci:host,aws:host`.
+
+The parameter name is literal in the file. That is deliberate: a
+deployment that needs a different value edits the file, publishes a new template
 version and bumps `launch_template_version`. Editing and publishing your own
 version is the independence path: that fork is your own artefact, with its own
 validation and versioning, and this repository does not maintain a second copy of
 it. Publishing:
 
 ```sh
-USER_DATA=$(sed 's|${FORGEJO_BASE_URL:?}|<base_url>|' deploy/runner/bootstrap.sh | base64 -w0)
+USER_DATA=$(sed 's|${FORGEJO_BASE_URL:?}|<base_url>|; s|${WORKER_LABELS:?}|<labels>|' deploy/runner/bootstrap.sh | base64 -w0)
 aws ec2 create-launch-template-version --launch-template-name <template> \
   --source-version <current> \
   --launch-template-data "{\"UserData\":\"$USER_DATA\"}"
 ```
 
 Then set the new number in the deployment TOML. `check-prerequisites` fills
-`[forgejo].base_url` into this file, compares the result with the pinned
-version's user data and reports drift when they differ. A merged edit that was
-never published, a placeholder that was not replaced and another URL do not pass
-unnoticed. An approved version is never edited in place
+`[forgejo].base_url` and `[worker].labels` into this file, compares the result with
+the pinned version's user data and reports drift when they differ. A merged edit that
+was never published, a placeholder that was not replaced, another URL and other labels
+do not pass unnoticed. The order of the labels counts, because the comparison is by
+byte. When only the order differs, put `[worker].labels` in the published order. The
+order has no other effect, and no new template version is necessary. An approved version is never edited in place
 ([contracts.md § Worker image and launch template](contracts.md#worker-image-and-launch-template)
 owns that rule).
 
@@ -638,7 +651,8 @@ terminated instance before it replaces the pin.
 
 ### Labels choose an executor
 
-The bootstrap is the single owner of the advertised label set.
+`[worker].labels` is the owner of the advertised label set
+([Worker bootstrap](#worker-bootstrap)).
 [contracts.md § The routing decision](contracts.md#the-routing-decision) gives
 the meaning of each label. Each one has the runner's `name:executor` form:
 
@@ -655,8 +669,9 @@ the meaning of each label. Each one has the runner's `name:executor` form:
   add a label, keep `:host` or provide a working Docker socket in the image.
 
 The controller routes on its own configuration, not on what a worker advertises,
-so `[worker].labels` must list the same set including the architecture label, or
-the burst is not eligible for jobs that require it.
+so `[worker].labels` must include the architecture label, or the burst is not
+eligible for jobs that require it. Publish a new template version when you change
+that list.
 
 Every advertised label is a routing claim rather than evidence of capability,
 and it must be qualified against the actual image and machine before a job

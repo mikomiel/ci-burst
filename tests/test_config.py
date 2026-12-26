@@ -312,6 +312,19 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaises(ConfigRefusal):
             load(path)
 
+    def test_refuses_a_label_that_is_not_plain_text_for_the_worker_bootstrap(self):
+        # The labels are filled into a root shell script and joined with commas.
+        for character in " \t\n,;&|<>$`\"'\\(){}[]*?!#~=%":
+            for label in (f"example{character}:host", f"example:host{character}"):
+                with self.subTest(label=label):
+                    path = write_config(self.root, config={"worker": {"labels": [label]}})
+                    with self.assertRaises(ConfigRefusal):
+                        load(path)
+
+    def test_keeps_the_order_of_the_labels(self):
+        path = write_config(self.root, config={"worker": {"labels": ["b:host", "a:host"]}})
+        self.assertEqual(load(path).worker.labels, ("b:host", "a:host"))
+
     def test_refuses_missing_required_limit(self):
         path = write_config(self.root)
         text = path.read_text()

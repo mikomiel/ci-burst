@@ -55,6 +55,8 @@ type and the batch rotates across every eligible candidate.
 Each worker starts at the first pool in its rotation whose quote is
 still fresh, records the earlier pools as `skipped` (`spot_price_stale`), and
 walks its own pool order only on a definite capacity rejection.
+A pool rejected for capacity is left out for the rest of that pass, so later
+workers rotate over the remaining pools and the next pass tries it again.
 
 The worker contract stays one job per worker. An idle worker polls for a task
 during its claim window, then prints `STEP claim-timeout`, shuts down and

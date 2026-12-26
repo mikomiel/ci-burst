@@ -9,6 +9,19 @@ The version, this file and the release tag are maintained by
 conventional commits on `main`; [CONTRIBUTING.md](CONTRIBUTING.md#releases)
 owns the release boundary. Do not edit a released section by hand.
 
+## [0.25.0](https://github.com/mikomiel/ci-burst/compare/v0.24.3...v0.25.0) (2026-12-26)
+
+
+### Added
+
+* **export:** publish whether the router runs ([#437](https://github.com/mikomiel/ci-burst/issues/437)) ([b6de950](https://github.com/mikomiel/ci-burst/commit/b6de950f9b4008df05da9d6a0bd37358337c8127))
+
+
+### Fixed
+
+* **aws:** classify the c8g and r8g families as non-burstable ([#433](https://github.com/mikomiel/ci-burst/issues/433)) ([387d74c](https://github.com/mikomiel/ci-burst/commit/387d74c8ff559bcee8302bb893f3d8b2af7c9393))
+* **config:** limit the values that are filled into the bootstrap ([#436](https://github.com/mikomiel/ci-burst/issues/436)) ([4353331](https://github.com/mikomiel/ci-burst/commit/4353331186760d269f74c1872a0657d9fa315ca8))
+
 ## [0.24.3](https://github.com/mikomiel/ci-burst/compare/v0.24.2...v0.24.3) (2026-12-26)
 
 

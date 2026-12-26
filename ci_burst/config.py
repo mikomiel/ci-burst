@@ -42,6 +42,10 @@ _DEPLOYMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
 _REPOSITORY = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 _REGION = re.compile(r"^[a-z]{2}(-[a-z]+)+-\d$")
 _LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$")
+#: ``https``, a host name, IPv4 or bracketed IPv6 address, an optional port and an optional path.
+_BASE_URL = re.compile(
+    r"https://(?:[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?(?:/[A-Za-z0-9._~-]+)*"
+)
 _ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
 _TEMPLATE_NAME = re.compile(r"^[A-Za-z0-9()\\./_ -]{3,128}$")
 #: EC2 subnet identifiers are ``subnet-`` followed by exactly 8 or 17
@@ -67,6 +71,10 @@ _MAX_INSTANCE_TYPES = 4
 #: The worker's own lifetime. ``deploy/runner/bootstrap.sh`` arms its shutdown with this literal and ends
 #: its job earlier; a test compares the two. ``apply`` admits only under it (``Config.require_worker_lifetime``, #138).
 WORKER_LIFETIME_SECONDS = 3600
+
+#: EC2 takes 16384 bytes of user data and ``deploy/runner/bootstrap.sh`` uses most of them. This bounds what is
+#: filled into it, the URL and the comma-joined labels, and leaves the script room to grow; a test compares them.
+MAX_BOOTSTRAP_VALUE_BYTES = 256
 
 #: The queue-wait record, beside the scaling ledger (``Controller._queue_wait`` owns its format). The ledger may
 #: not have this name while ``controller.min_queue_wait_seconds`` is above zero: ``apply`` would replace it.
@@ -282,8 +290,12 @@ def _money(table, key, where, *, required=True):
 
 def _https_url(table, where):
     value = _string(table, "base_url", where)
-    if not value.startswith("https://") or value.endswith("/"):
-        _fail(f"{where}.base_url", "must be an https URL without a trailing slash")
+    if not _BASE_URL.fullmatch(value):
+        _fail(
+            f"{where}.base_url",
+            "must be an https URL of a host, an optional port and an optional path (letters, digits and ._~- "
+            "between slashes), without a trailing slash",
+        )
     return value
 
 
@@ -521,6 +533,13 @@ def load(path):
 
     worker_table = _table(raw.get("worker", {}), "worker", ("labels",))
     worker = WorkerConfig(labels=_labels(worker_table, "worker"))
+
+    if len(forgejo.base_url) + len(",".join(worker.labels)) > MAX_BOOTSTRAP_VALUE_BYTES:
+        _fail(
+            "worker.labels",
+            f"joined with commas, plus forgejo.base_url, must be at most {MAX_BOOTSTRAP_VALUE_BYTES} bytes, "
+            "because both are filled into the worker user data",
+        )
 
     aws_table = _table(
         raw.get("aws", {}),

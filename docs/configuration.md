@@ -55,6 +55,12 @@ a `controller` value that is not an integer in its range above, a
 malformed zone-candidate list (`ZONE_CANDIDATES_INVALID`) and a malformed
 instance-type list (`INSTANCE_TYPES_INVALID`) are refused.
 
+`forgejo.base_url` is `https://`, a host name, IPv4 or bracketed IPv6 address, an
+optional port and an optional path. The path takes letters, digits and `._~-` between
+slashes, without a trailing slash. The publish command fills this URL and the labels into
+the worker user data, which has a size limit in EC2. So `forgejo.base_url` and the
+`worker.labels` joined with commas can have at most 256 bytes together.
+
 `controller.claim_grace_seconds` is how long a recent launch covers one waiting job
 ([Claim grace](admission.md#claim-grace)), so a job that arrives within this time can
 wait for that worker. To choose it, read `<seconds>` in the `STEP register up=<seconds>s`

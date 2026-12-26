@@ -1,9 +1,10 @@
+import json
 import re
 import tempfile
 import unittest
 from pathlib import Path
 
-from ci_burst.config import WORKER_LIFETIME_SECONDS, load
+from ci_burst.config import MAX_BOOTSTRAP_VALUE_BYTES, WORKER_LIFETIME_SECONDS, load
 from ci_burst.errors import ConfigRefusal
 
 from support import write_config
@@ -291,6 +292,63 @@ class ConfigTests(unittest.TestCase):
         path = write_config(self.root, config={"forgejo": {"base_url": "http://forgejo.example"}})
         with self.assertRaises(ConfigRefusal):
             load(path)
+
+    def test_accepts_ordinary_forgejo_urls(self):
+        for url in (
+            "https://forgejo.example",
+            "https://Forge-1.example.com:8443",
+            "https://forge_host:3000/git",
+            "https://192.0.2.10/code/forgejo_v17.0~1",
+            "https://[2001:db8::10]:8443/git",
+        ):
+            with self.subTest(url=url):
+                path = write_config(self.root, config={"forgejo": {"base_url": url}})
+                self.assertEqual(load(path).forgejo.base_url, url)
+
+    def test_refuses_a_forgejo_url_outside_scheme_host_port_and_path(self):
+        refused = [f"https://forgejo.example/a{character}b" for character in " \t\n,;&|<>$`\"'\\(){}[]*?!#=%@:+^"]
+        refused += [
+            "https://",
+            "https:///git",
+            "https://:443",
+            "https://forgejo.example:",
+            "https://forgejo.example:port",
+            "https://user@forgejo.example",
+            "https://forgejo.example?page=1",
+            "https://forgejo.example//git",
+            "https://forgejo.example/git/",
+            "HTTPS://forgejo.example",
+        ]
+        for url in refused:
+            with self.subTest(url=url):
+                # The test renderer does not escape, so the TOML string is written here.
+                path = write_config(self.root)
+                path.write_text(path.read_text().replace('"https://forgejo.example"', json.dumps(url)))
+                with self.assertRaises(ConfigRefusal) as raised:
+                    load(path)
+                self.assertIn("forgejo.base_url", raised.exception.detail)
+
+    def test_values_at_the_bootstrap_limit_fit_the_ec2_user_data_limit(self):
+        url = "https://forgejo.example"
+        # Three labels and two commas fill what the URL leaves.
+        labels = ["a" * 100, "b" * 100, "c" * (MAX_BOOTSTRAP_VALUE_BYTES - len(url) - 202)]
+        config = load(write_config(self.root, config={"worker": {"labels": labels}}))
+        joined = ",".join(config.worker.labels)
+        self.assertEqual(len(config.forgejo.base_url + joined), MAX_BOOTSTRAP_VALUE_BYTES)
+        script = (Path(__file__).resolve().parents[1] / "deploy" / "runner" / "bootstrap.sh").read_bytes()
+        for placeholder, value in ((b"${FORGEJO_BASE_URL:?}", url), (b"${WORKER_LABELS:?}", joined)):
+            self.assertEqual(script.count(placeholder), 1)
+            script = script.replace(placeholder, value.encode())
+        # EC2 limits user data to 16384 bytes before base64.
+        self.assertLessEqual(len(script), 16384)
+
+    def test_refuses_values_above_the_bootstrap_limit(self):
+        url = "https://forgejo.example"
+        labels = ["a" * 100, "b" * 100, "c" * (MAX_BOOTSTRAP_VALUE_BYTES - len(url) - 201)]
+        path = write_config(self.root, config={"worker": {"labels": labels}})
+        with self.assertRaises(ConfigRefusal) as raised:
+            load(path)
+        self.assertIn(f"at most {MAX_BOOTSTRAP_VALUE_BYTES} bytes", raised.exception.detail)
 
     def test_refuses_unknown_contract(self):
         path = write_config(self.root, config={"forgejo": {"contract": "unknown"}})

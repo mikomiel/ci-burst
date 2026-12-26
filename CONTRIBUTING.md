@@ -89,7 +89,8 @@ capability-spec files. A person merges everything else, such as `ci_burst/`,
 `docs/`, `tests/`, `.github/`, workflows, scripts, agent instructions and
 dependency or packaging files. That is the intended scope, not a gap. Unknown
 paths are not implicitly safe. A rename counts with both its names, and an incomplete file
-list is a refusal. New ordinary areas require a reviewed policy
+list is a refusal. A person also merges every pull request from a fork, whatever it
+changes. New ordinary areas require a reviewed policy
 change and tests.
 
 The publisher and merger run only trusted default-branch definitions. Neither

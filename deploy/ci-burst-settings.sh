@@ -14,7 +14,7 @@ umask 077
 
 fail() { printf 'ci-burst-settings: %s; nothing was changed\n' "$*" >&2; exit 2; }
 
-config=$(realpath -e -- "${CI_BURST_CONFIG:-/etc/ci-burst/deployment.toml}")
+config=$(realpath -e -- "${CI_BURST_CONFIG:-/etc/ci-burst/deployment.toml}") || fail 'cannot find the configuration file'
 mounted=/etc/ci-burst/deployment.toml
 
 apply=

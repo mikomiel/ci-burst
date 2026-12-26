@@ -294,6 +294,8 @@ Known residual cases:
   records to later runs.
 - Only the shipped first-boot script prints the markers. Workers of another
   script are no evidence, and the hold never trips for them.
+- A marker that is cut, or that starts in the middle of another writer's line, is
+  lost ([marker rule](observation.md#worker-evidence)).
 - `export` bounds the record by its seven-day retention and not by size. The
   reader accepts at most 16 MiB, which holds about 13,000 to 23,000 instances.
   A fleet that launches more than about 77 to 138 workers per hour for seven

@@ -261,10 +261,11 @@ Accepted risk, stated plainly:
   workloads that should only ever run on cloud capacity;
 - a label change on a running deployment is a coordinated change, not one edit.
   A label that the controller counts and a worker does not register commits cost
-  to a job that the worker cannot take. To add a label, publish a template
-  version filled with the new list and canary it. The operator then puts the same
-  list in `[worker].labels` and moves every configured pin, also a pin of one zone,
-  in one edit. The pins move by hand, because
+  to a job that the worker cannot take. To add a label, give each pinned template
+  version, also one pinned by a single zone candidate, a new version filled with
+  the new list, and canary each new version. The operator then puts the same list
+  in `[worker].labels` and moves every pin to its new version in one edit. The
+  pins move by hand, because
   [`promote`](warm-image.md#canary-and-cutover) refuses a bootstrap change. Only then
   use the label in `runs-on`. To remove a label, first stop its use in `runs-on`,
   then do the same steps with the shorter list.

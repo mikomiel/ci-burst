@@ -98,7 +98,6 @@ set -euo pipefail
 CIDR_FILE="${CI_BURST_ROUTER_CIDR_FILE:-/etc/ci-burst-router/worker-cidrs}"
 IFACE=$(ip route show default | awk '{print $5; exit}')
 [ -n "${IFACE}" ] || { echo "no default interface" >&2; exit 1; }
-sysctl -q -w net.ipv4.ip_forward=1
 # -C and -A take the chain immediately, so the table selector comes first.
 ensure_rule() {
   local table="$1"
@@ -110,12 +109,15 @@ while read -r cidr; do
   [ -n "${cidr}" ] || continue
   ensure_rule nat POSTROUTING -s "${cidr}" -o "${IFACE}" -j MASQUERADE
   ensure_rule filter FORWARD -s "${cidr}" -o "${IFACE}" -j ACCEPT
-  if ip link show wg0 >/dev/null 2>&1; then
-    ensure_rule nat POSTROUTING -s "${cidr}" -o wg0 -j MASQUERADE
-    ensure_rule filter FORWARD -s "${cidr}" -o wg0 -j ACCEPT
-  fi
+  # iptables matches the name, so a tunnel that starts later has its rules.
+  ensure_rule nat POSTROUTING -s "${cidr}" -o wg0 -j MASQUERADE
+  ensure_rule filter FORWARD -s "${cidr}" -o wg0 -j ACCEPT
 done < "${CIDR_FILE}"
+iptables -P FORWARD DROP
 iptables -t nat -S POSTROUTING
+# Last, and only here: a failure above leaves a booting router that forwards
+# nothing, not one that forwards everything.
+sysctl -q -w net.ipv4.ip_forward=1
 FORWARD
 chmod 0755 "${FORWARD}"
 
@@ -135,7 +137,6 @@ ExecStart=/usr/local/sbin/ci-burst-router-forward
 WantedBy=multi-user.target
 UNIT
 chmod 0644 "${UNIT}"
-printf 'net.ipv4.ip_forward=1\n' > /etc/sysctl.d/90-ci-burst-router.conf
 
 echo "STEP enable"
 if [ -s "${WG_FILE}" ]; then

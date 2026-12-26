@@ -17,11 +17,16 @@ python -m ci_burst export --config deployment.toml --state-file PATH \
 `worker-events.ndjson` in `<ledger directory>/export/`: the unit's files.
 A run also keeps the [configuration history](panel.md) beside the state file.
 
-`export` refuses (`OUTPUT_REFUSED`, exit 2), before it reads the ledger or the
-provider or writes a file, when `--metrics-file`, `--events-file` or
-`--state-file` is a directory, the configuration file, the ledger, or its
-`-wal`, `-shm`, `-journal` or `.lock` file. A symbolic or hard link to one of
-them is refused too. Other files in the ledger directory are accepted.
+`export` refuses (`OUTPUT_REFUSED`, exit 2) before it reads the ledger or the
+provider or writes a file if either condition holds:
+
+- `--metrics-file`, `--events-file` or `--state-file` names a directory, the
+  configuration file, the ledger, or its `-wal`, `-shm`, `-journal` or `.lock` file.
+- Two output options name the same file. The message names both options.
+  Choose separate paths and retry. Check the defaults above if you omit an option.
+
+Both checks follow symbolic and hard links. Distinct files beside the ledger
+are allowed.
 
 **One writer.** A set of export files (the record, the configuration history, the
 event file, the metrics textfile and the collector file that the unit publishes it to) has one writer:
@@ -68,6 +73,10 @@ from them and the job result stays with Forgejo. No console text is published: a
 failure line contributes its kind only. The console is not a trusted channel, and
 truncation is not redaction — read the raw line with the provider CLI when you
 need it.
+
+A marker counts only at the start of a console line, or directly after the
+cloud-init prefix. Only a line feed ends a line. The same text later in a line is
+ignored, so a marker that starts in the middle of another writer's line is lost.
 
 The shipped step names are `mount-options`, `register`, `claim-timeout` and `job`.
 `claim-timeout` is the expected end of a worker that took no job. The bootstrap

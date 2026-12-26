@@ -201,6 +201,70 @@ class ParseConsoleTests(unittest.TestCase):
         self.assertEqual(facts.steps.count("register"), 1)
         self.assertEqual(facts.exit_code, 0)
 
+    #: One line per marker kind, and the fact that it sets.
+    MARKERS = (
+        ("STEP register up=12s", "steps", ("register",)),
+        ("STEP register", "steps", ("register",)),
+        ("bootstrap exiting rc=7", "exit_code", 7),
+        ("bootstrap one-job failed rc=42", "job_process", ("failed", 42)),
+        (
+            "bootstrap spot-interruption action=stop host=ip-10-0-0-1 runner=unknown",
+            "spot_interruption",
+            ("stop", "ip-10-0-0-1", None),
+        ),
+    )
+
+    def test_a_marker_counts_after_each_known_console_prefix(self):
+        for prefix in (
+            "",
+            "cloud-init[400]: ",
+            "[   10.7] cloud-init[400]: ",
+            "ip-10-0-0-1 login: [   10.7] cloud-init[400]: ",
+            "\x1b[6n\x1b[32766;32766H[   10.7] cloud-init[400]: ",
+            # The other writer had not ended its line when cloud-init wrote its copy.
+            "other te[   10.7] cloud-init[400]: ",
+        ):
+            for marker, field, value in self.MARKERS:
+                with self.subTest(prefix=prefix, marker=marker):
+                    self.assertEqual(getattr(parse_console(prefix + marker), field), value)
+
+    def test_a_marker_counts_when_the_other_writer_continues_its_line(self):
+        for marker, field, value in self.MARKERS:
+            with self.subTest(marker=marker):
+                facts = parse_console(f"{marker} [   10.7] cloud-init[400]: STEP job")
+                self.assertEqual(getattr(facts, field), value)
+
+    def test_marker_text_later_in_a_line_is_not_a_marker(self):
+        for prefix in (
+            "other text ",
+            'time="2026-01-01T00:00:00Z" level=info msg="',
+            "[   10.7] cloud-init[400]: other text ",
+            "[   10.7] other[400]: ",
+            "  | ",
+            "[   10.7] cloud-init[400]:   | ",
+            "  | [   10.7] cloud-init[400]: ",
+        ):
+            for marker, _, _ in self.MARKERS:
+                with self.subTest(prefix=prefix, marker=marker):
+                    self.assertEqual(parse_console(prefix + marker), parse_console(""))
+
+    def test_only_a_line_feed_ends_a_line(self):
+        for separator in "\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029":
+            for marker, _, _ in self.MARKERS:
+                with self.subTest(separator=separator, marker=marker):
+                    text = f"  | job output{separator}{marker}\n"
+                    self.assertEqual(parse_console(text), parse_console(""))
+        for marker, field, value in self.MARKERS:
+            with self.subTest(marker=marker):
+                facts = parse_console(f"  | job output\r\n{marker}\r\n")
+                self.assertEqual(getattr(facts, field), value)
+
+    def test_a_failure_is_classified_anywhere_in_a_line(self):
+        for prefix in ("", "  | ", "other text ", "[   10.7] cloud-init[400]: "):
+            with self.subTest(prefix=prefix):
+                facts = parse_console(f"{prefix}level=error msg=synthetic")
+                self.assertEqual(facts.errors, ("runner_error",))
+
     def test_ping_failure_names_the_kind_and_publishes_no_line(self):
         facts = parse_console(FAILED_PING)
         self.assertEqual(facts.errors, ("forgejo_ping",))
@@ -4041,7 +4105,7 @@ class ExportCliTests(unittest.TestCase):
 
 
 class ExportOutputPathTests(unittest.TestCase):
-    """An output option that names an input of the run, or a directory, refuses the run."""
+    """Unsafe output paths stop the run before any work."""
 
     def setUp(self):
         self._directory = tempfile.TemporaryDirectory()
@@ -4087,6 +4151,62 @@ class ExportOutputPathTests(unittest.TestCase):
                     self.assertIn(option, result["error"]["detail"])
                     self.assertEqual(aws.calls, [])
                     self.assertEqual(self.tree(), before)
+
+    def assert_output_conflict(self, first, second, **paths):
+        before = self.tree()
+        args = []
+        for name, path in paths.items():
+            args.extend((f"--{name}-file", str(path)))
+        code, result, aws = self.run_cli(*args)
+        self.assertEqual(code, 2)
+        self.assertEqual(result["error"]["reason"], "OUTPUT_REFUSED")
+        self.assertIn(first, result["error"]["detail"])
+        self.assertIn(second, result["error"]["detail"])
+        self.assertEqual(aws.calls, [])
+        self.assertEqual(self.tree(), before)
+
+    def test_metrics_cannot_replace_the_record(self):
+        record = self.root / "record"
+        record.write_bytes(b"saved record")
+        self.assert_output_conflict(
+            "--metrics-file", "--state-file", metrics=record, state=record
+        )
+
+    def test_metrics_cannot_replace_the_default_record_before_it_exists(self):
+        self.assert_output_conflict(
+            "--metrics-file", "--state-file", metrics=default_record_path(self.database)
+        )
+
+    def test_relative_events_path_cannot_name_the_metrics_file(self):
+        metrics = self.root / "metrics"
+        self.assert_output_conflict(
+            "--metrics-file",
+            "--events-file",
+            metrics=metrics,
+            events=os.path.relpath(metrics),
+        )
+
+    def test_events_cannot_link_to_the_record(self):
+        record = self.root / "record"
+        record.touch()
+        events = self.root / "events"
+        events.symlink_to(record)
+        self.assert_output_conflict(
+            "--events-file",
+            "--state-file",
+            metrics=self.root / "metrics",
+            events=events,
+            state=record,
+        )
+
+    def test_metrics_cannot_be_a_hard_link_to_the_record(self):
+        record = self.root / "record"
+        record.touch()
+        metrics = self.root / "metrics"
+        os.link(record, metrics)
+        self.assert_output_conflict(
+            "--metrics-file", "--state-file", metrics=metrics, state=record
+        )
 
     def test_an_empty_metrics_path_is_refused(self):
         code, result, aws = self.run_cli("--metrics-file", "")

@@ -62,6 +62,7 @@ stops a run.
 import contextlib
 import fcntl
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -192,15 +193,21 @@ ERROR_RULES = (
 #: it as well: a record is not a trusted input, and a kind is published.
 KNOWN_ERROR_KINDS = frozenset(kind for kind, _ in ERROR_RULES)
 
-STEP_PATTERN = re.compile(r"\bSTEP ([a-z][a-z0-9-]{0,31})\b")
-EXIT_PATTERN = re.compile(r"\bbootstrap exiting rc=(\d{1,3})\b")
+#: What may stand in front of a marker: nothing, or the cloud-init prefix of the
+#: console copy. Text of another writer that did not end its line may stand before
+#: the timestamp. A "|" there is the frame of consumer output, as in the image build.
+#: Lazy, so the first marker of a line wins over a copy that follows on that line.
+CONSOLE_PREFIX = r"^(?:(?:[^|]*?\[ *[0-9.]+\] )?cloud-init(?:\[[0-9]+\])?: )??"
+
+STEP_PATTERN = re.compile(CONSOLE_PREFIX + r"STEP ([a-z][a-z0-9-]{0,31})\b")
+EXIT_PATTERN = re.compile(CONSOLE_PREFIX + r"bootstrap exiting rc=(\d{1,3})\b")
 
 #: The bootstrap's own one-job process marker, matched before ``EXIT_PATTERN``.
 #: It reports the runner process's outcome, never the Forgejo job's result: a
 #: runner may exit 0 after a job that failed, and the job result stays with
 #: Forgejo. ``completed`` is status 0, a timeout is the kernel's 124 or 137,
 #: and every other status is a failure.
-ONE_JOB_PATTERN = re.compile(r"\bbootstrap one-job (completed|failed|timeout) rc=(\d{1,3})\b")
+ONE_JOB_PATTERN = re.compile(CONSOLE_PREFIX + r"bootstrap one-job (completed|failed|timeout) rc=(\d{1,3})\b")
 ONE_JOB_OUTCOMES = frozenset({"completed", "failed", "timeout"})
 ONE_JOB_TIMEOUT_CODES = frozenset({124, 137})
 
@@ -239,7 +246,7 @@ JOB_PROCESS_IDENTITIES = frozenset(
 #: could not capture one. Every value is validated before it is published, and
 #: the marker contributes no other console text.
 SPOT_PATTERN = re.compile(
-    r"\bbootstrap spot-interruption action=([a-z]{1,12}) "
+    CONSOLE_PREFIX + r"bootstrap spot-interruption action=([a-z]{1,12}) "
     r"host=([A-Za-z0-9][A-Za-z0-9.-]{0,63}) "
     r"runner=([0-9a-f-]{36}|unknown)(?=$|\s)"
 )
@@ -295,11 +302,13 @@ def parse_console(text):
 
     The first-boot script duplicates its output to the serial console, so every
     line typically appears twice; markers are deduplicated by name, never by
-    position.
+    position. A marker counts only at the start of a line, after the console
+    prefix. A failure is classified anywhere in a line.
     """
     steps, errors, exit_code, job_process = [], [], None, None
     spot_interruption = None
-    for raw_line in (text or "").splitlines():
+    # Not splitlines(): it also splits at `\r` and other characters that a job can print.
+    for raw_line in (text or "").split("\n"):
         line = raw_line.strip()
         if not line:
             continue
@@ -1353,7 +1362,7 @@ def _events_for(instance, record, now, deployment):
 
 
 def refuse_outputs(config, outputs):
-    """Refuse an output that is a directory, the configuration or a file of the ledger.
+    """Refuse directories, protected inputs and files shared by output options.
 
     The directory of the ledger is not refused: the shipped unit writes there.
     """
@@ -1368,6 +1377,9 @@ def refuse_outputs(config, outputs):
             raise Refusal("OUTPUT_REFUSED", f"{option} is a directory")
         if any(_same_file(path, other) for other in inputs):
             raise Refusal("OUTPUT_REFUSED", f"{option} is the configuration or a file of the ledger")
+    for (first, path), (second, other) in itertools.combinations(outputs.items(), 2):
+        if _same_file(path, other):
+            raise Refusal("OUTPUT_REFUSED", f"{first} and {second} name the same file")
 
 
 def _same_file(first, second):

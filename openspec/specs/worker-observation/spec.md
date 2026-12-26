@@ -646,15 +646,23 @@ An operator who runs `export` outside the unit MUST pass a `--state-file` in a d
 - **AND** the unit's history gets no record of that run
 
 ### Requirement: Export refuses an unsafe output path
-`export` MUST refuse with `OUTPUT_REFUSED` and exit code 2 when an output option names a directory, the configuration file, the ledger, or the `-wal`, `-shm`, `-journal` or `.lock` file of the ledger. It MUST name the option, and MUST refuse before it reads the ledger or the provider or writes a file. A symbolic or hard link counts as the file it leads to.
+`export` MUST refuse with `OUTPUT_REFUSED` and exit code 2 when an output option names a directory, the configuration file, the ledger, or the `-wal`, `-shm`, `-journal` or `.lock` file of the ledger. It MUST name the option, and MUST refuse before it reads the ledger or the provider or writes a file. It MUST also refuse with the same code and timing when two output options name the same file. In that case it MUST name both options. A symbolic or hard link counts as the file it leads to.
 
 #### Scenario: An option names the ledger
 - **WHEN** `--metrics-file`, `--events-file` or `--state-file` names the ledger or a link to it
 - **THEN** the command refuses and the ledger keeps its bytes
 
 #### Scenario: An option names another file beside the ledger
-- **WHEN** an output option names a file in the directory of the ledger that is not one of its files
+- **WHEN** the output paths are distinct and an output option names a file in the directory of the ledger that is not one of its files
 - **THEN** the command accepts it
+
+#### Scenario: Metrics would replace the record
+- **WHEN** `--metrics-file` and `--state-file` name the same file
+- **THEN** the command names both options and leaves the record unchanged
+
+#### Scenario: The operator corrects the paths
+- **WHEN** the operator retries with three distinct safe output paths
+- **THEN** the command accepts the paths
 
 ### Requirement: Console grant covers owned instances only
 The shipped example scaler policy MUST allow `ec2:GetConsoleOutput` only on an instance whose `ci-burst:managed` tag is `true` and whose `ci-burst:deployment` tag equals the deployment name.
@@ -662,3 +670,22 @@ The shipped example scaler policy MUST allow `ec2:GetConsoleOutput` only on an i
 #### Scenario: An instance without the deployment's tags
 - **WHEN** the scaler identity asks for the console of an instance that lacks either tag value
 - **THEN** the shipped policy does not allow the read
+
+### Requirement: A marker starts its console line
+The command MUST accept a marker only at the start of a console line or directly after the cloud-init prefix. Only a line feed MUST end a line. Other text MAY stand before the timestamp of that prefix, unless it contains `|`. The command MUST classify a failure anywhere in a line.
+
+#### Scenario: A marker after the cloud-init prefix
+- **WHEN** a line is `[   10.7] cloud-init[400]: STEP register`
+- **THEN** the command records the registration step
+
+#### Scenario: Marker text later in a line
+- **WHEN** a line has marker text after other text or after the frame `  | `
+- **THEN** the command records no marker from that line
+
+#### Scenario: Marker text after another control character
+- **WHEN** a framed line has marker text after a carriage return or a Unicode line separator
+- **THEN** the command records no marker from that line
+
+#### Scenario: A failure in a framed line
+- **WHEN** a line has the frame `  | ` and then a known failure text
+- **THEN** the command records the failure kind

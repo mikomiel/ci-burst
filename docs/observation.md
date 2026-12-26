@@ -523,7 +523,8 @@ which exits `1`), `apply`, `listed`, `tracked`, `candidates`, `would_delete`,
 leaves the state file alone. Two more refusals exit `2` before any request or write:
 a state file that resolves to the ledger, and `--apply` while `token_env` holds the
 same token as `forgejo.token_env`. A missing or unreadable state file starts every
-clock again (`state_reset: true`), which only delays a deletion. A link, a file that
+clock again, which only delays a deletion. `state_reset` is `true` only for an
+unreadable one. A link, a file that
 is not regular and a file above 16 MiB count as unreadable.
 
 When the job is off, delete a registration by hand in the repository's Actions

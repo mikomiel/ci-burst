@@ -72,6 +72,18 @@ Other limits:
 
 [Supported limits](docs/operations.md#supported-limits) lists more of them.
 
+## Project status and direction
+
+- The maintainer uses it for one Forgejo repository on AWS.
+- Releases are 0.x: configuration can change between releases. The
+  [changelog](CHANGELOG.md) marks breaking changes.
+- Current work is mostly about reliability and less setup work.
+- Other clouds and other forges are under discussion, not promised. See the
+  [open issues](https://github.com/mikomiel/ci-burst/issues).
+- To help, pick a
+  [good first issue](https://github.com/mikomiel/ci-burst/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
+  and read [CONTRIBUTING.md](CONTRIBUTING.md#your-first-pull-request).
+
 ## What you set up
 
 ci-burst creates none of these for you:

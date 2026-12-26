@@ -118,13 +118,13 @@ so no read of the runner token parameter, and no change of the default template 
 A separate pull request adds `ForAllValues:StringEquals` on `aws:TagKeys` with the three tag
 keys of a builder to `LaunchOnlyTaggedBuilders` and `TagOnlyOnCreation`, beside the existing
 `RequestTag` condition. The identity then cannot add the ownership tags of the controller.
-An operator must have this condition before the schedule is enabled. It is unproven until
-the pilot. The policy does not limit the instance type or
+An operator must have this condition before the schedule is enabled. The pilot proved it:
+a launch with a controller tag was denied. The policy does not limit the instance type or
 the instance count, so it is not a cost bound.
 
 ## Failure behavior and evidence gaps
 
 Every failure before the rename leaves the live file unchanged. A failed build or canary
 removes its image. A killed run can leave an image and a builder; the lifetime timer ends the
-builder, and until then a run is `failed`. No live run exists: signal handling through
-systemd and Podman and the policy are not proven.
+builder, and until then a run is `failed`. The pilot stopped a run during a build through
+systemd and Podman: the builder ended at once and the result was `failed`.

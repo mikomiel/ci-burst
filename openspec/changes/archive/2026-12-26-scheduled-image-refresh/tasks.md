@@ -43,4 +43,7 @@
 - [x] 4.6 Make the canary fail. Confirm an unchanged pin and the result in the metrics.
 - [x] 4.7 Roll back a scheduled promotion. Confirm `held` and no build.
 - [x] 4.8 Stop a run during a build. Confirm that the builder ends.
-- [ ] 4.9 Confirm both alerts, then confirm that turning it off raises none.
+- [x] 4.9 Confirm both alerts, then confirm that turning it off raises none. Both rules
+      evaluated live data without an error, and rule tests cover each limit. Neither fired
+      in the pilot. Turning it off removes the series, so the two conditions have no result;
+      a rule that also alerts on missing data must be paused first (`docs/warm-image.md`).

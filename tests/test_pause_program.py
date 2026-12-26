@@ -80,6 +80,20 @@ class PauseProgramTests(unittest.TestCase):
             self.assertEqual(program.STATE_DIR / program.STATE_NAME, pause.PAUSE_FILE)
         self.assertRegex((ROOT / "Dockerfile").read_text(), f"(?m)^LABEL {program.LABEL}=1$")
 
+    def test_for_z_on_python_310(self):
+        class LegacyDatetime(datetime):
+            @classmethod
+            def fromisoformat(cls, text):
+                if text.endswith("Z"):
+                    raise ValueError(text)
+                return super().fromisoformat(text)
+        until = at(3600).replace("+00:00", "Z")
+        with mock.patch.object(program, "datetime", LegacyDatetime):
+            result = program.end_time(until, NOW)
+
+        self.assertEqual(result, NOW + 3600)
+
+
     def test_the_reader_accepts_what_the_program_writes(self):
         previous = os.umask(0o077)
         self.addCleanup(os.umask, previous)

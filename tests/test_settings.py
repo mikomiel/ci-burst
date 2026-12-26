@@ -199,6 +199,13 @@ shift 3
         self.assertRegex(done.stderr, "image command.*Rollback.*nothing was changed")
         self.assertFalse(self.calls.exists())
 
+    def test_a_missing_configuration_file_fails_with_exit_2_and_no_podman_call(self):
+        self.path.unlink()
+        done = self.script(f"{WORKERS}=2")
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertIn("cannot find the configuration file; nothing was changed", done.stderr)
+        self.assertFalse(self.calls.exists())
+
     def test_an_option_that_prints_something_else_never_reaches_the_command(self):
         for option in ("--help", "-h", "--render", "--config=/x"):
             self.assertEqual(self.script("--apply", option, f"{WORKERS}=2").returncode, 2)

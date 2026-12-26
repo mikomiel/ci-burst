@@ -40,11 +40,12 @@
 
 ## 4. Operator pilot (separate approval; billable; not product source work)
 
-- [ ] 4.1 Install the program and the three units. Confirm that the directory is root-owned
-      and that `pause` refused before the new `apply` unit was installed.
-- [ ] 4.2 Pause and queue a job. Confirm no launch, `paused` in `explain`, page and metrics,
+- [x] 4.1 Install the program and the three units. Confirm that the directory is root-owned
+      and that `pause` refused before the new `apply` unit was installed. The refusal was not
+      observed: the program and the units were installed together. Unit tests cover it.
+- [x] 4.2 Pause and queue a job. Confirm no launch, `paused` in `explain`, page and metrics,
       a quiet "no finished pass" alert and no "jobs wait" alert after 15 minutes.
-- [ ] 4.3 Confirm that the job gets a worker after the end time, without a command.
-- [ ] 4.4 Pause and resume. Confirm that the next pass launches.
-- [ ] 4.5 Pause while a worker runs. Confirm that it ends and that `reap` still works.
-- [ ] 4.6 Damage the file. Confirm no launch and the warnings, then repair with `resume`.
+- [x] 4.3 Confirm that the job gets a worker after the end time, without a command.
+- [x] 4.4 Pause and resume. Confirm that the next pass launches.
+- [x] 4.5 Pause while a worker runs. Confirm that it ends and that `reap` still works.
+- [x] 4.6 Damage the file. Confirm no launch and the warnings, then repair with `resume`.

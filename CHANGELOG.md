@@ -9,6 +9,14 @@ The version, this file and the release tag are maintained by
 conventional commits on `main`; [CONTRIBUTING.md](CONTRIBUTING.md#releases)
 owns the release boundary. Do not edit a released section by hand.
 
+## [0.24.2](https://github.com/mikomiel/ci-burst/compare/v0.24.1...v0.24.2) (2026-12-26)
+
+
+### Fixed
+
+* accept a trailing Z in --until on Python 3.10 ([#412](https://github.com/mikomiel/ci-burst/issues/412)) ([e49581c](https://github.com/mikomiel/ci-burst/commit/e49581c25c8ead769b39332ae290b1ba40c07ca5))
+* **iam:** limit console reads to owned instances ([#417](https://github.com/mikomiel/ci-burst/issues/417)) ([b28a502](https://github.com/mikomiel/ci-burst/commit/b28a502c3b57a3332c1fd134e849a7ebfd36c2cc))
+
 ## [0.24.1](https://github.com/mikomiel/ci-burst/compare/v0.24.0...v0.24.1) (2026-12-25)
 
 

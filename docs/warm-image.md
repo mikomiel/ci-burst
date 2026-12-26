@@ -346,6 +346,9 @@ its lifetime timer ends it, and until then a run is `failed`.
   rm -f /var/lib/prometheus/node-exporter/ci-burst-image-refresh.prom
   ```
 
+  The last command removes the series, so the conditions below have no result. If your
+  monitoring also alerts on missing data, pause those rules first.
+
 #### Alerts
 
 Every series has the `deployment` label and the prefix `ci_burst_image_refresh_`.

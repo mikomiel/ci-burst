@@ -976,5 +976,76 @@ class PoolTests(MultiZoneCase):
         self.assertEqual(self.run_requests()[0]["InstanceType"], "t4g.small")
 
 
+class ExhaustedPoolTests(MultiZoneCase):
+    """A pool rejected for capacity leaves the batch for the rest of the pass."""
+
+    ZONES = ("eu-central-1a", "eu-central-1b", "eu-central-1c")
+    CAPACITY = ProviderRefusal("AWS_REFUSED", "InsufficientInstanceCapacity")
+
+    def batch(self, run_errors, *, demand, zones=2, aws=None):
+        candidates = tuple(
+            {"zone": zone, "subnet_id": f"subnet-0123456789abcdef{index}"}
+            for index, zone in enumerate(self.ZONES[:zones])
+        )
+        types = (aws or {}).get("instance_types", ["t4g.small"])
+        return self.build(
+            config=self.config(candidates, aws=aws, max_instances=4),
+            quotes={
+                (instance_type, zone): zone_quote(zone, 20_000, self.clock, instance_type=instance_type)
+                for instance_type in types
+                for zone in self.ZONES[:zones]
+            },
+            run_errors=run_errors,
+            observation=observation_demand(demand),
+        )
+
+    def run_zones(self):
+        return [run["Placement"]["AvailabilityZone"][-1] for run in self.run_requests()]
+
+    def test_the_batch_calls_an_exhausted_pool_once_and_the_next_pass_retries_it(self):
+        controller = self.batch({"eu-central-1a": self.CAPACITY}, demand=3)
+        result = controller.apply()
+        self.assertEqual(result["decision"], "launched")
+        self.assertEqual(self.run_zones(), ["a", "b", "b", "b"])
+        self.assertEqual([launch["zone"][-1] for launch in result["launches"]], ["b", "b", "b"])
+
+        self.aws.calls.clear()
+        controller.observer = FakeObserver(observation_demand(4))
+        self.assertEqual(controller.apply()["decision"], "launched")
+        self.assertEqual(self.run_zones(), ["a", "b"])
+
+    def test_the_batch_rotates_over_the_remaining_pools(self):
+        result = self.batch({"eu-central-1a": self.CAPACITY}, demand=3, zones=3).apply()
+        self.assertEqual(result["decision"], "launched")
+        self.assertEqual(self.run_zones(), ["a", "b", "c", "b"])
+
+    def test_an_exhausted_preferred_type_hands_the_spread_to_the_next_type(self):
+        controller = self.batch(
+            {("t4g.small", zone): self.CAPACITY for zone in self.ZONES},
+            demand=2,
+            aws={"instance_types": ["t4g.small", "c7g.large"]},
+        )
+        result = controller.apply()
+        self.assertEqual(result["decision"], "launched")
+        self.assertEqual(self.run_zones(), ["a", "b", "a", "b"])
+        self.assertEqual(
+            [(launch["zone"][-1], launch["instance_type"]) for launch in result["launches"]],
+            [("a", "c7g.large"), ("b", "c7g.large")],
+        )
+
+    def test_exhausting_the_remaining_pools_keeps_the_started_workers(self):
+        controller = self.batch(
+            {"eu-central-1a": self.CAPACITY, "eu-central-1b": [None, self.CAPACITY]}, demand=3
+        )
+        result = controller.apply()
+        self.assertEqual(result["decision"], "launch_failed")
+        self.assertIn("capacity_exhausted", result["reasons"])
+        self.assertEqual([launch["decision"] for launch in result["launches"]], ["launched", "launch_failed"])
+        self.assertEqual(self.run_zones(), ["a", "b", "b"])
+        self.assertEqual(
+            sorted(operation.state for operation in self.reopened().operations()), ["failed", "starting"]
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

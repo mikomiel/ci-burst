@@ -27,7 +27,8 @@ It is one EC2 instance that:
 
 - is the default route target for the worker subnets;
 - applies `MASQUERADE` and `FORWARD` rules for exactly the configured worker
-  CIDRs, on the default interface and — when present — on `wg0`;
+  CIDRs, on the default interface and on `wg0`, and drops all other forwarded
+  traffic;
 - optionally terminates a WireGuard tunnel to the network that hosts Forgejo;
 - re-applies everything on boot from a systemd unit.
 
@@ -226,10 +227,19 @@ address. Reduce the bytes first: a worker image
 with warm package caches downloads less for each job, and that removes the
 charge for those bytes in every design.
 
-The rules are per-CIDR source NAT, so the router is not a general egress
-filter. It does not inspect, block or log traffic. If you need that, replace it
-with a NAT gateway or a firewall appliance. This component is the smallest
-thing that makes a private worker subnet work.
+The router forwards new connections only from the configured worker CIDRs, and
+the replies to them. It drops all other forwarded traffic, also a new connection
+from the tunnel to a worker. It turns forwarding on only after the rules are in
+place, so after a failure during boot it forwards nothing.
+
+The router does not limit where a worker connects to, and it does not inspect or
+log traffic. Limit the destinations behind the tunnel at the WireGuard peer: allow
+the router's tunnel address to reach only the Forgejo address and port. To filter
+internet traffic, use a firewall appliance in place of this router.
+
+An existing router does not get a changed `userdata.sh`, because user data runs
+only at the first boot. To get the change,
+[replace the router](#8-replacing-or-removing-the-router).
 
 ### Network limit
 

@@ -57,11 +57,12 @@ Follow [runner-setup.md](runner-setup.md) sections 1–4. You create:
 
 Two additions this walkthrough needs:
 
-- the bootstrap registers several labels, for example
+- the bootstrap registers the labels that the publish command fills in from
+  `[worker].labels` below, for example
   `--labels cloud-ci:host,aws:host,strong-ci:host,linux-arm64:host`. The part
   before `:` is the label; `host` is the executor.
   [contracts.md § The routing decision](contracts.md#the-routing-decision) owns
-  the meaning of each label. `[worker].labels` below must list the same set.
+  the meaning of each label.
 - record the template id, the numeric version, the subnet and the security
   group. Step 5 uses them.
 
@@ -265,8 +266,9 @@ contract = "forgejo-17.0.1-runners-jobs"
 qualification = "fixtures-only"
 
 [worker]
-# Exactly what the bootstrap registers: the cloud, provider, pool and
-# architecture labels. The controller matches a job's whole runs_on set against
+# The publish command fills this list into the bootstrap, in this order: here the
+# cloud, provider, pool and architecture labels. After a change, publish a new
+# template version. The controller matches a job's whole runs_on set against
 # this list, so a `strong-ci` job is demand here too.
 labels = ["cloud-ci:host", "aws:host", "strong-ci:host", "linux-arm64:host"]
 
@@ -467,8 +469,9 @@ It checks, from read-only describe calls:
   device, so this check always needs `ec2:DescribeImages`; an unreadable image or
   an image without that value is `root_volume_read_unavailable` and exits 3;
 - the pinned version's user data still matches
-  `deploy/runner/bootstrap.sh` byte for byte, with `[forgejo].base_url` in place
-  of its placeholder and trailing newlines aside (`template_bootstrap_drift`);
+  `deploy/runner/bootstrap.sh` byte for byte, with `[forgejo].base_url` and
+  `[worker].labels`, in its order, in place of the placeholders and trailing newlines
+  aside (`template_bootstrap_drift`);
 - every configured candidate's subnet exists in that zone and Region, and its
   route table (or the VPC's main route table) has an active default route;
 - when that default route targets a network interface or an instance, the

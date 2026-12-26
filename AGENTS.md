@@ -101,10 +101,10 @@ instructions of that deployment. Without that, ask before each step.
   publish deployment names, private addresses, webhook URLs, credentials,
   tokens or a private runbook.
 - `deploy/runner/bootstrap.sh` is the one documented exception. Its parameter
-  name and its labels are published user data, and a placeholder stands for the
-  Forgejo URL. `CONTRIBUTING.md` owns that decision. Do not add a second
-  exception, do not replace its values with examples and do not write the URL
-  into the file.
+  name is published user data, and placeholders stand for the Forgejo URL and
+  the labels. `CONTRIBUTING.md` owns that decision. Do not add a second
+  exception, do not replace the name with an example and do not write the URL or
+  the labels into the file.
 - Scan the entire intended commit range and its commit messages before a
   push. Do not put a secret in a command argument or a log.
 - Do not run credential-bearing or billable tests without a separately

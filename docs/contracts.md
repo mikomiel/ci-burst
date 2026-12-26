@@ -131,7 +131,7 @@ usable:
   reads, stores or reports its contents).
 
 The repository's [`deploy/runner/bootstrap.sh`](../deploy/runner/bootstrap.sh),
-with `[forgejo].base_url` in place of its placeholder, is
+with `[forgejo].base_url` and `[worker].labels` in place of its placeholders, is
 the user data of the version a candidate pins: edit it, publish a new template
 version and bump the pin together. `scripts/check_prerequisites.py` compares the
 pinned version's user data with that result and reports drift, so an edit that was
@@ -198,7 +198,7 @@ must qualify that label against the image and machine before relying on it.
 
 ### The routing decision
 
-The worker advertises four labels. Each one has one meaning:
+The worker of the recorded deployment advertises four labels. Each one has one meaning:
 
 - `cloud-ci`: any cloud worker;
 - `aws`: the provider. A worker of another provider would carry its own provider
@@ -229,8 +229,10 @@ operator must budget for:
   repository code as the pool;
 - the worker's own labels decide what Forgejo may **assign**, while
   `[worker].labels` in the deployment decides what the controller **counts** as
-  demand. A supported deployment configures the same set; a mismatch either
-  launches for work the worker cannot take, or misses work it could.
+  demand. The bootstrap takes its labels from the same list
+  ([runner-setup.md § Worker bootstrap](runner-setup.md#worker-bootstrap)), and
+  `check-prerequisites` reports a published version with other labels; such a mismatch
+  either launches for work the worker cannot take, or misses work it could.
 
 Complete-label-set matching is a subset check, so a job whose `runs_on` is a
 subset of the worker's labels is eligible — including a job that asks only
@@ -260,9 +262,10 @@ Accepted risk, stated plainly:
 - a label change on a running deployment is a coordinated change, not one edit.
   A label that the controller counts and a worker does not register commits cost
   to a job that the worker cannot take. To add a label, publish a template
-  version with the new bootstrap and canary it. The operator then moves
-  every configured pin by hand, also a pin of one zone, because
-  [`promote`](warm-image.md#canary-and-cutover) refuses a bootstrap change. Then add the label to `[worker].labels`. Only then use it in
-  `runs-on`. To remove a label, first stop its use in `runs-on`, then remove it
-  from `[worker].labels`, then publish, canary and pin a bootstrap without it.
+  version filled with the new list and canary it. The operator then puts the same
+  list in `[worker].labels` and moves every configured pin, also a pin of one zone,
+  in one edit. The pins move by hand, because
+  [`promote`](warm-image.md#canary-and-cutover) refuses a bootstrap change. Only then
+  use the label in `runs-on`. To remove a label, first stop its use in `runs-on`,
+  then do the same steps with the shorter list.
   This section and the deployment example record the set.

@@ -29,7 +29,12 @@ PARAMETER = prerequisites.DEFAULT_REGISTRATION_PARAMETER
 BOOTSTRAP = ROOT / "deploy" / "runner" / "bootstrap.sh"
 BASE_URL = "https://forgejo.example"
 #: What the publish command makes of the file for the configuration below.
-PUBLISHED = BOOTSTRAP.read_bytes().replace(b"${FORGEJO_BASE_URL:?}", BASE_URL.encode())
+LABELS = b"ci-burst:host,homelab:host"
+PUBLISHED = (
+    BOOTSTRAP.read_bytes()
+    .replace(b"${FORGEJO_BASE_URL:?}", BASE_URL.encode())
+    .replace(b"${WORKER_LABELS:?}", LABELS)
+)
 ROUTER_ARTEFACT = ROOT / "deploy" / "router" / "userdata.sh"
 PROFILE = "example-runner-profile"
 ROLE = "example-runner-role"
@@ -381,7 +386,7 @@ def deployment_toml(root, *, version=3, zone="eu-central-1a", subnet_id=SUBNET_I
         'qualification = "live-verified"',
         "",
         "[worker]",
-        'labels = ["ci-burst:host"]',
+        'labels = ["ci-burst:host", "homelab:host"]',
         "",
         "[aws]",
         'region = "eu-central-1"',
@@ -946,6 +951,22 @@ class PrerequisiteTests(unittest.TestCase):
             "another forge": PUBLISHED.replace(BASE_URL.encode(), b"https://other.example"),
         }.items():
             with self.subTest(name):
+                self.assertNotEqual(body, PUBLISHED)
+                self.ec2.templates[3] = template_data(UserData=base64.b64encode(body).decode("ascii"))
+                self.assert_drift(self.check(), "template_bootstrap_drift")
+
+    def test_user_data_without_exactly_the_configured_labels_is_drift(self):
+        # The order counts too: the comparison is by byte, and an operator can put
+        # worker.labels in the published order without a new template version.
+        for name, labels in {
+            "placeholder not replaced": b"${WORKER_LABELS:?}",
+            "other labels": b"cloud-ci:host,aws:host",
+            "a label missing": b"ci-burst:host",
+            "another order": b"homelab:host,ci-burst:host",
+            "no executor": b"ci-burst,homelab",
+        }.items():
+            with self.subTest(name):
+                body = PUBLISHED.replace(b"--labels " + LABELS, b"--labels " + labels)
                 self.assertNotEqual(body, PUBLISHED)
                 self.ec2.templates[3] = template_data(UserData=base64.b64encode(body).decode("ascii"))
                 self.assert_drift(self.check(), "template_bootstrap_drift")

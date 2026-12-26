@@ -10,7 +10,7 @@ old launch-template version.
 | [`worker_image.py`](worker_image.py) | The command a person runs from a checkout: `build base` and `build warm` make an image and a launch-template version from the two recipes, `promote` moves the pin of the deployment TOML to a version that differs only in the image, and back, `prune` deletes old images, and `refresh` does all of it for the warm layer. |
 | [`warm-cache.sh`](warm-cache.sh) | Optional warm-cache layer, run as the user data of a builder launched from the current worker image. It warms the job account's cache from a consumer's source archive and commands and prints `IMAGE_READY`. [`docs/warm-image.md`](../../../docs/warm-image.md) owns the runbook and the examples. |
 | [`../cache-env.sh`](../cache-env.sh) | The one definition of the job-account cache environment. `provision.sh` installs a byte-identical copy at `/etc/ci-burst/cache-env.sh`, and a test fails when `bootstrap.sh`, `provision.sh` or `warm-cache.sh` differs from it. |
-| [`../bootstrap.sh`](../bootstrap.sh) | The source of the recorded deployment's runtime user data, published as its launch-template version with the Forgejo URL filled in. It installs nothing; it reads the registration token, registers one ephemeral runner, runs one job and terminates. |
+| [`../bootstrap.sh`](../bootstrap.sh) | The source of the recorded deployment's runtime user data, published as its launch-template version with the Forgejo URL and the labels filled in. It installs nothing; it reads the registration token, registers one ephemeral runner, runs one job and terminates. |
 
 ## Pins
 
@@ -143,10 +143,10 @@ build. A different deployment may use another Debian revision, choose another
 ruff release and publish another bootstrap, and the prerequisites above still
 describe a complete build.
 
-The [`../bootstrap.sh`](../bootstrap.sh) here, with the Forgejo URL filled in, is
+The [`../bootstrap.sh`](../bootstrap.sh) here, with the Forgejo URL and the labels filled in, is
 the exact bytes that the template of the recorded deployment pins
 ([Worker bootstrap](../../../docs/runner-setup.md#worker-bootstrap)). A fork that
-changes the token parameter or labels is the operator's own artefact: validate it,
+changes the token parameter is the operator's own artefact: validate it,
 version it with the launch-template version that carries it, and keep it with
 that deployment. This repository does not maintain a second copy.
 

@@ -1,8 +1,8 @@
 """Contract test for the operator-owned runner bootstrap.
 
 ``deploy/runner/bootstrap.sh`` is the launch template's user data. The publish
-command replaces one placeholder, the forge URL, and no other byte. ``docs
-/runner-setup.md`` references the file instead of carrying a second copy. These
+command replaces two placeholders, the forge URL and the labels, and no other
+byte. ``docs/runner-setup.md`` references the file instead of carrying a second copy. These
 checks read the committed files, so they need no AWS account, no Forgejo
 instance and no runner binary.
 
@@ -36,21 +36,28 @@ DEPLOYMENT_DOC = ROOT / "docs" / "deployment.md"
 
 #: What the file holds in place of ``forgejo.base_url``.
 FORGE_URL_PLACEHOLDER = "${FORGEJO_BASE_URL:?}"
+#: What the file holds in place of the items of ``worker.labels``, joined with commas.
+LABELS_PLACEHOLDER = "${WORKER_LABELS:?}"
+#: The labels of the recorded deployment, in the order of its ``worker.labels``.
+RECORDED_LABELS = "cloud-ci:host,aws:host,strong-ci:host,linux-arm64:host"
 
 #: sha256 of the repository file for ``ci-burst-runner`` version 15. The
 #: deployment TOML's ``launch_template_version`` sets that version. Update only
-#: together with a published template version and that setting. The user data of
-#: that version, with the forge URL of the deployment filled in, has the sha256
+#: together with a published template version and that setting, or when the filled
+#: user data stays the same. The labels became a placeholder after version 15 was
+#: published, so this digest changed and the version did not. The user data of
+#: that version, with the forge URL and the labels of the deployment filled in,
+#: has the sha256
 #: 9b0578e0227b6fadecbfbf5496a510bc482008a3ee694e73cfa435ce3eb7e438.
 PUBLISHED_TEMPLATE_VERSION = 15
 PUBLISHED_FILE_SHA256 = (
-    "afd8c140947b2f6987209004610bd15e732cf220cb3db9fa249bcec8ffde49b8"
+    "edd7ca7c50940cf4f97cc463341d0e55a5bb01522f53ef9fe5cc1fd25f8d576f"
 )
 
 #: The publication a change prepares but does not perform. While a pending
 #: publication exists the repository file must match it, so the pin is not
 #: weakened. Publication is the operator step: publish the file, with the forge
-#: URL filled in, as a new launch-template version, update the deployment TOML's
+#: URL and the labels filled in, as a new launch-template version, update the deployment TOML's
 #: ``launch_template_version``, then flip these constants in a follow-up change
 #: (published becomes the pending pair and both PENDING values become ``None``).
 #: The pending version only has to be greater than the published one: a version
@@ -134,11 +141,6 @@ class RunnerBootstrapTests(unittest.TestCase):
     def setUp(self):
         self.script = BOOTSTRAP.read_text(encoding="utf-8")
         self.lines = self.script.splitlines()
-
-    def _label_argument(self):
-        match = re.search(r"^\s*--labels\s+(\S+)\s*\\?$", self.script, re.MULTILINE)
-        self.assertIsNotNone(match, "the bootstrap must pass --labels to register")
-        return match.group(1).split(",")
 
     def _line_index(self, needle):
         for index, line in enumerate(self.lines):
@@ -250,19 +252,23 @@ class RunnerBootstrapTests(unittest.TestCase):
                         (PUBLISHED_TEMPLATE_VERSION + gap, stand_in),
                     )
 
-    def test_advertises_the_cloud_provider_pool_and_arch_labels(self):
-        labels = self._label_argument()
-        self.assertEqual(labels, ["cloud-ci:host", "aws:host", "strong-ci:host", "linux-arm64:host"])
-        for label in labels:
+    def test_filling_in_the_recorded_labels_keeps_the_published_user_data(self):
+        # The digest is that of the file when it still held these labels as text.
+        # Equal bytes mean that version 15 stays valid without a new publication.
+        # The next change of the bootstrap needs a new version: remove this test then.
+        filled = self.script.replace(LABELS_PLACEHOLDER, RECORDED_LABELS)
+        self.assertEqual(
+            hashlib.sha256(filled.encode()).hexdigest(),
+            "afd8c140947b2f6987209004610bd15e732cf220cb3db9fa249bcec8ffde49b8",
+        )
+
+    def test_the_configuration_example_lists_the_recorded_labels(self):
+        # The walkthrough shows the labels of the recorded deployment, each with the
+        # executor that the runner needs.
+        advertised = RECORDED_LABELS.split(",")
+        for label in advertised:
             with self.subTest(label=label):
                 self.assertRegex(label, r"^[a-z0-9][a-z0-9-]*:host$")
-
-    def test_the_configuration_example_lists_exactly_the_advertised_labels(self):
-        # A deployment whose [worker].labels omits an advertised label makes a
-        # job requiring that label ineligible; listing one the bootstrap does
-        # not advertise makes a job look routable that can never run. The
-        # walkthrough example and the bootstrap must agree.
-        advertised = self._label_argument()
         walkthrough = DEPLOYMENT_DOC.read_text(encoding="utf-8").splitlines()
         self.assertIn("[worker]", walkthrough, "the walkthrough must show the [worker] table")
         start = walkthrough.index("[worker]")
@@ -478,7 +484,7 @@ class RunnerBootstrapTests(unittest.TestCase):
         self.assertIn('shred -u "$TOKEN_FILE"', self.script)
 
     def test_the_user_data_stays_under_the_ec2_limit(self):
-        self.assertLess(BOOTSTRAP.stat().st_size, 16384)
+        self.assertLess(len(self.script.replace(LABELS_PLACEHOLDER, RECORDED_LABELS)), 16384)
 
     def test_the_exporter_reads_every_step_line_with_its_uptime(self):
         from ci_burst.export import STEP_NAMES, parse_console
@@ -650,15 +656,21 @@ class RunnerBootstrapTests(unittest.TestCase):
         self.assertIn("[`deploy/runner/bootstrap.sh`](../deploy/runner/bootstrap.sh)", guide)
         self.assertNotIn("#!/bin/bash", guide)
 
-    def test_the_documented_publish_command_replaces_only_the_forge_url(self):
-        self.assertEqual(self.script.count(FORGE_URL_PLACEHOLDER), 1)
-        self.assertIn(f"  --instance {FORGE_URL_PLACEHOLDER} \\\n", self.script)
+    def test_the_documented_publish_command_replaces_only_the_forge_url_and_the_labels(self):
+        for option, placeholder in (("instance", FORGE_URL_PLACEHOLDER), ("labels", LABELS_PLACEHOLDER)):
+            self.assertEqual(self.script.count(placeholder), 1)
+            self.assertIn(f"  --{option} {placeholder} \\\n", self.script)
         guide = SETUP_GUIDE.read_text(encoding="utf-8")
         programs = re.findall(r"\bsed '([^']+)' deploy/runner/bootstrap\.sh", guide)
         self.assertEqual(len(programs), 1, programs)
-        program = programs[0].replace("<base_url>", "https://forgejo.example")
+        program = programs[0].replace("<base_url>", "https://forgejo.example").replace("<labels>", RECORDED_LABELS)
         done = subprocess.run(["sed", program, str(BOOTSTRAP)], capture_output=True, text=True, timeout=30)
-        self.assertEqual(done.stdout, self.script.replace(FORGE_URL_PLACEHOLDER, "https://forgejo.example"))
+        self.assertEqual(
+            done.stdout,
+            self.script.replace(FORGE_URL_PLACEHOLDER, "https://forgejo.example").replace(
+                LABELS_PLACEHOLDER, RECORDED_LABELS
+            ),
+        )
 
 
 @unittest.skipUnless(
@@ -1837,7 +1849,7 @@ class BootstrapHeadTests(unittest.TestCase):
     STUBS = ("chown", "ip6tables", "iptables", "mount", "shutdown", "sync", "systemd-run")
     RULE = "-m owner ! --uid-owner 0 -j REJECT"
 
-    def run_head(self, *, fail="", ipv6=True, url="https://forgejo.example"):
+    def run_head(self, *, fail="", ipv6=True, url="https://forgejo.example", labels="example:host,other:host"):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for name in ("bin", "run", "runner", "proc/net"):
@@ -1868,7 +1880,7 @@ class BootstrapHeadTests(unittest.TestCase):
                 "/run/": f"{root}/run/",
             }
             head = BOOTSTRAP.read_text(encoding="utf-8").partition("\nPTRACE_LIMITED=no\n")[0]
-            head = head.replace(FORGE_URL_PLACEHOLDER, url)
+            head = head.replace(FORGE_URL_PLACEHOLDER, url).replace(LABELS_PLACEHOLDER, labels)
             script = root / "head.sh"
             script.write_text(
                 re.sub("|".join(map(re.escape, paths)), lambda match: paths[match[0]], head)
@@ -1884,7 +1896,7 @@ class BootstrapHeadTests(unittest.TestCase):
             )
             calls = (root / "calls").read_text(encoding="utf-8").splitlines()
             self.assertIn("shutdown -h now", calls, completed.stdout + completed.stderr)
-            registers = fail != "curl" and url.startswith("https://")
+            registers = fail != "curl" and url.startswith("https://") and labels[0] not in "$<"
             self.assertEqual(any("forgejo-runner register" in call for call in calls), registers, calls)
             self.assertEqual(list((root / "run").iterdir()), [], "the token file must be removed")
             return completed, calls, (root / "runner" / ".runner").exists()
@@ -1898,6 +1910,17 @@ class BootstrapHeadTests(unittest.TestCase):
         for url in (FORGE_URL_PLACEHOLDER, "<base_url>"):
             with self.subTest(url=url):
                 completed, _, _ = self.run_head(url=url)
+                self.assertRegex(completed.stdout, r"bootstrap exiting rc=[1-9]")
+
+    def test_registers_the_labels_of_the_template(self):
+        _, calls, _ = self.run_head()
+        self.assertTrue(any(call.endswith(" --labels example:host,other:host --ephemeral") for call in calls), calls)
+
+    def test_labels_that_were_not_filled_in_end_the_worker_before_registration(self):
+        # The placeholder of the file, and the one of the documented publish command.
+        for labels in (LABELS_PLACEHOLDER, "<labels>"):
+            with self.subTest(labels=labels):
+                completed, _, _ = self.run_head(labels=labels)
                 self.assertRegex(completed.stdout, r"bootstrap exiting rc=[1-9]")
 
     def test_a_setup_failure_after_registration_removes_the_registration(self):

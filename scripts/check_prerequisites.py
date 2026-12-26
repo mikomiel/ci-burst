@@ -6,8 +6,8 @@ command compares the deployed facts with the deployment TOML and the template
 contract the controller already enforces, so a silent drift is visible before a
 launch fails. It also compares the pinned template version's user data with
 ``deploy/runner/bootstrap.sh``, the file an operator publishes as the next
-version with ``forgejo.base_url`` filled in, so a repository edit that was never
-published is drift rather than a silent no-op.
+version with ``forgejo.base_url`` and ``worker.labels`` filled in, so a repository
+edit that was never published is drift rather than a silent no-op.
 
 When a candidate's default route targets a network interface or an instance,
 that router is part of the deployment too: the command checks that it is
@@ -59,12 +59,16 @@ DEFAULT_CONFIG = "deployment.toml"
 DEFAULT_REGISTRATION_PARAMETER = "/ci-burst/runner/registration-token"
 
 #: The source of the launch template's user data. The pinned version must carry
-#: exactly these bytes with the placeholder replaced: an operator who edits this
+#: exactly these bytes with both placeholders replaced: an operator who edits this
 #: file publishes a new template version and bumps ``launch_template_version`` to it.
 BOOTSTRAP = ROOT / "deploy" / "runner" / "bootstrap.sh"
 #: Stands for ``forgejo.base_url`` in that file. When it is not replaced, the shell
 #: ends the bootstrap before it starts the registration.
 FORGE_URL_PLACEHOLDER = b"${FORGEJO_BASE_URL:?}"
+#: Stands for the items of ``worker.labels``, joined with commas in their order. It
+#: ends the bootstrap in the same way. The file has no quotes around it: the
+#: configuration refuses a label with a character that the shell would interpret.
+LABELS_PLACEHOLDER = b"${WORKER_LABELS:?}"
 
 EXIT_SATISFIED = 0
 EXIT_UNEXPECTED = 1
@@ -192,11 +196,14 @@ def _template_user_data(data):
         return None
 
 
-def _repository_bootstrap(base_url):
+def _repository_bootstrap(config):
     try:
-        return BOOTSTRAP.read_bytes().replace(FORGE_URL_PLACEHOLDER, base_url.encode())
+        source = BOOTSTRAP.read_bytes()
     except OSError:
         return None
+    return source.replace(FORGE_URL_PLACEHOLDER, config.forgejo.base_url.encode()).replace(
+        LABELS_PLACEHOLDER, ",".join(config.worker.labels).encode()
+    )
 
 
 def _security_group_ids(data):
@@ -393,7 +400,7 @@ class Prerequisites:
     def _templates(self, checks):
         """Read each distinct configured version once, through the adapter."""
         templates = {}
-        expected = _repository_bootstrap(self._config.forgejo.base_url)
+        expected = _repository_bootstrap(self._config)
         if expected is None:
             checks.append(
                 _record(

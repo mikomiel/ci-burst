@@ -201,6 +201,59 @@ class ParseConsoleTests(unittest.TestCase):
         self.assertEqual(facts.steps.count("register"), 1)
         self.assertEqual(facts.exit_code, 0)
 
+    #: One line per marker kind, and the fact that it sets.
+    MARKERS = (
+        ("STEP register up=12s", "steps", ("register",)),
+        ("STEP register", "steps", ("register",)),
+        ("bootstrap exiting rc=7", "exit_code", 7),
+        ("bootstrap one-job failed rc=42", "job_process", ("failed", 42)),
+        (
+            "bootstrap spot-interruption action=stop host=ip-10-0-0-1 runner=unknown",
+            "spot_interruption",
+            ("stop", "ip-10-0-0-1", None),
+        ),
+    )
+
+    def test_a_marker_counts_after_each_known_console_prefix(self):
+        for prefix in (
+            "",
+            "cloud-init[400]: ",
+            "[   10.7] cloud-init[400]: ",
+            "ip-10-0-0-1 login: [   10.7] cloud-init[400]: ",
+            "\x1b[6n\x1b[32766;32766H[   10.7] cloud-init[400]: ",
+            # The other writer had not ended its line when cloud-init wrote its copy.
+            "other te[   10.7] cloud-init[400]: ",
+        ):
+            for marker, field, value in self.MARKERS:
+                with self.subTest(prefix=prefix, marker=marker):
+                    self.assertEqual(getattr(parse_console(prefix + marker), field), value)
+
+    def test_a_marker_counts_when_the_other_writer_continues_its_line(self):
+        for marker, field, value in self.MARKERS:
+            with self.subTest(marker=marker):
+                facts = parse_console(f"{marker} [   10.7] cloud-init[400]: STEP job")
+                self.assertEqual(getattr(facts, field), value)
+
+    def test_marker_text_later_in_a_line_is_not_a_marker(self):
+        for prefix in (
+            "other text ",
+            'time="2026-01-01T00:00:00Z" level=info msg="',
+            "[   10.7] cloud-init[400]: other text ",
+            "[   10.7] other[400]: ",
+            "  | ",
+            "[   10.7] cloud-init[400]:   | ",
+            "  | [   10.7] cloud-init[400]: ",
+        ):
+            for marker, _, _ in self.MARKERS:
+                with self.subTest(prefix=prefix, marker=marker):
+                    self.assertEqual(parse_console(prefix + marker), parse_console(""))
+
+    def test_a_failure_is_classified_anywhere_in_a_line(self):
+        for prefix in ("", "  | ", "other text ", "[   10.7] cloud-init[400]: "):
+            with self.subTest(prefix=prefix):
+                facts = parse_console(f"{prefix}level=error msg=synthetic")
+                self.assertEqual(facts.errors, ("runner_error",))
+
     def test_ping_failure_names_the_kind_and_publishes_no_line(self):
         facts = parse_console(FAILED_PING)
         self.assertEqual(facts.errors, ("forgejo_ping",))

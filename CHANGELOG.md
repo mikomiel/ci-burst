@@ -9,6 +9,18 @@ The version, this file and the release tag are maintained by
 conventional commits on `main`; [CONTRIBUTING.md](CONTRIBUTING.md#releases)
 owns the release boundary. Do not edit a released section by hand.
 
+## [0.24.3](https://github.com/mikomiel/ci-burst/compare/v0.24.2...v0.24.3) (2026-12-26)
+
+
+### Fixed
+
+* **bootstrap:** register the labels of the deployment configuration ([#428](https://github.com/mikomiel/ci-burst/issues/428)) ([8650faa](https://github.com/mikomiel/ci-burst/commit/8650faac9db61dea11e9372a5dff7813090900d6))
+* **controller:** leave out a pool that rejected a worker for the rest of the pass ([#424](https://github.com/mikomiel/ci-burst/issues/424)) ([7ac35f7](https://github.com/mikomiel/ci-burst/commit/7ac35f7c4abb5b9391400e9112215e2102f1682b)), refs [#398](https://github.com/mikomiel/ci-burst/issues/398)
+* exit 2 with the nothing-was-changed message when the configuration file is missing ([#418](https://github.com/mikomiel/ci-burst/issues/418)) ([83c62c6](https://github.com/mikomiel/ci-burst/commit/83c62c61e9c48deced7f7650c56c5c0e30117118))
+* **export:** accept a console marker only at the start of its line ([#427](https://github.com/mikomiel/ci-burst/issues/427)) ([733e254](https://github.com/mikomiel/ci-burst/commit/733e254c9e5f5dcdf4a2396f8b09bdf7ab9d9810))
+* refuse export options that name the same file ([#423](https://github.com/mikomiel/ci-burst/issues/423)) ([40fd7b3](https://github.com/mikomiel/ci-burst/commit/40fd7b30877b538b4de64ed8117c9afdeef6c783))
+* **router:** drop other forwarded traffic and forward only after the rules exist ([#426](https://github.com/mikomiel/ci-burst/issues/426)) ([09dea2a](https://github.com/mikomiel/ci-burst/commit/09dea2a9dbb203df224dd5575583d1f61163f0c5)), refs [#394](https://github.com/mikomiel/ci-burst/issues/394)
+
 ## [0.24.2](https://github.com/mikomiel/ci-burst/compare/v0.24.1...v0.24.2) (2026-12-26)
 
 

@@ -35,7 +35,7 @@ BURSTABLE_FAMILIES = {
 
 #: Non-burstable families named by this project's deployment examples and
 #: runner guide. Anything else stays unknown until it is added here.
-NON_BURSTABLE_FAMILIES = frozenset({"c7g", "m7g", "m8g", "r7g"})
+NON_BURSTABLE_FAMILIES = frozenset({"c7g", "c8g", "m7g", "m8g", "r7g", "r8g"})
 
 
 @dataclass(frozen=True)

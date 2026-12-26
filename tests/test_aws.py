@@ -17,7 +17,7 @@ from ci_burst.aws import (
     is_capacity_failure,
 )
 from ci_burst.config import load
-from ci_burst.credit import CreditSpecification
+from ci_burst.credit import CreditSpecification, burstable
 from ci_burst.errors import DeadlineRefusal, ProviderRefusal
 
 from support import Clock, write_config
@@ -132,6 +132,14 @@ class ErrorClassificationTests(unittest.TestCase):
         self.assertTrue(_definite_launch_error(code))
         self.assertFalse(is_capacity_failure(ProviderRefusal("AWS_REFUSED", code)))
         self.assertTrue(is_capacity_failure(ProviderRefusal("AWS_REFUSED", "InsufficientInstanceCapacity")))
+
+
+class BurstableFamilyTests(unittest.TestCase):
+    def test_graviton4_families_are_classified_and_an_unlisted_family_stays_unknown(self):
+        self.assertIs(burstable("c8g.xlarge"), False)
+        self.assertIs(burstable("r8g.xlarge"), False)
+        self.assertIs(burstable("t4g.large"), True)
+        self.assertIsNone(burstable("z99.xlarge"))
 
 
 class InstanceParsingTests(unittest.TestCase):

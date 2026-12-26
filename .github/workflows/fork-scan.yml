@@ -1,0 +1,31 @@
+# Scans pull requests from forks as data, before a maintainer approves their CI. See
+# https://github.com/mikomiel/merge-guard/blob/main/docs/reusable-workflows.md#fork-scan
+name: fork scan
+
+on:
+  schedule:
+    - cron: "43 * * * *"
+  workflow_dispatch:
+    inputs:
+      pull_request:
+        description: Number of a pull request to scan again. The others follow as usual.
+        type: string
+        default: ""
+  workflow_run:
+    # The name of a workflow that runs on your pull requests. It only starts the scan.
+    workflows: ["CI"]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  fork-scan:
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+      statuses: write
+    cache-mode: none
+    uses: mikomiel/merge-guard/.github/workflows/fork-scan.yml@e51e02e963d6ecd0d8c488b114123c46a2d9c2db  # v0.20.0
+    with:
+      pull_request: ${{ inputs.pull_request || '' }}

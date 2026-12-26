@@ -8,7 +8,15 @@ updates:
     open-pull-requests-limit: 5
     labels:
       - dependencies
+    cooldown:
+      default-days: 3
+      exclude:
+        - "mikomiel/merge-guard*"
     groups:
+      # The first group that matches wins. merge-guard gets a pull request of its own.
+      merge-guard:
+        patterns:
+          - "mikomiel/merge-guard*"
       github-actions:
         patterns:
           - "*"

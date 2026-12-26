@@ -32,7 +32,7 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
-      - uses: mikomiel/merge-guard@35aa15cb9630eb4698ac233ae2d7bfdfe3d69af6 # v0.19.0
+      - uses: mikomiel/merge-guard@e51e02e963d6ecd0d8c488b114123c46a2d9c2db  # v0.20.0
         with:
           mode: review
           token: ${{ github.token }}

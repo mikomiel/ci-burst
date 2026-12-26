@@ -32,6 +32,7 @@ from ci_burst.export import (
     UNREADABLE_RECORD,
     Exporter,
     _append_events,
+    _config_snapshot,
     _publish,
     _read_record,
     default_record_path,
@@ -40,6 +41,7 @@ from ci_burst.export import (
     prune_state,
 )
 from ci_burst.launch_evidence import FUTILE, RECORD_FIELDS, REGISTERED, classify, read_launch_evidence
+from ci_burst.report import build
 
 from support import (
     FakeAws,
@@ -4001,6 +4003,22 @@ class ConfigHistoryTests(ExportCase):
         self.assertEqual(first["other_settings_sha256"], moved["other_settings_sha256"])
         self.assertNotEqual(moved["other_settings_sha256"], own["other_settings_sha256"])
 
+    def test_an_absent_router_key_keeps_the_digest_of_earlier_releases(self):
+        # A new optional key must not record a change that no operator made when the program is updated.
+        config = load(write_config(self.root, config={"state": {"database": "/var/lib/ci-burst/state.sqlite3"}}))
+        self.assertEqual(
+            _config_snapshot(config)["other_settings_sha256"],
+            "a6127bcac90175fe872d5c0bca2ebb89851571ce4192bd7e348bad3569c991c3",
+        )
+
+    def test_the_router_instance_id_reaches_the_history_as_a_digest_only(self):
+        self.export()
+        self.export(aws={"router_instance_id": "i-00000000000000abc"})
+        first, second = self.records()
+        self.assertEqual(set(second), self.KEPT)
+        self.assertNotEqual(first["other_settings_sha256"], second["other_settings_sha256"])
+        self.assertNotIn("i-00000000000000abc", self.history.read_text())
+
     def test_the_record_follows_the_state_file_under_its_lock_before_the_first_provider_read(self):
         self.state_file = self.root / "manual" / "observed.json"
         exporter = self.exporter()
@@ -4227,6 +4245,85 @@ class ExportOutputPathTests(unittest.TestCase):
                 with self.subTest(metrics=metrics, attempt=attempt):
                     code, result, _ = self.run_cli("--metrics-file", str(metrics))
                     self.assertEqual((code, result["decision"]), (0, "reported"))
+
+
+class RouterMetricTests(ExportCase):
+    """The textfile says whether the configured router runs, and nothing when that is not known."""
+
+    ROUTER = "i-00000000000000abc"
+    WORKER = "i-0123456789abcdef0"
+
+    def export(self, found=(), error=None, router=ROUTER):
+        exporter = self.build([instance(self.WORKER)], {self.WORKER: CLEAN_BOOT})
+        aws = {} if router is None else {"router_instance_id": router}
+        state = {"database": str(self.root / "state" / "state.sqlite3")}
+        exporter.config = load(write_config(self.root, config={"state": state, "aws": aws}))
+        exporter.aws.instances = mock.Mock(return_value=list(found), side_effect=error)
+        result = self.run_export(exporter)
+        text = self.metrics.read_text()
+        # The other series and the events stay in every case, and the id is in no output.
+        self.assertIn('ci_burst_worker_registered_total{deployment="test-deployment"} 1\n', text)
+        outputs = [json.dumps(result), json.dumps(build(exporter.config, NOW))]
+        outputs += [path.read_text() for path in (self.metrics, self.events, self.state_file)]
+        self.assertNotIn(self.ROUTER, "".join(outputs))
+        return exporter, result, text
+
+    def assert_value(self, value, found):
+        exporter, result, text = self.export(found)
+        self.assertIn(f'ci_burst_router_running{{deployment="test-deployment"}} {value}\n', text)
+        self.assertNotIn("router_state_omitted", result["notes"])
+        exporter.aws.instances.assert_called_once_with([self.ROUTER])
+
+    def assert_omitted(self, **answer):
+        _, result, text = self.export(**answer)
+        self.assertNotIn("ci_burst_router_running", text)
+        self.assertEqual(result["notes"].count("router_state_omitted"), 1)
+
+    def test_a_running_router_is_one(self):
+        self.assert_value(1, [instance(self.ROUTER)])
+
+    def test_every_other_state_is_zero(self):
+        for state in ("pending", "shutting-down", "terminated", "stopping", "stopped"):
+            with self.subTest(state):
+                self.assert_value(0, [instance(self.ROUTER, state=state)])
+
+    def test_an_id_that_the_provider_does_not_know_is_zero(self):
+        self.assert_value(0, [])
+
+    def test_a_failed_read_omits_only_the_router_series(self):
+        for error in (ProviderRefusal("AWS_UNCERTAIN", "Throttling", uncertain=True), AttributeError("synthetic")):
+            with self.subTest(type(error).__name__):
+                self.assert_omitted(error=error)
+
+    def test_an_answer_that_cannot_be_trusted_omits_only_the_router_series(self):
+        router = instance(self.ROUTER)
+        for name, found in (
+            ("unknown state", [instance(self.ROUTER, state="unknown")]),
+            ("state that is no text", [instance(self.ROUTER, state=["running"])]),
+            ("another instance", [instance(self.WORKER)]),
+            ("two instances", [router, router]),
+        ):
+            with self.subTest(name):
+                self.assert_omitted(found=found)
+
+    def test_without_the_key_there_is_no_provider_call_and_no_series(self):
+        exporter, result, text = self.export(router=None)
+        exporter.aws.instances.assert_not_called()
+        self.assertNotIn("ci_burst_router_running", text)
+        self.assertNotIn("router_state_omitted", result["notes"])
+
+    def test_a_slow_router_read_uses_the_time_of_the_first_reads(self):
+        # The start timeout of the unit covers the whole run, so this read must not add to its longest time.
+        exporter = self.build([instance(self.WORKER)], {self.WORKER: CLEAN_BOOT})
+        exporter.config = load(write_config(self.root, config={"aws": {"router_instance_id": self.ROUTER}}))
+        elapsed = [0.0]
+        exporter.monotonic = lambda: elapsed[0]
+        exporter.aws.instances_by_id = {self.ROUTER: instance(self.ROUTER)}
+        exporter.aws.on_instances = lambda: elapsed.__setitem__(0, 120.0)
+        result = self.run_export(exporter)
+        self.assertEqual(self.console_read_calls(exporter), [])
+        self.assertIn("console_read_deferred", result["notes"])
+        self.assertIn('ci_burst_router_running{deployment="test-deployment"} 1\n', self.metrics.read_text())
 
 
 class ApplyPassMetricTests(ExportCase):

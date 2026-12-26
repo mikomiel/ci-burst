@@ -53,6 +53,9 @@ _TEMPLATE_NAME = re.compile(r"^[A-Za-z0-9()\\./_ -]{3,128}$")
 #: malformed identifier instead of being refused here.
 _SUBNET = re.compile(r"^subnet-(?:[0-9a-f]{8}|[0-9a-f]{17})$")
 
+#: EC2 instance identifiers have the same two lengths.
+_INSTANCE = re.compile(r"^i-(?:[0-9a-f]{8}|[0-9a-f]{17})$")
+
 #: Keys accepted inside one ``[[aws.availability_zones]]`` table.
 _ZONE_CANDIDATE_KEYS = ("zone", "subnet_id", "launch_template_version")
 
@@ -168,6 +171,8 @@ class AwsConfig:
     max_lifetime_seconds: int
     price_max_age_seconds: int
     profile: str | None
+    #: ``None`` when the key is absent: ``export`` reads and publishes nothing about a router.
+    router_instance_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -555,6 +560,7 @@ def load(path):
             "max_lifetime_seconds",
             "price_max_age_seconds",
             "profile",
+            "router_instance_id",
         ),
     )
     region = _string(aws_table, "region", "aws", pattern=_REGION, pattern_name="an AWS Region name")
@@ -579,6 +585,14 @@ def load(path):
         )
         or 900,
         profile=profile,
+        router_instance_id=_string(
+            aws_table,
+            "router_instance_id",
+            "aws",
+            required=False,
+            pattern=_INSTANCE,
+            pattern_name="an EC2 instance id",
+        ),
     )
 
     budget_table = _table(

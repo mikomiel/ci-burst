@@ -867,6 +867,7 @@ class RunSummary:
     fleet: dict | None = None
     fleet_stale: bool = False
     apply_pass: dict | None = None
+    router_running: bool | None = None
     pause: Pause | None = None
     notes: list = field(default_factory=list)
     duration: float = 0.0
@@ -975,6 +976,8 @@ class Exporter:
         # One call for each worker, so that a refused read costs only that worker.
         consoles, read, refused = {}, [], None
         phase_started = self.monotonic()
+        # Inside the time of the first reads, so it does not make the longest run longer.
+        self._read_router(summary)
         for item in reading:
             if self.monotonic() - phase_started >= FIRST_READ_SECONDS:
                 break
@@ -1107,6 +1110,23 @@ class Exporter:
         # The record is saved before the textfile and its modification time
         # advances after it: ``_publish`` has the order and the reason for it.
         return _publish(state_file, record_text, times, metrics_file, render_metrics(summary, now, state["console_reads"]))
+
+    def _read_router(self, summary):
+        """Say whether the configured router runs. A read that proves nothing leaves ``None`` and a note."""
+        router = self.config.aws.router_instance_id
+        if router is None:
+            return
+        try:
+            # No instance in the answer means that the provider does not know the id: the router does not run.
+            found = self.aws.instances([router])
+            states = [_normalize_state(item.state) for item in found]
+            if len(found) > 1 or "unknown" in states or any(item.instance_id != router for item in found):
+                raise ProviderRefusal("AWS_INVENTORY_INCOMPLETE", "the answer does not give the state of the router")
+            summary.router_running = states == ["running"]
+        except Exception as error:  # noqa: BLE001 - auxiliary evidence, never the run
+            reason = error.reason if isinstance(error, Refusal) else type(error).__name__
+            print(f"export: router read failed: {reason}", file=sys.stderr)
+            summary.notes.append("router_state_omitted")
 
     def _read_ledger(self, summary, now):
         """Attach budget series when the ledger can be read read-only."""
@@ -1398,11 +1418,15 @@ def _config_snapshot(config):
     Only the values named here are stored. Every other setting reaches the file
     as one digest, so a record never holds an address or a repository name. A
     zone candidate that follows the top-level template version adds no version
-    to the digest, so moving that version does not also change the digest.
+    to the digest, so moving that version does not also change the digest. An
+    absent router key adds nothing either, so the digest is that of the releases
+    before the key and an update of the program records no change.
     """
     rest = asdict(config)
     del rest["path"]
     version = rest["aws"].pop("launch_template_version")
+    if rest["aws"]["router_instance_id"] is None:
+        del rest["aws"]["router_instance_id"]
     for zone in rest["aws"]["zones"]:
         if zone["launch_template_version"] == version:
             zone["launch_template_version"] = None
@@ -1720,6 +1744,13 @@ def render_metrics(summary, now, console_reads_total):
                 "Waiting jobs that the last finished apply pass wanted to cover and did not.",
                 [({}, summary.apply_pass["unmet_demand"])],
             )
+    if summary.router_running is not None:
+        emit(
+            "ci_burst_router_running",
+            "gauge",
+            "1 while the provider reports the configured router as running, else 0; absent when that is not known.",
+            [({}, int(summary.router_running))],
+        )
     emit(
         "ci_burst_pause_active",
         "gauge",

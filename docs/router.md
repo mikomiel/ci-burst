@@ -52,6 +52,10 @@ return route for that address. The worker then reports
 `Connect timeout on endpoint URL: "https://ssm.<region>.amazonaws.com/"` after
 roughly three retry windows and shuts itself down.
 
+To see when the router is down, set
+[`aws.router_instance_id`](configuration.md#router-instance-id) and use the
+[sample alert](observation.md#sample-alerts).
+
 ## Artefacts
 
 | File | Role |
@@ -194,9 +198,12 @@ reboot is a fleet that loses egress at the next host maintenance.
 - **Replacing:** launch the replacement, disable its source/destination check,
   `replace-route` the default route to its interface, run the canaries, then
   stop and later terminate the old instance. Keep the old one stopped, not
-  terminated, until both canaries pass.
+  terminated, until both canaries pass. If the configuration has
+  [`aws.router_instance_id`](configuration.md#router-instance-id), write the new id
+  before you stop the old instance.
 - **Removing:** point the route at whatever provides the path instead, delete
-  the parameter and the role, terminate the instance. Every worker keeps the
+  the parameter and the role, remove `aws.router_instance_id` from the
+  configuration, terminate the instance. Every worker keeps the
   configuration it started with, so nothing needs restarting.
 
 ## Cost and limits

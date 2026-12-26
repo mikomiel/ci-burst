@@ -46,7 +46,8 @@ type names), `controller.max_instances` (an integer in `1..16`, default `1`),
 `controller.pass_deadline_seconds` (an integer in `30..290`, default `240`),
 `controller.claim_grace_seconds` (an integer in `60..1800`, default `300`),
 `controller.min_queue_wait_seconds` (an integer in `0..3600`, default `0`).
-`budget.window_seconds` is an integer in `60..31536000`. Two settings have their own page:
+`budget.window_seconds` is an integer in `60..31536000`. `aws.router_instance_id` has
+its own section [below](#router-instance-id). Two settings have their own page:
 [`budget.incidental_per_hour`](deployment.md#5-write-the-deployment-toml) and the table
 [`[registration_cleanup]`](observation.md#prune-runner-registrations).
 Relative state paths resolve against the configuration file directory. Unknown
@@ -86,6 +87,29 @@ before they open or write anything (`CONFIG_INVALID`). The hold is meant to lowe
 average, the launches that short waits cause. It does not guarantee fewer launches in
 every sequence: a persistent runner that takes a long job can leave short jobs to age
 into demand.
+
+## Router instance id
+
+`aws.router_instance_id` is the EC2 instance id of [the optional router](router.md):
+`i-` followed by exactly 8 or 17 hexadecimal characters. With it, each `export` run reads
+the state of that instance and publishes [`ci_burst_router_running`](observation.md#router).
+Without it, nothing is read and nothing is published. The key does not change which
+workers start.
+
+```toml
+[aws]
+router_instance_id = "i-0123456789abcdef0"
+```
+
+A release from before this key refuses the whole file (`CONFIG_INVALID`, unknown key).
+Then `apply` starts no worker and `reap` ends no expired worker. So the order matters:
+
+1. Update ci-burst on every host that reads this file, the cleanup host included.
+2. Add the key.
+3. Before you go back to an earlier release, remove the key on every host first.
+
+After you [replace the router](router.md#8-replacing-or-removing-the-router), write the
+new id. After you remove the router, remove the key.
 
 ## Availability-zone candidates
 

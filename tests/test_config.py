@@ -276,6 +276,22 @@ class ConfigTests(unittest.TestCase):
             load(path)
         self.assertIn("unknown key", raised.exception.detail)
 
+    def test_the_router_instance_id_is_optional(self):
+        self.assertIsNone(load(write_config(self.root)).aws.router_instance_id)
+        for value in ("i-0123abcd", "i-0123456789abcdef0"):
+            with self.subTest(value):
+                path = write_config(self.root, config={"aws": {"router_instance_id": value}})
+                self.assertEqual(load(path).aws.router_instance_id, value)
+
+    def test_refuses_a_router_instance_id_that_is_not_an_ec2_instance_id(self):
+        for value in ("", "eni-0123456789abcdef0", "i-0123456789", "i-0123456789ABCDEF0", "i-0123abcd\n", 7):
+            with self.subTest(value):
+                path = write_config(self.root, config={"aws": {"router_instance_id": value}})
+                with self.assertRaises(ConfigRefusal) as raised:
+                    load(path)
+                self.assertEqual(raised.exception.reason, "CONFIG_INVALID")
+                self.assertIn("aws.router_instance_id", raised.exception.detail)
+
     def test_refuses_float_money(self):
         path = write_config(self.root)
         path.write_text(path.read_text().replace('max_spot_price = "0.0400"', "max_spot_price = 0.04"))

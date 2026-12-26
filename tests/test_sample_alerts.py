@@ -27,6 +27,7 @@ def published():
             ledger_operations=dict.fromkeys(LEDGER_STATES, 1),
             fleet={"observed_at": 1, "running_attempts": 0, "active_registrations": 0},
             apply_pass={"finished_at": 1, "decision": decision, "reason": "none", "unmet_demand": 1},
+            router_running=True,
             pause=Pause("paused", 1, "example"),
         )
         for name, labels in re.findall(r"^(\w+)\{(.*)\} ", render_metrics(summary, 1, 1), re.MULTILINE):

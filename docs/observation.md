@@ -254,7 +254,8 @@ signal, and the run must not be read as complete evidence.
 Each console is read by its own call, so one refused read costs only that worker:
 the run publishes the others and notes `console_read_failed` and
 `console_read_deferred`. No first read starts 120 seconds or more after the first
-one, so stalled reads do not use up the start timeout of the unit; the workers
+one, so stalled reads do not use up the start timeout of the unit. The read of the
+[router](#router) comes first and is part of these 120 seconds. The workers
 left wait for a later run (`console_read_deferred`). When no first read answers, the run refuses and writes
 nothing, so the record ages and a provider outage is not reported as a quiet
 fleet. Each worker's record holds in `console` what its last read gave: `read`
@@ -271,7 +272,8 @@ candidates, live evidence cannot be covered in one run and the command refuses
 (`console_read_cap_exceeded`, exit 2, nothing written).
 
 An instance without the ownership tags — a hand-launched canary — is invisible
-here on purpose; read its console directly with the provider CLI instead.
+here on purpose; read its console directly with the provider CLI instead. The one
+exception is the state, not the console, of the configured [router](#router).
 When the provider lists no owned instance, the run continues and notes
 `no_owned_instances`.
 
@@ -456,6 +458,26 @@ The second series exists only for a readable pause in force. Its `reason` label 
 the text of the operator, so it must hold no secret. The series can be late by one
 run of `export`.
 
+## Router
+
+When the configuration names [the router](configuration.md#router-instance-id), each
+`export` run asks the provider once for its state. The export identity already has the
+permission for this, `ec2:DescribeInstances`.
+
+| `ci_burst_router_running` | Meaning |
+| --- | --- |
+| 1 | the provider reports the state `running` |
+| 0 | the provider reports any other state, or does not know the instance id |
+| no series | the state is not known, or the feature is off |
+
+There is no series when the read fails or its answer cannot be trusted. The run then
+notes `router_state_omitted`, keeps every other series and does not fail. There is also
+no series, and no note, when the key is not set.
+
+The value 1 does not prove that a worker has a path out: the forwarding or the tunnel
+can fail on a running instance. The instance id is not in the series, the events or
+the panel.
+
 ## Sample alerts
 
 Each condition is one PromQL expression. It assumes that Prometheus, on a host
@@ -473,6 +495,7 @@ label matcher for each to the conditions that use `absent`.
 | No finished apply pass | `absent(ci_burst_apply_last_pass_timestamp_seconds) or time() - ci_burst_apply_last_pass_timestamp_seconds > 900` | 5m | `journalctl -u ci-burst-apply.service -n 50` on the scaler host |
 | Jobs wait and no worker comes | `(ci_burst_apply_unmet_demand > 0 or (ci_burst_apply_last_decision unless ignoring(decision, reason) ci_burst_apply_unmet_demand)) unless on(deployment) ci_burst_pause_until_timestamp_seconds` | 15m | Read the `reason` label of `ci_burst_apply_last_decision` (`slot_busy` means a full fleet); then `ci-burst explain` and [When nothing launches](troubleshooting.md#when-nothing-launches) |
 | Fleet snapshot is old | `absent(ci_burst_fleet_observation_timestamp_seconds) or time() - ci_burst_fleet_observation_timestamp_seconds > 900` | 5m | `ci-burst status`; then [Fleet snapshot](#fleet-snapshot) |
+| Router is down | `ci_burst_router_running == 0` | 10m | Start the instance, or [replace the router](router.md#8-replacing-or-removing-the-router); after a replacement, check `aws.router_instance_id` |
 | Worker did not register | `increase(ci_burst_worker_unregistered_total[1h]) > 0` | 0m | [Worker evidence](#worker-evidence) |
 | Launch outcome is unknown | `ci_burst_ledger_operations{state="uncertain"} > 0 or ci_burst_ledger_operations{state="intent"} > 0` | 15m | `ci-burst status`; then [Close an unresolved launch](troubleshooting.md#close-an-unresolved-launch) |
 | Cleanup did not run | `absent(node_systemd_timer_last_trigger_seconds{name="ci-burst-reap.timer"}) or time() - node_systemd_timer_last_trigger_seconds{name="ci-burst-reap.timer"} > 900` | 5m | `systemctl list-timers 'ci-burst-*'` on the cleanup host; then [the install steps](container.md#scheduled-operation-with-systemd) |
@@ -482,6 +505,10 @@ The second part of "Jobs wait and no worker comes" covers passes that made no
 admission decision, for example because the queue read was refused or the cleanup
 failed. The last part silences both during a readable pause. An unreadable pause
 state has no such series, so the alert still fires for it.
+"Router is down" does not fire when the series is missing, because a missing series
+says that the state is not known and not that the router is down. Look for
+`router_state_omitted` in the result of `ci-burst-export.service`. Where the key is set,
+you can alert on this too, with `absent(ci_burst_router_running)` and the same hold.
 "Cleanup did not run" also fires for a timer that was never enabled and for a
 cleanup host that is down: the series is then absent, zero or old. Without that
 exporter, run a scheduled `systemctl show` check that reports to another host,

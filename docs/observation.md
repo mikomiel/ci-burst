@@ -70,8 +70,8 @@ truncation is not redaction — read the raw line with the provider CLI when you
 need it.
 
 A marker counts only at the start of a console line, or directly after the
-cloud-init prefix. The same text later in a line is ignored, so a marker that
-starts in the middle of another writer's line is lost.
+cloud-init prefix. Only a line feed ends a line. The same text later in a line is
+ignored, so a marker that starts in the middle of another writer's line is lost.
 
 The shipped step names are `mount-options`, `register`, `claim-timeout` and `job`.
 `claim-timeout` is the expected end of a worker that took no job. The bootstrap

@@ -306,7 +306,8 @@ def parse_console(text):
     """
     steps, errors, exit_code, job_process = [], [], None, None
     spot_interruption = None
-    for raw_line in (text or "").splitlines():
+    # Not splitlines(): it also splits at `\r` and other characters that a job can print.
+    for raw_line in (text or "").split("\n"):
         line = raw_line.strip()
         if not line:
             continue

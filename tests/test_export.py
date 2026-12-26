@@ -248,6 +248,17 @@ class ParseConsoleTests(unittest.TestCase):
                 with self.subTest(prefix=prefix, marker=marker):
                     self.assertEqual(parse_console(prefix + marker), parse_console(""))
 
+    def test_only_a_line_feed_ends_a_line(self):
+        for separator in "\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029":
+            for marker, _, _ in self.MARKERS:
+                with self.subTest(separator=separator, marker=marker):
+                    text = f"  | job output{separator}{marker}\n"
+                    self.assertEqual(parse_console(text), parse_console(""))
+        for marker, field, value in self.MARKERS:
+            with self.subTest(marker=marker):
+                facts = parse_console(f"  | job output\r\n{marker}\r\n")
+                self.assertEqual(getattr(facts, field), value)
+
     def test_a_failure_is_classified_anywhere_in_a_line(self):
         for prefix in ("", "  | ", "other text ", "[   10.7] cloud-init[400]: "):
             with self.subTest(prefix=prefix):

@@ -4105,7 +4105,7 @@ class ExportCliTests(unittest.TestCase):
 
 
 class ExportOutputPathTests(unittest.TestCase):
-    """An output option that names an input of the run, or a directory, refuses the run."""
+    """Unsafe output paths stop the run before any work."""
 
     def setUp(self):
         self._directory = tempfile.TemporaryDirectory()
@@ -4151,6 +4151,62 @@ class ExportOutputPathTests(unittest.TestCase):
                     self.assertIn(option, result["error"]["detail"])
                     self.assertEqual(aws.calls, [])
                     self.assertEqual(self.tree(), before)
+
+    def assert_output_conflict(self, first, second, **paths):
+        before = self.tree()
+        args = []
+        for name, path in paths.items():
+            args.extend((f"--{name}-file", str(path)))
+        code, result, aws = self.run_cli(*args)
+        self.assertEqual(code, 2)
+        self.assertEqual(result["error"]["reason"], "OUTPUT_REFUSED")
+        self.assertIn(first, result["error"]["detail"])
+        self.assertIn(second, result["error"]["detail"])
+        self.assertEqual(aws.calls, [])
+        self.assertEqual(self.tree(), before)
+
+    def test_metrics_cannot_replace_the_record(self):
+        record = self.root / "record"
+        record.write_bytes(b"saved record")
+        self.assert_output_conflict(
+            "--metrics-file", "--state-file", metrics=record, state=record
+        )
+
+    def test_metrics_cannot_replace_the_default_record_before_it_exists(self):
+        self.assert_output_conflict(
+            "--metrics-file", "--state-file", metrics=default_record_path(self.database)
+        )
+
+    def test_relative_events_path_cannot_name_the_metrics_file(self):
+        metrics = self.root / "metrics"
+        self.assert_output_conflict(
+            "--metrics-file",
+            "--events-file",
+            metrics=metrics,
+            events=os.path.relpath(metrics),
+        )
+
+    def test_events_cannot_link_to_the_record(self):
+        record = self.root / "record"
+        record.touch()
+        events = self.root / "events"
+        events.symlink_to(record)
+        self.assert_output_conflict(
+            "--events-file",
+            "--state-file",
+            metrics=self.root / "metrics",
+            events=events,
+            state=record,
+        )
+
+    def test_metrics_cannot_be_a_hard_link_to_the_record(self):
+        record = self.root / "record"
+        record.touch()
+        metrics = self.root / "metrics"
+        os.link(record, metrics)
+        self.assert_output_conflict(
+            "--metrics-file", "--state-file", metrics=metrics, state=record
+        )
 
     def test_an_empty_metrics_path_is_refused(self):
         code, result, aws = self.run_cli("--metrics-file", "")

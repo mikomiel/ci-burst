@@ -63,8 +63,8 @@ apt-get update -y
 # "cannot find Scrt1.o". jq, podman, make and gcc are the 2026-11-11 additions
 # to the 2026-11-10 set.
 apt-get install -y --no-install-recommends \
-  ca-certificates curl git rsync unzip xz-utils file bats shellcheck shfmt zsh jq \
-  make gcc libc6-dev podman \
+  ca-certificates curl git rsync unzip xz-utils file acl bats shellcheck shfmt zsh jq \
+  make gcc libc6-dev podman nginx-light \
   python3 python3-yaml iptables awscli \
   postgresql-17 zlib1g xvfb fonts-noto-color-emoji fonts-unifont libfontconfig1 \
   libfreetype6 xfonts-scalable fonts-liberation fonts-ipafont-gothic \
@@ -73,6 +73,10 @@ apt-get install -y --no-install-recommends \
   libdbus-1-3 libdrm2 libgbm1 libglib2.0-0t64 libnspr4 libnss3 libpango-1.0-0 \
   libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 \
   libxkbcommon0 libxrandr2
+
+# Binary only for loopback nginx tests; never run a daemon in worker images.
+systemctl disable --now nginx.service || true
+systemctl mask nginx.service
 
 # The unprivileged account jobs run as. A baked image must never carry a
 # previous registration; the runtime bootstrap removes any stale file before
@@ -227,7 +231,7 @@ chmod -R a+rX /usr/local/lib/uv-toolchain /usr/local/lib/node-toolchain /usr/loc
 # groups execute.
 have=0
 miss=0
-for tool in jq zsh ruff tar curl flock systemd-tmpfiles dpkg-query \
+for tool in getfacl setfacl jq zsh ruff tar curl flock systemd-tmpfiles dpkg-query \
             uv node npm python3 git make gcc podman promtool actionlint zizmor forgejo-runner psql; do
   if command -v "$tool" >/dev/null 2>&1; then
     echo "HAVE $tool"
@@ -246,6 +250,13 @@ for binary in /usr/lib/postgresql/*/bin/postgres /usr/lib/postgresql/*/bin/initd
     miss=$((miss + 1))
   fi
 done
+if [ -x /usr/sbin/nginx ]; then
+  echo "HAVE nginx"
+  have=$((have + 1))
+else
+  echo "MISS nginx"
+  miss=$((miss + 1))
+fi
 if [ -x /usr/libexec/podman/quadlet ]; then
   echo "HAVE quadlet"
   have=$((have + 1))

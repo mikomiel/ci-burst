@@ -83,23 +83,24 @@ that sets the version.
 
 | Tool | Installed as | Version pin | Source line |
 |---|---|---|---|
-| `uv`, `uvx` | pinned download | 0.13.7 | 134 (pin), 148-156 |
-| `node`, `npm`, `npx` | pinned download; `npm` and `npx` come with the node release | node 24.22.1 | 136 (pin), 158-167 |
-| `ruff` | package from the Python package index, installed with `uv tool install` | the `RUFF_VERSION` input; it is required and has no default and no checksum | 54-58 (pin), 176-179 |
-| `promtool` (this binary only, not the Prometheus server) | pinned download | 3.16.0 | 140 (pin), 181-187 |
-| `actionlint` (flat archive; runs `-version` probe as `runner`) | pinned download | 1.7.12 | 142 (pin), 189-199 |
-| `zizmor` (flat archive; runs `--version` probe as `runner`) | pinned download | 1.33.1 | 144 (pin), 201-209 |
-| `forgejo-runner` | pinned download | 13.2.1 | 138 (pin), 211-216 |
-| `git`, `curl`, `rsync`, `unzip`, `xz` (`xz-utils`), `file`, `jq`, `zsh`, `bats`, `shellcheck` | package (Debian apt) | not pinned | 66 |
+| `uv`, `uvx` | pinned download | 0.13.7 | 138 (pin), 152-160 |
+| `node`, `npm`, `npx` | pinned download; `npm` and `npx` come with the node release | node 24.22.1 | 140 (pin), 162-171 |
+| `ruff` | package from the Python package index, installed with `uv tool install` | the `RUFF_VERSION` input; it is required and has no default and no checksum | 54-58 (pin), 180-183 |
+| `promtool` (this binary only, not the Prometheus server) | pinned download | 3.16.0 | 144 (pin), 185-191 |
+| `actionlint` (flat archive; runs `-version` probe as `runner`) | pinned download | 1.7.12 | 146 (pin), 193-203 |
+| `zizmor` (flat archive; runs `--version` probe as `runner`) | pinned download | 1.33.1 | 148 (pin), 205-213 |
+| `forgejo-runner` | pinned download | 13.2.1 | 142 (pin), 215-220 |
+| `git`, `curl`, `rsync`, `unzip`, `xz` (`xz-utils`), `file`, `getfacl`/`setfacl` (`acl`), `jq`, `zsh`, `bats`, `shellcheck` | package (Debian apt) | not pinned | 66 |
 | `/usr/bin/shfmt` with `--to-json -ln bash` | package (Debian apt); the build checks the AST of `:` as `runner` | not pinned | 66; see the inventory probe |
-| `make`, `gcc`, `libc6-dev` (so that `gcc` can link) | package (Debian apt) | not pinned | 67; link check 256-264 |
-| `podman` and the Quadlet generator `/usr/libexec/podman/quadlet` | package (Debian apt) | not pinned | 67; Quadlet check 249-255 |
+| `make`, `gcc`, `libc6-dev` (so that `gcc` can link) | package (Debian apt) | not pinned | 67; link check 267-275 |
+| `podman` and the Quadlet generator `/usr/libexec/podman/quadlet` | package (Debian apt) | not pinned | 67; Quadlet check 260-266 |
+| `/usr/sbin/nginx` (`nginx-light`, binary only; `nginx.service` disabled and masked) | package (Debian apt) | not pinned | 67, 78-79; nginx check 253-259 |
 | `python3` and its `yaml` module (`python3-yaml`); no `pip` ([warm-image.md](../../../docs/warm-image.md#pip)) | package (Debian apt) | not pinned | 68 |
 | `aws` (`awscli`), and `iptables` with `ip6tables` (package `iptables`); the bootstrap uses them as root | package (Debian apt) | not pinned | 68 |
-| `postgres` and `initdb` in `/usr/lib/postgresql/*/bin/`, not on `PATH`; `psql` | package (Debian apt); `psql` arrives as a dependency of `postgresql-17` | major version 17 in the package name, minor version not pinned | 69; checks 230-231, 240-248 |
+| `postgres` and `initdb` in `/usr/lib/postgresql/*/bin/`, not on `PATH`; `psql` | package (Debian apt); `psql` arrives as a dependency of `postgresql-17` | major version 17 in the package name, minor version not pinned | 69; checks 234-235, 244-252 |
 | `Xvfb` (`xvfb`); not `xvfb-run`, which needs `xauth`, and the recipe installs no recommended package | package (Debian apt) | not pinned | 69 |
 | `ca-certificates`, `zlib1g`, fonts (`fonts-*`, `xfonts-scalable`) and shared libraries (`lib*`) for a browser; no browser is installed | package (Debian apt) | not pinned | 66, 69-75 |
-| `tar`, `flock`, `systemd-tmpfiles`, `dpkg-query` | Debian 13 base image; the recipe does not install them, and its probe fails the build when one is missing | not pinned | 230 |
+| `tar`, `flock`, `systemd-tmpfiles`, `dpkg-query` | Debian 13 base image; the recipe does not install them, and its probe fails the build when one is missing | not pinned | 234 |
 
 ### Optional warm layer
 

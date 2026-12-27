@@ -541,6 +541,21 @@ class WorkerBuildInputsTests(unittest.TestCase):
         self.assertLess(probe, refusal)
         self.assertLess(refusal, self.ready)
 
+    def test_installs_acl_and_masked_nginx_binary_and_probes_before_ready(self):
+        install = self.script.split("apt-get install -y --no-install-recommends ", 1)[1].split("\n\n", 1)[0]
+        packages = shlex.split(install.replace("\\\n", " "))
+        self.assertIn("acl", packages)
+        self.assertIn("nginx-light", packages)
+        mask = self.script.index("systemctl mask nginx.service")
+        probe_tools = self.script.index("for tool in ")
+        nginx_probe = self.script.index("if [ -x /usr/sbin/nginx ]; then")
+        refusal = self.script.index('if [ "$miss" -ne 0 ]; then')
+        self.assertIn("getfacl", self.script[probe_tools:nginx_probe])
+        self.assertIn("setfacl", self.script[probe_tools:nginx_probe])
+        self.assertLess(mask, probe_tools)
+        self.assertLess(nginx_probe, refusal)
+        self.assertLess(refusal, self.ready)
+
     def test_records_versions_checksums_packages_and_the_script_hash(self):
         section = self.script[self.script.index("script_path=$0"): self.ready]
         for marker in (

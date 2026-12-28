@@ -322,6 +322,9 @@ def merge_decision(pr, reviews, runs, statuses, comparison, maintainers=()):
     try:
         if not pull_scope(pr) or pr["draft"]:
             return False, "pull_not_ready"
+        head_repo = pr["head"].get("repo")
+        if not isinstance(head_repo, dict) or head_repo.get("full_name") != REPOSITORY:
+            return False, "pull_request_from_fork"
         if pr.get("mergeable") is not True or pr.get("mergeable_state") != "clean":
             return False, "mergeability_not_clean"
         state, reason = review_verdict(reviews, pr["head"]["sha"], pr["user"]["login"], maintainers)

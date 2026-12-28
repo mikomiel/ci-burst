@@ -21,7 +21,7 @@ def review(state="APPROVED", head=HEAD, number=1, login="ecomwizards-gandalf[bot
 def pull(number=1, head=HEAD):
     return {"number": number, "state": "open", "draft": False,
             "user": {"login": "contributor"},
-            "head": {"sha": head},
+            "head": {"sha": head, "repo": {"full_name": "mikomiel/ci-burst"}},
             "base": {"sha": BASE, "ref": "main", "repo": {"full_name": "mikomiel/ci-burst"}},
             "changed_files": 1, "mergeable": True, "mergeable_state": "clean"}
 
@@ -265,6 +265,16 @@ class MergeTests(unittest.TestCase):
             pr = pull()
             pr["base"][key] = value
             self.assertFalse(self.decide(pr=pr)[0])
+
+    def test_fork_pull_request_refuses_automerge(self):
+        for head_repo in (None, {}, {"full_name": "someone/ci-burst"}):
+            with self.subTest(head_repo=head_repo):
+                pr = pull()
+                if head_repo is None:
+                    pr["head"].pop("repo", None)
+                else:
+                    pr["head"]["repo"] = head_repo
+                self.assertEqual(self.decide(pr=pr), (False, "pull_request_from_fork"))
 
     def test_no_review_or_missing_check_cannot_merge(self):
         self.assertFalse(self.decide(reviews=[])[0])

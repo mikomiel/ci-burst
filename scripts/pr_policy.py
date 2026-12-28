@@ -20,6 +20,7 @@ DECISIVE = {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}
 REVIEW_STATES = DECISIVE | {"COMMENTED", "PENDING"}
 ORDINARY_ROOT_DOCS = {"README.md", "CHANGELOG.md"}
 ORDINARY_CHANGE_DOCS = {"proposal.md", "design.md", "tasks.md", ".openspec.yaml"}
+SENSITIVE_BASENAMES = frozenset({"AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "LICENSE", "SECURITY.md"})
 ORDINARY_EXACT_PATHS = frozenset({
     "ci_burst/__main__.py",
     "ci_burst/aws.py",
@@ -39,22 +40,33 @@ ORDINARY_EXACT_PATHS = frozenset({
     "ci_burst/registration_prune.py",
     "ci_burst/report.py",
     "ci_burst/settings.py",
+    "docs/admission.md",
+    "docs/configuration.md",
+    "docs/container.md",
+    "docs/contracts.md",
+    "docs/costs.md",
+    "docs/deployment.md",
+    "docs/observation.md",
+    "docs/operations.md",
+    "docs/panel.md",
+    "docs/pilot-checklist.md",
+    "docs/region-move.md",
+    "docs/router.md",
+    "docs/runner-setup.md",
+    "docs/scheduling.md",
+    "docs/state.md",
+    "docs/troubleshooting.md",
+    "docs/warm-image.md",
     "tests/support.py",
     "tests/test_aws.py",
-    "tests/test_cache_environment.py",
     "tests/test_cli.py",
     "tests/test_close_intent.py",
-    "tests/test_config.py",
-    "tests/test_container_lifecycle.py",
     "tests/test_controller.py",
-    "tests/test_copy_parameter.py",
     "tests/test_cost.py",
-    "tests/test_create_identity.py",
     "tests/test_explain.py",
     "tests/test_export.py",
     "tests/test_fault_matrix.py",
     "tests/test_forgejo.py",
-    "tests/test_image_refresh.py",
     "tests/test_launch_evidence.py",
     "tests/test_ledger.py",
     "tests/test_ledger_properties.py",
@@ -62,18 +74,9 @@ ORDINARY_EXACT_PATHS = frozenset({
     "tests/test_multiaz.py",
     "tests/test_offline_demo.py",
     "tests/test_pause.py",
-    "tests/test_pause_program.py",
-    "tests/test_prerequisites.py",
-    "tests/test_refresh_retention.py",
     "tests/test_registration_prune.py",
     "tests/test_report.py",
-    "tests/test_router_artefact.py",
-    "tests/test_router_change_type.py",
-    "tests/test_runner_bootstrap.py",
     "tests/test_sample_alerts.py",
-    "tests/test_settings.py",
-    "tests/test_warm_cache.py",
-    "tests/test_worker_image.py",
 })
 
 # release-please generates this branch from the package name and the base
@@ -297,17 +300,20 @@ def changed_paths(comparison, declared, base):
 def sensitive(path):
     """Unknown areas are human-only, not implicitly safe for automation.
 
-    Mirrors ``.github/merge-guard.toml``: root README/CHANGELOG, direct
-    ``docs/*.md``, named OpenSpec change documents, ``tests/fixtures/**``, and
-    the explicit non-version ``ci_burst/`` modules, ordinary unit tests, and
-    ``tests/support.py`` in ``ORDINARY_EXACT_PATHS``.
+    Mirrors ``.github/merge-guard.toml``: root README/CHANGELOG, named OpenSpec
+    change documents, JSON fixtures under ``tests/fixtures/*.json`` and
+    ``tests/fixtures/forgejo/*.json``, and the explicit docs, non-version
+    ``ci_burst/`` modules, pure unit tests, and ``tests/support.py`` in
+    ``ORDINARY_EXACT_PATHS``. Sensitive basenames are denied before any check.
     """
+    parts = PurePosixPath(path).parts
+    if parts and parts[-1] in SENSITIVE_BASENAMES:
+        return True
     if path in ORDINARY_ROOT_DOCS or path in ORDINARY_EXACT_PATHS:
         return False
-    parts = PurePosixPath(path).parts
-    if len(parts) == 2 and parts[0] == "docs" and parts[1].endswith(".md"):
+    if len(parts) == 3 and parts[:2] == ("tests", "fixtures") and parts[2].endswith(".json"):
         return False
-    if parts[:2] == ("tests", "fixtures"):
+    if len(parts) == 4 and parts[:3] == ("tests", "fixtures", "forgejo") and parts[3].endswith(".json"):
         return False
     if parts[:2] == ("openspec", "changes"):
         if len(parts) == 4 and parts[3] in ORDINARY_CHANGE_DOCS:
@@ -315,7 +321,6 @@ def sensitive(path):
         if len(parts) == 6 and parts[3] == "specs" and parts[5] == "spec.md":
             return False
     return True
-
 
 def merge_decision(pr, reviews, runs, statuses, comparison, maintainers=()):
     """Native GraphQL reviewDecision is intentionally not an input gate."""

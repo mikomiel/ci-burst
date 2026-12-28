@@ -289,7 +289,17 @@ class MergeTests(unittest.TestCase):
                  "tests/test_pr_policy.py", "tests/test_public_content_scan.py",
                  "tests/test_release_state.py", "tests/test_review_signal.py",
                  "tests/test_run_tests.py", "tests/workflow-policy.test.mjs",
-                 "tests/test_unlisted.py",
+                 "tests/test_runner_bootstrap.py", "tests/test_copy_parameter.py",
+                 "tests/test_create_identity.py", "tests/test_cache_environment.py",
+                 "tests/test_container_lifecycle.py", "tests/test_image_refresh.py",
+                 "tests/test_pause_program.py", "tests/test_prerequisites.py",
+                 "tests/test_refresh_retention.py", "tests/test_router_artefact.py",
+                 "tests/test_router_change_type.py", "tests/test_warm_cache.py",
+                 "tests/test_worker_image.py", "tests/test_config.py",
+                 "tests/test_settings.py", "tests/test_unlisted.py",
+                 "docs/AGENTS.md", "docs/AGENTS.override.md", "docs/new-unlisted.md",
+                 "tests/fixtures/AGENTS.md", "tests/fixtures/forgejo/AGENTS.md",
+                 "tests/fixtures/test_evil.py",
                  "AGENTS.md", "component/AGENTS.md", "CONTRIBUTING.md", "SECURITY.md",
                  "package.json", "package-lock.json", "pyproject.toml", "uv.lock",
                  "release-please-config.json", ".release-please-manifest.json",
@@ -335,7 +345,7 @@ class MergeTests(unittest.TestCase):
         data = tomllib.loads((Path(__file__).resolve().parents[1] / ".github" / "merge-guard.toml").read_text())
         exact = {
             path for path in data["paths"]["ordinary"]
-            if path.startswith(("ci_burst/", "tests/")) and not path.endswith("/**")
+            if path.startswith(("docs/", "ci_burst/", "tests/")) and "*" not in path
         }
         self.assertEqual(policy.ORDINARY_EXACT_PATHS, exact)
 

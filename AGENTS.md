@@ -66,14 +66,14 @@ npm run check:spec
 - `.github/merge-guard.toml` owns the merge policy (`scripts/pr_policy.py` only
   while `MERGE_GUARD_ACTIVE` is not `true`). An approval must end with the line
   `Reviewed-Head: <full head SHA>`; see `CONTRIBUTING.md` "Review and merge".
-  Ordinary paths are `README.md`, `CHANGELOG.md`, `docs/*.md`, the named
-  OpenSpec documents, the explicit non-version `ci_burst/` modules, the
-  explicit ordinary unit test files, `tests/support.py`, and
-  `tests/fixtures/**`. Every other path needs a maintainer merge, including
-  these instructions, `ci_burst/__init__.py`, `tests/conftest.py`,
-  guard/policy/CI/IAM/deploy/release tests, `.github/`, `scripts/`, `deploy/`,
-  the licence and the dependency files. Do not narrow that boundary to unblock
-  a pull request.
+  Ordinary paths are `README.md`, `CHANGELOG.md`, the 17 explicit `docs/*.md`
+  files, the named OpenSpec documents, the explicit non-version `ci_burst/`
+  modules, the explicit pure unit test files, `tests/support.py`,
+  `tests/fixtures/*.json`, and `tests/fixtures/forgejo/*.json`. Every other path
+  needs a maintainer merge, including these instructions, `ci_burst/__init__.py`,
+  `tests/conftest.py`, guard/policy/CI/IAM/deploy/bootstrap/credential/release
+  tests, `.github/`, `scripts/`, `deploy/`, the licence and the dependency
+  files. Do not narrow that boundary to unblock a pull request.
 - A source change does not authorize a release tag. A maintainer merges the
   release pull request to authorize the tag, the controller image and the GitHub
   Release. Neither authorizes a package, a warm worker image, a deployment, a

@@ -84,17 +84,17 @@ posted App approval is not proof that GitHub counted it.
   merges only with the review bot's own approval of the current head.
 
 Automation's merge scope is exactly the ordinary-path allowlist: `README.md`,
-`CHANGELOG.md`, `docs/*.md`, the named OpenSpec proposal, design, tasks,
-metadata and capability-spec files, the explicit non-version `ci_burst/`
-modules, the explicit ordinary unit test files, `tests/support.py`, and
-`tests/fixtures/**`. A person merges everything else, including
-`ci_burst/__init__.py`, `tests/conftest.py`, guard/policy/CI/IAM/deploy/release
-tests, `.github/`, workflows, scripts, `deploy/`, agent instructions and
-dependency or packaging files. That is the intended scope, not a gap. Unknown
-paths are not implicitly safe. A rename counts with both its names, and an incomplete file
-list is a refusal. A person also merges every pull request from a fork, whatever it
-changes. New ordinary areas require a reviewed policy
-change and tests.
+`CHANGELOG.md`, the 17 explicit `docs/*.md` files, the named OpenSpec proposal,
+design, tasks, metadata and capability-spec files, the explicit non-version
+`ci_burst/` modules, the explicit pure unit test files, `tests/support.py`,
+`tests/fixtures/*.json`, and `tests/fixtures/forgejo/*.json`. A person merges
+everything else, including `ci_burst/__init__.py`, `tests/conftest.py`,
+guard/policy/CI/IAM/deploy/bootstrap/credential/release tests, `.github/`,
+workflows, scripts, `deploy/`, agent instructions and dependency or packaging
+files. That is the intended scope, not a gap. Unknown paths are not implicitly
+safe. A rename counts with both its names, and an incomplete file list is a
+refusal. A person also merges every pull request from a fork, whatever it
+changes. New ordinary areas require a reviewed policy change and tests.
 
 The publisher and merger run only trusted default-branch definitions. Neither
 executes PR-head code or consumes PR-produced artifacts with a write token. The

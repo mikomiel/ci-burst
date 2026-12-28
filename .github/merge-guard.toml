@@ -34,5 +34,10 @@ ordinary = [
   "openspec/changes/*/tasks.md",
   "openspec/changes/*/.openspec.yaml",
   "openspec/changes/*/specs/*/spec.md",
+  "ci_burst/*.py",
+  "docs/*.md",
+  "tests/test_*.py",
+  "tests/support.py",
+  "tests/fixtures/**",
 ]
 dependency_update_exemption = false

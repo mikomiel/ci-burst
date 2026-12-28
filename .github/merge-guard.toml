@@ -23,6 +23,7 @@ merge_workflow = "merge-guard-merge.yml"
 # line of each approval must be `Reviewed-Head: <full head SHA>`.
 carry_unchanged_diff = false
 require_reviewed_head = true
+allow_clean_refresh = true
 
 [paths]
 # An allowlist. A person merges everything else.

@@ -25,6 +25,7 @@ INTENDED = {
         "merge_workflow": "merge-guard-merge.yml",
         "carry_unchanged_diff": False,
         "require_reviewed_head": True,
+        "allow_clean_refresh": True,
     },
     "paths": {
         "ordinary": [

@@ -102,9 +102,18 @@ class MergeGuardPolicyTests(unittest.TestCase):
     def test_the_policy_is_exactly_the_intended_one(self) -> None:
         self.assertEqual(tomllib.loads(POLICY.read_text()), INTENDED)
 
-
     def test_sensitive_and_removed_paths_do_not_match_ordinary_patterns(self) -> None:
-        from pathlib import PurePosixPath
+        import fnmatch
+
+        def _matches(path: str, pattern: str) -> bool:
+            if pattern.endswith("/**"):
+                prefix = pattern[:-3]
+                return path == prefix or path.startswith(prefix + "/")
+            path_parts = path.split("/")
+            pat_parts = pattern.split("/")
+            return len(path_parts) == len(pat_parts) and all(
+                fnmatch.fnmatchcase(part, pat) for part, pat in zip(path_parts, pat_parts)
+            )
 
         ordinary = tomllib.loads(POLICY.read_text())["paths"]["ordinary"]
         blocked = (
@@ -132,13 +141,8 @@ class MergeGuardPolicyTests(unittest.TestCase):
         )
         for path in blocked:
             with self.subTest(path=path):
-                matched = any(
-                    PurePosixPath(path).full_match(pat)
-                    if "*" in pat
-                    else path == pat
-                    for pat in ordinary
-                )
-                self.assertFalse(matched, path)
+                self.assertFalse(any(_matches(path, pat) for pat in ordinary), path)
+
 
 if __name__ == "__main__":
     unittest.main()

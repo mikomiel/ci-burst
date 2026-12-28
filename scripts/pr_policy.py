@@ -20,6 +20,61 @@ DECISIVE = {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}
 REVIEW_STATES = DECISIVE | {"COMMENTED", "PENDING"}
 ORDINARY_ROOT_DOCS = {"README.md", "CHANGELOG.md"}
 ORDINARY_CHANGE_DOCS = {"proposal.md", "design.md", "tasks.md", ".openspec.yaml"}
+ORDINARY_EXACT_PATHS = frozenset({
+    "ci_burst/__main__.py",
+    "ci_burst/aws.py",
+    "ci_burst/cli.py",
+    "ci_burst/config.py",
+    "ci_burst/controller.py",
+    "ci_burst/cost.py",
+    "ci_burst/credit.py",
+    "ci_burst/errors.py",
+    "ci_burst/explain.py",
+    "ci_burst/export.py",
+    "ci_burst/forgejo.py",
+    "ci_burst/launch_evidence.py",
+    "ci_burst/ledger.py",
+    "ci_burst/money.py",
+    "ci_burst/pause.py",
+    "ci_burst/registration_prune.py",
+    "ci_burst/report.py",
+    "ci_burst/settings.py",
+    "tests/support.py",
+    "tests/test_aws.py",
+    "tests/test_cache_environment.py",
+    "tests/test_cli.py",
+    "tests/test_close_intent.py",
+    "tests/test_config.py",
+    "tests/test_container_lifecycle.py",
+    "tests/test_controller.py",
+    "tests/test_copy_parameter.py",
+    "tests/test_cost.py",
+    "tests/test_create_identity.py",
+    "tests/test_explain.py",
+    "tests/test_export.py",
+    "tests/test_fault_matrix.py",
+    "tests/test_forgejo.py",
+    "tests/test_image_refresh.py",
+    "tests/test_launch_evidence.py",
+    "tests/test_ledger.py",
+    "tests/test_ledger_properties.py",
+    "tests/test_money.py",
+    "tests/test_multiaz.py",
+    "tests/test_offline_demo.py",
+    "tests/test_pause.py",
+    "tests/test_pause_program.py",
+    "tests/test_prerequisites.py",
+    "tests/test_refresh_retention.py",
+    "tests/test_registration_prune.py",
+    "tests/test_report.py",
+    "tests/test_router_artefact.py",
+    "tests/test_router_change_type.py",
+    "tests/test_runner_bootstrap.py",
+    "tests/test_sample_alerts.py",
+    "tests/test_settings.py",
+    "tests/test_warm_cache.py",
+    "tests/test_worker_image.py",
+})
 
 # release-please generates this branch from the package name and the base
 # branch; the PR is opened with the maintainer's token, and only these files
@@ -242,12 +297,18 @@ def changed_paths(comparison, declared, base):
 def sensitive(path):
     """Unknown areas are human-only, not implicitly safe for automation.
 
-    This pre-implementation repository initially admits documentation only.
-    New ordinary code areas require a reviewed policy change and tests.
+    Mirrors ``.github/merge-guard.toml``: root README/CHANGELOG, direct
+    ``docs/*.md``, named OpenSpec change documents, ``tests/fixtures/**``, and
+    the explicit non-version ``ci_burst/`` modules, ordinary unit tests, and
+    ``tests/support.py`` in ``ORDINARY_EXACT_PATHS``.
     """
-    if path in ORDINARY_ROOT_DOCS:
+    if path in ORDINARY_ROOT_DOCS or path in ORDINARY_EXACT_PATHS:
         return False
     parts = PurePosixPath(path).parts
+    if len(parts) == 2 and parts[0] == "docs" and parts[1].endswith(".md"):
+        return False
+    if parts[:2] == ("tests", "fixtures"):
+        return False
     if parts[:2] == ("openspec", "changes"):
         if len(parts) == 4 and parts[3] in ORDINARY_CHANGE_DOCS:
             return False

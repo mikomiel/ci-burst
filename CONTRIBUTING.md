@@ -84,9 +84,12 @@ posted App approval is not proof that GitHub counted it.
   merges only with the review bot's own approval of the current head.
 
 Automation's merge scope is exactly the ordinary-path allowlist: `README.md`,
-`CHANGELOG.md` and the named OpenSpec proposal, design, tasks, metadata and
-capability-spec files. A person merges everything else, such as `ci_burst/`,
-`docs/`, `tests/`, `.github/`, workflows, scripts, agent instructions and
+`CHANGELOG.md`, `docs/*.md`, the named OpenSpec proposal, design, tasks,
+metadata and capability-spec files, the explicit non-version `ci_burst/`
+modules, the explicit ordinary unit test files, `tests/support.py`, and
+`tests/fixtures/**`. A person merges everything else, including
+`ci_burst/__init__.py`, `tests/conftest.py`, guard/policy/CI/IAM/deploy/release
+tests, `.github/`, workflows, scripts, `deploy/`, agent instructions and
 dependency or packaging files. That is the intended scope, not a gap. Unknown
 paths are not implicitly safe. A rename counts with both its names, and an incomplete file
 list is a refusal. A person also merges every pull request from a fork, whatever it

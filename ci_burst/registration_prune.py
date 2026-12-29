@@ -22,7 +22,7 @@ from pathlib import Path
 
 from .config import REGISTRATION_STATE_FILE as STATE_FILE, WORKER_LIFETIME_SECONDS
 from .errors import ConfigRefusal, ObservationRefusal
-from .export import _read_event_file, _write_atomic
+from .export import _read_event_file, _refuse_constant, _refuse_repeated_member, _write_atomic
 from .forgejo import _FORBIDDEN_DETAILS, ForgejoObserver, ForgejoRegistrations
 
 #: ``deploy/runner/bootstrap.sh`` registers ``burst-<hostname>``; no other name is this fleet's.
@@ -149,14 +149,23 @@ def _read_state(path):
         content = _read_event_file(path, MAX_STATE_BYTES)
         if content is None:
             return {}, False
-        document = json.loads(content.decode("utf-8"))
-        if document["version"] != 1:
+        document = json.loads(
+            content.decode("utf-8"),
+            parse_constant=_refuse_constant,
+            object_pairs_hook=_refuse_repeated_member,
+        )
+        if type(document["version"]) is not int or document["version"] != 1:
             raise ValueError("version")
         stored = {}
         for key, entry in document["seen"].items():
+            identifier = int(key)
+            if str(identifier) != key or identifier < 1:
+                raise ValueError("key")
             if not isinstance(entry["uuid"], str) or type(entry["first_seen"]) is not int:
                 raise ValueError("entry")
-            stored[int(key)] = (entry["uuid"], entry["first_seen"])
+            if entry["first_seen"] < 0:
+                raise ValueError("first_seen")
+            stored[identifier] = (entry["uuid"], entry["first_seen"])
         return stored, False
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return {}, True

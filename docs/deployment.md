@@ -89,7 +89,7 @@ network in the template only for the single-zone form.
 the rule.
 
 A private worker subnet with no NAT device of its own needs the optional in-VPC
-router: one instance that is the subnets' default route target and rewrites
+router: one instance that is the subnets' IPv4 default route target and rewrites
 their source address. [router.md](router.md) owns what it is, how it is built
 and how a candidate is qualified. It is not part of the controller, and it reads
 one SSM parameter.
@@ -473,8 +473,9 @@ It checks, from read-only describe calls:
   `[worker].labels`, in its order, in place of the placeholders and trailing newlines
   aside (`template_bootstrap_drift`);
 - every configured candidate's subnet exists in that zone and Region, and its
-  route table (or the VPC's main route table) has an active default route;
-- when that default route targets a network interface or an instance, the
+  route table (or the VPC's main route table) has an active IPv4 default route
+  (`0.0.0.0/0`); an IPv6 default route (`::/0`) does not satisfy worker egress;
+- when that IPv4 default route targets a network interface or an instance, the
   owning instance is running and its boot configuration names the candidate's
   subnet CIDR (`router_forwarding_missing_cidr` when a configured CIDR is
   absent, `router_user_data_unavailable` when it cannot be read, and

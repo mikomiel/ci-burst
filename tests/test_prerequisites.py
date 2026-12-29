@@ -1088,6 +1088,74 @@ class PrerequisiteTests(unittest.TestCase):
         ]
         self.assert_drift(self.check(), "egress_route_blackhole")
 
+    def test_active_ipv6_default_route_does_not_mask_a_blackholed_ipv4_route(self):
+        self.ec2.route_tables = [
+            route_table_data(
+                Routes=[
+                    {
+                        "DestinationCidrBlock": "0.0.0.0/0",
+                        "NatGatewayId": "nat-1",
+                        "State": "blackhole",
+                    },
+                    {
+                        "DestinationIpv6CidrBlock": "::/0",
+                        "EgressOnlyInternetGatewayId": "eigw-1",
+                        "State": "active",
+                    },
+                ]
+            )
+        ]
+        result = self.check()
+        self.assert_drift(result, "egress_route_blackhole")
+        placement = self.records(result, "placement")[0]
+        self.assertEqual(placement["status"], "drift")
+        self.assertNotIn("egress_route", placement["facts"])
+        self.assertEqual(self.records(result, "router"), [])
+
+    def test_only_an_active_ipv6_default_route_is_missing_egress(self):
+        self.ec2.route_tables = [
+            route_table_data(
+                Routes=[
+                    {
+                        "DestinationIpv6CidrBlock": "::/0",
+                        "EgressOnlyInternetGatewayId": "eigw-1",
+                        "State": "active",
+                    }
+                ]
+            )
+        ]
+        result = self.check()
+        self.assert_drift(result, "egress_route_missing")
+        placement = self.records(result, "placement")[0]
+        self.assertEqual(placement["status"], "drift")
+        self.assertNotIn("egress_route", placement["facts"])
+        self.assertEqual(self.records(result, "router"), [])
+
+    def test_an_ipv6_default_route_before_the_ipv4_router_does_not_replace_the_router_target(self):
+        self.use_router(source_dest_check=True)
+        self.ec2.route_tables[0]["Routes"].insert(
+            0,
+            {
+                "DestinationIpv6CidrBlock": "::/0",
+                "GatewayId": "igw-0123456789abcdef0",
+                "State": "active",
+            },
+        )
+        result = self.check()
+        self.assert_drift(result, "router_source_dest_check_enabled")
+        placement = self.records(result, "placement")[0]
+        self.assertEqual(
+            placement["facts"]["egress_route"],
+            {
+                "destination": "0.0.0.0/0",
+                "target": ROUTER_ENI_ID,
+                "target_kind": "NetworkInterfaceId",
+            },
+        )
+        router = self.records(result, "router")[0]
+        self.assertEqual(router["target"], ROUTER_ENI_ID)
+        self.assertEqual(router["facts"]["instance_id"], ROUTER_INSTANCE_ID)
+
     # -- the optional router ---------------------------------------------
     def test_router_forwarding_the_candidate_cidr_passes(self):
         self.use_router()

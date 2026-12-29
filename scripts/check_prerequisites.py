@@ -9,7 +9,7 @@ launch fails. It also compares the pinned template version's user data with
 version with ``forgejo.base_url`` and ``worker.labels`` filled in, so a repository
 edit that was never published is drift rather than a silent no-op.
 
-When a candidate's default route targets a network interface or an instance,
+When a candidate's IPv4 default route (`0.0.0.0/0`) targets a network interface or an instance,
 that router is part of the deployment too: the command checks that it is
 running, that its source/destination check is disabled, and that its boot
 configuration forwards the candidate's CIDR. It cannot prove reachability — a
@@ -112,6 +112,8 @@ _MISSING_SECURITY_GROUP = frozenset({"InvalidGroup.NotFound", "InvalidGroupId.No
 _MISSING_INSTANCE_PROFILE = frozenset({"NoSuchEntity", "NoSuchEntityException"})
 
 _DEFAULT_DESTINATIONS = frozenset({"0.0.0.0/0", "::/0"})
+#: Workers need IPv4 egress; an IPv6 default route never satisfies the placement check.
+_WORKER_EGRESS_DESTINATION = "0.0.0.0/0"
 _ROUTE_TARGETS = (
     "GatewayId",
     "NatGatewayId",
@@ -894,8 +896,12 @@ class Prerequisites:
         if not tables:
             return _record("placement", target, status="drift", facts=facts, reasons=["route_table_missing"]), None
         facts["route_table_ids"] = [table.get("RouteTableId") for table in tables if table.get("RouteTableId")]
-        routes = _default_routes(tables)
-        active = [route for route in routes if route["active"] and route["target"]]
+        # ``_default_routes`` keeps both address families as evidence, but only
+        # the IPv4 default route carries the worker's required egress.
+        ipv4_routes = [
+            route for route in _default_routes(tables) if route["destination"] == _WORKER_EGRESS_DESTINATION
+        ]
+        active = [route for route in ipv4_routes if route["active"] and route["target"]]
         if active:
             facts["egress_route"] = {
                 "destination": active[0]["destination"],
@@ -903,7 +909,7 @@ class Prerequisites:
                 "target_kind": active[0]["target_kind"],
             }
             return _record("placement", target, facts=facts), active[0]
-        if routes:
+        if ipv4_routes:
             return (
                 _record("placement", target, status="drift", facts=facts, reasons=["egress_route_blackhole"]),
                 None,

@@ -81,9 +81,10 @@ class ApplyUnitTests(unittest.TestCase):
         )
         self.assertIn("/var/lib/ci-burst:/var/lib/ci-burst:rw", self.exec_start)
 
-    def test_uses_the_token_env_file_and_scaling_credentials(self):
-        self.assertIn("--env-file /etc/ci-burst/forgejo.env", self.exec_start)
+    def test_mounts_the_token_file_and_scaling_credentials(self):
+        self.assertIn("/etc/ci-burst/forgejo.token:/etc/ci-burst/forgejo.token:ro", self.exec_start)
         self.assertIn("/etc/ci-burst/aws-scaling:/etc/ci-burst/aws:ro", self.exec_start)
+        self.assertNotIn("--env-file", self.exec_start)
         self.assertIn(f"{IMAGE} apply --config", self.exec_start)
 
     def test_runs_on_the_named_network_with_the_host_path_mtu(self):
@@ -179,6 +180,7 @@ class ExportUnitTests(unittest.TestCase):
     def test_needs_no_forgejo_token(self):
         self.assertNotIn("--env-file", self.exec_start)
         self.assertNotIn("forgejo.env", self.exec_start)
+        self.assertNotIn("forgejo.token", self.exec_start)
 
     def _publish_commands(self):
         """The two `ExecStartPost` commands as argument lists, with continuation lines joined."""
@@ -297,13 +299,13 @@ class PruneUnitTests(unittest.TestCase):
         for part in (
             "--name ci-burst-prune",
             "--read-only",
-            "--env-file /etc/ci-burst/forgejo.env",
-            "--env-file /etc/ci-burst/forgejo-registrations.env",
+            "/etc/ci-burst/forgejo.token:/etc/ci-burst/forgejo.token:ro",
+            "/etc/ci-burst/forgejo-registrations.token:/etc/ci-burst/forgejo-registrations.token:ro",
             "/etc/ci-burst/deployment.toml:/etc/ci-burst/deployment.toml:ro",
             "/var/lib/ci-burst:/var/lib/ci-burst:rw",
         ):
             self.assertIn(part, self.exec_start)
-        for absent in ("RuntimeMaxSec", "/aws", "SuccessExitStatus", "||", "&&", "sh -c", "ci-burst-apply"):
+        for absent in ("RuntimeMaxSec", "/aws", "SuccessExitStatus", "||", "&&", "sh -c", "ci-burst-apply", "--env-file"):
             self.assertNotIn(absent, self.code)
 
     def test_ships_as_a_dry_run_that_a_drop_in_turns_into_apply(self):
@@ -509,14 +511,15 @@ class RefreshTests(unittest.TestCase):
 
     def test_a_cleanup_host_needs_no_forgejo_token(self):
         # The reaper is deliberately outside the Forgejo credential boundary, so
-        # the smoke must drop --env-file rather than require a file that host must
-        # not have.
-        self.assertIn('[ -n "$TOKEN_ENV" ] && [ -f "$TOKEN_ENV" ]', self.script)
-        self.assertIn('--env-file "$TOKEN_ENV"', self.script)
+        # the smoke must drop the token mount rather than require a file that host
+        # must not have.
+        self.assertIn('[ -n "$TOKEN_FILE" ] && [ -f "$TOKEN_FILE" ]', self.script)
+        self.assertIn('--volume "$TOKEN_FILE:/etc/ci-burst/forgejo.token:ro"', self.script)
+        self.assertNotIn("--env-file", self.script)
         # No colon in the default: an explicitly empty value stays empty instead
         # of falling back to the controller's token file on a host that opted out.
-        self.assertIn("TOKEN_ENV=${CI_BURST_TOKEN_ENV-/etc/ci-burst/forgejo.env}", self.script)
-        self.assertNotIn("TOKEN_ENV=${CI_BURST_TOKEN_ENV:-", self.script)
+        self.assertIn("TOKEN_FILE=${CI_BURST_TOKEN_FILE-/etc/ci-burst/forgejo.token}", self.script)
+        self.assertNotIn("TOKEN_FILE=${CI_BURST_TOKEN_FILE:-", self.script)
 
     def test_a_cleanup_only_host_has_a_versioned_drop_in(self):
         # A systemd drop-in may repeat Environment=, so the text is read as-is;
@@ -527,7 +530,7 @@ class RefreshTests(unittest.TestCase):
             "Environment=CI_BURST_TARGET=reaper",
             "Environment=CI_BURST_AWS_DIR=/etc/ci-burst/aws-cleanup",
             "Environment=CI_BURST_SMOKE_NETWORK=host",
-            "Environment=CI_BURST_TOKEN_ENV=",
+            "Environment=CI_BURST_TOKEN_FILE=",
             # Quoted, because systemd splits an unquoted Environment= on spaces
             # and would silently compare only the first unit name.
             'Environment="CI_BURST_UNITS=ci-burst-reap.service ci-burst-reap.timer"',
@@ -594,7 +597,7 @@ class RefreshBehaviourTests(unittest.TestCase):
         for name in ("source", "aws"):
             (self.root / name).mkdir()
         (self.root / "deployment.toml").write_text("", encoding="utf-8")
-        (self.root / "forgejo.env").write_text("", encoding="utf-8")
+        (self.root / "forgejo.token").write_text("", encoding="utf-8")
         self._fake(
             "git",
             'case "$*" in\n'
@@ -648,7 +651,7 @@ class RefreshBehaviourTests(unittest.TestCase):
             "CI_BURST_IMAGE_STATE": str(self.state),
             "CI_BURST_CONFIG": str(self.root / "deployment.toml"),
             "CI_BURST_AWS_DIR": str(self.root / "aws"),
-            "CI_BURST_TOKEN_ENV": str(self.root / "forgejo.env"),
+            "CI_BURST_TOKEN_FILE": str(self.root / "forgejo.token"),
             "CI_BURST_TEST_WANT": self.want,
             "CI_BURST_TEST_SERVING": self.want,
             "CI_BURST_TEST_SMOKE": smoke,
@@ -732,7 +735,7 @@ class RefreshBehaviourTests(unittest.TestCase):
         completed = self.run_script(
             smoke='{"decision": "planned"}',
             CI_BURST_SMOKE_COMMAND="reap",
-            CI_BURST_TOKEN_ENV="",
+            CI_BURST_TOKEN_FILE="",
         )
         self.assertEqual(completed.returncode, 0, completed.stderr)
         calls = self.calls.read_text(encoding="utf-8")
@@ -741,6 +744,7 @@ class RefreshBehaviourTests(unittest.TestCase):
         self.assertNotIn("--apply", calls)
         # The reaper host must not need a Forgejo token file.
         self.assertNotIn("--env-file", calls)
+        self.assertNotIn("forgejo.token:/etc/ci-burst/forgejo.token", calls)
         self.assertTrue((self.state / "deployed-sha").exists())
 
     def test_a_cleanup_host_refuses_a_plan_decision(self):
@@ -749,7 +753,7 @@ class RefreshBehaviourTests(unittest.TestCase):
         completed = self.run_script(
             smoke='{"decision": "wait"}',
             CI_BURST_SMOKE_COMMAND="reap",
-            CI_BURST_TOKEN_ENV="",
+            CI_BURST_TOKEN_FILE="",
         )
         self.assertNotEqual(completed.returncode, 0, completed.stderr)
         self.assertFalse((self.state / "deployed-sha").exists())

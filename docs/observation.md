@@ -526,10 +526,18 @@ exists; [deployment.md](deployment.md#6-install-the-units) installs it.
 
 ```toml
 [registration_cleanup]
-token_env = "CI_BURST_REGISTRATION_TOKEN"  # required; not forgejo.token_env
+token_file = "/etc/ci-burst/forgejo-registrations.token"  # exactly one of token_file or token_env
+# token_env = "CI_BURST_REGISTRATION_TOKEN"
 cap = 20                                   # 1 to 100 deletions per run
 margin_seconds = 600                       # 300 to 3600, added to the worker lifetime
 ```
+
+The prune's token source must differ from the queue's: the loader refuses the
+same resolved token file path, and `--apply` refuses when both configured sources
+yield the same non-empty token value. `token_file` is resolved against the
+configuration file directory and follows the secure file rules in
+[configuration.md](configuration.md#configuration) ([container.md](container.md#forgejo-token)
+shows the mounted form).
 
 A runner name is never an identity: a worker on a reused address registers under
 its predecessor's name. A registration is its id and uuid, and its age is the time
@@ -557,8 +565,8 @@ which exits `1`), `apply`, `listed`, `tracked`, `candidates`, `would_delete`,
 `deleted`, `skipped` (id to `gone`, `id_mismatch`, `uuid_changed` or `not_eligible`),
 `failed` (id to the refusal) and `state_reset`. A refused list read exits `2` and
 leaves the state file alone. Two more refusals exit `2` before any request or write:
-a state file that resolves to the ledger, and `--apply` while `token_env` holds the
-same token as `forgejo.token_env`. A missing or unreadable state file starts every
+a state file that resolves to the ledger, and `--apply` while the two configured
+token sources resolve to the same token value. A missing or unreadable state file starts every
 clock again, which only delays a deletion. `state_reset` is `true` only for an
 unreadable one. A link, a file that
 is not regular and a file above 16 MiB count as unreadable.

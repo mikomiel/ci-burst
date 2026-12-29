@@ -15,6 +15,7 @@ import http.client
 import json
 import os
 import re
+import stat
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -320,12 +321,9 @@ class ForgejoObserver:
         return ",".join(sorted({label.split(":", 1)[0] for label in self._config.worker.labels}))
 
     def _token(self):
-        token = self._environ.get(self._config.forgejo.token_env)
-        if not token:
-            raise ObservationRefusal("FORGEJO_TOKEN_MISSING", self._config.forgejo.token_env)
-        if not _TOKEN_SHAPE.fullmatch(token):
-            raise ObservationRefusal("FORGEJO_TOKEN_INVALID", self._config.forgejo.token_env)
-        return token
+        return _configured_token(
+            self._config.forgejo.token_env, self._config.forgejo.token_file, self._environ
+        )
 
     def _headers(self, token):
         return {
@@ -369,28 +367,96 @@ _FORBIDDEN_DETAILS = frozenset({"HTTP 401", "HTTP 403"})
 #: reaches a header: http.client would quote the rejected value in its error.
 _TOKEN_SHAPE = re.compile(r"[\x21-\x7e]+")
 
+#: A token file is read whole; anything above this bound is refused before its content.
+MAX_TOKEN_FILE_BYTES = 4096
+
+
+def _read_token_file(path):
+    """Return the token text from a safe regular file, or raise a refusal naming only the path."""
+    detail = str(path)
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        raise ObservationRefusal("FORGEJO_TOKEN_MISSING", detail) from None
+    except OSError:
+        raise ObservationRefusal("FORGEJO_TOKEN_INVALID", detail) from None
+    try:
+        info = os.fstat(descriptor)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or (info.st_mode & 0o007) != 0
+            or info.st_size > MAX_TOKEN_FILE_BYTES
+        ):
+            raise ObservationRefusal("FORGEJO_TOKEN_INVALID", detail)
+        chunks = []
+        remaining = MAX_TOKEN_FILE_BYTES + 1
+        while remaining > 0:
+            chunk = os.read(descriptor, remaining)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        data = b"".join(chunks)
+    except OSError:
+        raise ObservationRefusal("FORGEJO_TOKEN_INVALID", detail) from None
+    finally:
+        os.close(descriptor)
+    if len(data) > MAX_TOKEN_FILE_BYTES:
+        raise ObservationRefusal("FORGEJO_TOKEN_INVALID", detail)
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ObservationRefusal("FORGEJO_TOKEN_INVALID", detail) from None
+    if text.endswith("\r\n"):
+        return text[:-2]
+    if text.endswith("\n"):
+        return text[:-1]
+    return text
+
+
+def _configured_token(token_env, token_file, environ):
+    """Return one configured token, refusing without echoing its value."""
+    if token_file is not None:
+        detail = str(token_file)
+        token = _read_token_file(token_file)
+    else:
+        if token_env is None:
+            raise ObservationRefusal("FORGEJO_TOKEN_MISSING", "token_env")
+        detail = token_env
+        token = environ.get(token_env)
+    if not token:
+        raise ObservationRefusal("FORGEJO_TOKEN_MISSING", detail)
+    if not _TOKEN_SHAPE.fullmatch(token):
+        raise ObservationRefusal("FORGEJO_TOKEN_INVALID", detail)
+    return token
+
 
 class ForgejoRegistrations:
     """Re-read and delete one runner registration by id; the only writer to Forgejo.
 
-    Separate from ``ForgejoObserver`` on purpose: it takes the name of its own
-    token variable, so the queue token never reaches a delete.
-    Only the name of the variable appears in a refusal, never the token.
+    Separate from ``ForgejoObserver`` on purpose: it takes its own configured
+    token source, so the queue token never reaches a delete. Only the variable
+    name or path appears in a refusal, never the token.
     """
 
     def __init__(
         self,
         base_url,
         repository,
-        token_env,
+        token_env=None,
         transport=None,
         environ=None,
         timeout_seconds=10,
         max_response_bytes=1_048_576,
+        *,
+        token_file=None,
     ):
+        if (token_env is None) == (token_file is None):
+            raise ValueError("exactly one of token_env or token_file is required")
         self._base_url = base_url
         self._owner, self._repository = repository.split("/", 1)
         self._token_env = token_env
+        self._token_file = token_file
         self._transport = transport or UrllibTransport(timeout_seconds, max_response_bytes)
         self._environ = environ if environ is not None else os.environ
 
@@ -423,11 +489,7 @@ class ForgejoRegistrations:
         return f"{self._base_url}/api/v1/repos/{self._owner}/{self._repository}/actions/runners/{runner_id}"
 
     def _headers(self):
-        token = self._environ.get(self._token_env)
-        if not token:
-            raise ObservationRefusal("FORGEJO_TOKEN_MISSING", self._token_env)
-        if not _TOKEN_SHAPE.fullmatch(token):
-            raise ObservationRefusal("FORGEJO_TOKEN_INVALID", self._token_env)
+        token = _configured_token(self._token_env, self._token_file, self._environ)
         return {"Authorization": f"token {token}", "Accept": "application/json", "User-Agent": "ci-burst/0.1"}
 
 

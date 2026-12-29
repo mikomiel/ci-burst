@@ -105,6 +105,19 @@ class TransportTests(unittest.TestCase):
         )
 
 
+def token_file_config(root, token_file):
+    """Configuration whose Forgejo token comes from ``token_file`` instead of the default variable."""
+    path = write_config(root)
+    path.write_text(
+        path.read_text(encoding="utf-8").replace(
+            'token_env = "CI_BURST_TEST_TOKEN"',
+            f"token_file = {json.dumps(str(token_file))}",
+        ),
+        encoding="utf-8",
+    )
+    return load(path)
+
+
 class ObserverTests(unittest.TestCase):
     def setUp(self):
         self._directory = tempfile.TemporaryDirectory()
@@ -1068,6 +1081,140 @@ class TransportDeleteTests(unittest.TestCase):
                     Recording(status, b"").delete(self.URL, {})
                 refusal = raised.exception.as_dict()
                 self.assertEqual(refusal, {"reason": "FORGEJO_UNEXPECTED_STATUS", "detail": f"HTTP {status}"})
+
+
+class TokenFileObserverTests(unittest.TestCase):
+    """The observer reads a configured token file through the shared safe loader."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.token = self.root / "forgejo.token"
+
+    def observe(self):
+        transport = StubTransport(body=fixture("jobs_empty.json"))
+        observer = ForgejoObserver(self.token_file_config(), transport=transport, environ={})
+        observer.observe()
+        return transport
+
+    def token_file_config(self):
+        return token_file_config(self.root, self.token)
+
+    def refuse(self, expected):
+        transport = StubTransport(body=fixture("jobs_empty.json"))
+        observer = ForgejoObserver(self.token_file_config(), transport=transport, environ={})
+        with self.assertRaises(ObservationRefusal) as raised:
+            observer.observe()
+        self.assertEqual(raised.exception.reason, expected)
+        self.assertEqual(transport.calls, [])
+        return raised.exception
+
+    def test_one_trailing_newline_is_stripped_and_0600_or_0640_is_accepted(self):
+        for content, mode in ((b"secret-token", 0o600), (b"secret-token\n", 0o640), (b"secret-token\r\n", 0o600)):
+            with self.subTest(content=content, mode=oct(mode)):
+                self.token.write_bytes(content)
+                self.token.chmod(mode)
+                transport = self.observe()
+                self.assertEqual(transport.calls[0][1]["Authorization"], "token secret-token")
+
+    def test_a_symlink_fifo_directory_oversized_or_world_accessible_file_is_refused(self):
+        target = self.root / "target.token"
+        target.write_text("secret-token", encoding="utf-8")
+        target.chmod(0o600)
+        self.token.symlink_to(target)
+        refused = self.refuse("FORGEJO_TOKEN_INVALID")
+        self.assertEqual(refused.detail, str(self.token))
+        self.token.unlink()
+        os.mkfifo(self.token, 0o600)
+        self.refuse("FORGEJO_TOKEN_INVALID")
+        self.token.unlink()
+        self.token.mkdir(mode=0o700)
+        self.refuse("FORGEJO_TOKEN_INVALID")
+        self.token.rmdir()
+        for name, content, mode in (
+            ("world readable", b"secret-token", 0o644),
+            ("world writable", b"secret-token", 0o602),
+            ("world executable", b"secret-token", 0o601),
+            ("oversized", b"a" * 4097, 0o600),
+        ):
+            with self.subTest(name=name):
+                self.token.write_bytes(content)
+                self.token.chmod(mode)
+                self.refuse("FORGEJO_TOKEN_INVALID")
+
+    def test_exactly_the_size_bound_is_read(self):
+        self.token.write_bytes(b"a" * 4096)
+        self.token.chmod(0o600)
+        transport = self.observe()
+        self.assertEqual(transport.calls[0][1]["Authorization"], "token " + "a" * 4096)
+
+    def test_missing_empty_and_malformed_files_are_refused_without_echoing_the_value(self):
+        self.refuse("FORGEJO_TOKEN_MISSING")
+        for content, expected in (
+            (b"", "FORGEJO_TOKEN_MISSING"),
+            (b"sentinel-token\n\n", "FORGEJO_TOKEN_INVALID"),
+            (b"sentinel-token\r", "FORGEJO_TOKEN_INVALID"),
+            (b"sentinel token", "FORGEJO_TOKEN_INVALID"),
+            (b"sentinel-token\xc3\xa9", "FORGEJO_TOKEN_INVALID"),
+            (b"\xff", "FORGEJO_TOKEN_INVALID"),
+        ):
+            with self.subTest(content=content, expected=expected):
+                self.token.write_bytes(content)
+                self.token.chmod(0o600)
+                refusal = self.refuse(expected)
+                self.assertNotIn("sentinel", json.dumps(refusal.as_dict()))
+                self.assertEqual(refusal.detail, str(self.token))
+
+
+class TokenFileRegistrationClientTests(unittest.TestCase):
+    """The registration writer uses the same loader with its own configured file."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.token = self.root / "prune.token"
+
+    def client(self, transport):
+        return ForgejoRegistrations(
+            "https://forgejo.example",
+            "owner/repo",
+            None,
+            transport,
+            {},
+            token_file=self.token,
+        )
+
+    def test_read_and_delete_send_the_file_token_without_the_newline(self):
+        self.token.write_bytes(b"secret-prune\n")
+        self.token.chmod(0o600)
+        transport = WriteTransport(body=json.dumps(listed(17)).encode())
+        client = self.client(transport)
+        self.assertEqual(client.read(17), Registration(17, "uuid-17", "burst-host-a", "offline", True))
+        self.assertIs(client.delete(17), True)
+        for call in transport.calls:
+            self.assertEqual(call[1]["Authorization"], "token secret-prune")
+
+    def test_an_unsafe_file_is_refused_before_a_request_without_its_value(self):
+        self.token.write_bytes(b"sentinel-prune")
+        self.token.chmod(0o644)
+        transport = WriteTransport()
+        for call in ("read", "delete"):
+            with self.subTest(call=call):
+                with self.assertRaises(ObservationRefusal) as raised:
+                    getattr(self.client(transport), call)(17)
+                self.assertEqual(raised.exception.reason, "FORGEJO_TOKEN_INVALID")
+                self.assertEqual(raised.exception.detail, str(self.token))
+                self.assertNotIn("sentinel", json.dumps(raised.exception.as_dict()))
+        self.assertEqual((transport.calls, transport.deletes), ([], []))
+
+    def test_the_constructor_requires_exactly_one_token_source(self):
+        for kwargs in (
+            {"token_env": None, "token_file": None},
+            {"token_env": "PRUNE_TOKEN", "token_file": Path("prune.token")},
+        ):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(ValueError):
+                    ForgejoRegistrations(
+                        "https://forgejo.example", "owner/repo", transport=WriteTransport(), **kwargs
+                    )
 
 
 if __name__ == "__main__":

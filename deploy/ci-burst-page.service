@@ -2,7 +2,7 @@
 # (docs/panel.md owns the contents, the install step and how the page is served).
 #
 # The command reads local files only, so the container has no network, no
-# env-file and no AWS mount. The deployment TOML and the state directory are
+# token file and no AWS mount. The deployment TOML and the state directory are
 # read-only. The page directory is the only writable host path.
 #
 # The container replaces the page by itself. Do not add a root step that copies

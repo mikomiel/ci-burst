@@ -23,6 +23,95 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.controller.max_instances, 1)
         self.assertEqual(config.aws.max_spot_price, 40_000)
         self.assertEqual(config.state.database, self.root / "state.sqlite3")
+        self.assertEqual(config.forgejo.token_env, "CI_BURST_TEST_TOKEN")
+        self.assertIsNone(config.forgejo.token_file)
+
+    def test_relative_token_file_resolves_against_the_configuration_directory(self):
+        path = write_config(self.root)
+        path.write_text(
+            path.read_text().replace(
+                'token_env = "CI_BURST_TEST_TOKEN"',
+                'token_file = "secrets/forgejo.token"',
+            )
+        )
+        config = load(path)
+        self.assertIsNone(config.forgejo.token_env)
+        self.assertEqual(config.forgejo.token_file, self.root / "secrets" / "forgejo.token")
+
+    def test_forgejo_token_source_requires_exactly_one_of_variable_or_file(self):
+        path = write_config(self.root)
+        original = path.read_text()
+        both = original.replace(
+            'token_env = "CI_BURST_TEST_TOKEN"',
+            'token_env = "CI_BURST_TEST_TOKEN"\ntoken_file = "forgejo.token"',
+        )
+        neither = original.replace('token_env = "CI_BURST_TEST_TOKEN"\n', "")
+        for text, fragment in (
+            (both, "must not be set together with forgejo.token_env"),
+            (neither, "forgejo.token_env or forgejo.token_file: exactly one is required"),
+        ):
+            with self.subTest(fragment=fragment):
+                path.write_text(text)
+                with self.assertRaises(ConfigRefusal) as raised:
+                    load(path)
+                self.assertEqual(raised.exception.reason, "CONFIG_INVALID")
+                self.assertIn(fragment, raised.exception.detail)
+
+    def test_forgejo_token_file_must_be_a_non_empty_string(self):
+        path = write_config(self.root)
+        original = path.read_text().replace('token_env = "CI_BURST_TEST_TOKEN"', "UNUSED")
+        for value in ("", 5):
+            with self.subTest(value=value):
+                if isinstance(value, str):
+                    rendered = 'token_file = ""'
+                else:
+                    rendered = "token_file = 5"
+                path.write_text(original.replace("UNUSED", rendered))
+                with self.assertRaises(ConfigRefusal) as raised:
+                    load(path)
+                self.assertEqual(raised.exception.reason, "CONFIG_INVALID")
+                self.assertIn("forgejo.token_file: must be a non-empty string", raised.exception.detail)
+
+    def test_registration_cleanup_accepts_token_file_resolved_beside_the_config(self):
+        path = write_config(
+            self.root,
+            config={"registration_cleanup": {"token_file": "secrets/prune.token"}},
+        )
+        settings = load(path).registration_cleanup
+        self.assertIsNone(settings.token_env)
+        self.assertEqual(settings.token_file, self.root / "secrets" / "prune.token")
+
+    def test_registration_cleanup_refuses_the_same_token_file_as_forgejo(self):
+        path = write_config(
+            self.root,
+            config={"registration_cleanup": {"token_file": "secrets/../secrets/forgejo.token"}},
+        )
+        path.write_text(
+            path.read_text().replace(
+                'token_env = "CI_BURST_TEST_TOKEN"',
+                'token_file = "secrets/forgejo.token"',
+            )
+        )
+        with self.assertRaises(ConfigRefusal) as raised:
+            load(path)
+        self.assertEqual(raised.exception.reason, "CONFIG_INVALID")
+        self.assertIn("registration_cleanup.token_file: must differ from forgejo.token_file", raised.exception.detail)
+
+    def test_registration_cleanup_requires_exactly_one_token_source(self):
+        path = write_config(self.root, config={"registration_cleanup": {}})
+        with self.assertRaises(ConfigRefusal) as raised:
+            load(path)
+        self.assertIn(
+            "registration_cleanup.token_env or registration_cleanup.token_file: exactly one is required",
+            raised.exception.detail,
+        )
+        both = write_config(
+            self.root,
+            config={"registration_cleanup": {"token_env": "PRUNE_TOKEN", "token_file": "prune.token"}},
+        )
+        with self.assertRaises(ConfigRefusal) as raised:
+            load(both)
+        self.assertIn("must not be set together with registration_cleanup.token_env", raised.exception.detail)
 
     def test_accepts_a_fleet_of_four(self):
         config = load(write_config(self.root, config={"controller": {"max_instances": 4}}))
@@ -519,9 +608,10 @@ class RegistrationCleanupConfigTests(unittest.TestCase):
     def test_the_token_variable_is_required_named_and_never_the_queue_token(self):
         # The base configuration names CI_BURST_TEST_TOKEN for forgejo.token_env.
         cases = (
-            ({}, "registration_cleanup.token_env: is required"),
+            ({}, "registration_cleanup.token_env or registration_cleanup.token_file: exactly one is required"),
             ({"token_env": "lower"}, "registration_cleanup.token_env: must match ENV_NAME"),
             ({"token_env": 5}, "registration_cleanup.token_env: must be a non-empty string"),
+            ({"token_file": ""}, "registration_cleanup.token_file: must be a non-empty string"),
             ({"token_env": "CI_BURST_TEST_TOKEN"}, "must differ from forgejo.token_env"),
             ({"token_env": "PRUNE_TOKEN", "surprise": 1}, "registration_cleanup: unknown key(s) surprise"),
         )

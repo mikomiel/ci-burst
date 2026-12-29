@@ -182,7 +182,7 @@ class RefreshBuildRecordBehaviourTests(unittest.TestCase):
         for name in ("source", "aws"):
             (self.root / name).mkdir()
         (self.root / "deployment.toml").write_text("", encoding="utf-8")
-        (self.root / "forgejo.env").write_text("", encoding="utf-8")
+        (self.root / "forgejo.token").write_text("", encoding="utf-8")
         # The fetched commit's tree, as far as this script can see it.
         self.context = self.root / "context"
         self.context.mkdir()
@@ -280,7 +280,7 @@ class RefreshBuildRecordBehaviourTests(unittest.TestCase):
             "CI_BURST_IMAGE_STATE": str(self.state),
             "CI_BURST_CONFIG": str(self.root / "deployment.toml"),
             "CI_BURST_AWS_DIR": str(self.root / "aws"),
-            "CI_BURST_TOKEN_ENV": str(self.root / "forgejo.env"),
+            "CI_BURST_TOKEN_FILE": str(self.root / "forgejo.token"),
             "CI_BURST_UNIT_DIR": str(self.units),
             "CI_BURST_SMOKE_RETRY_SECONDS": "0",
             "CI_BURST_TEST_WANT": SOURCE_SHA,

@@ -18,8 +18,8 @@
 # .lock and its rollback journal must stay together in one directory. Do not
 # point this unit at a copied ledger file.
 #
-# The Forgejo token comes from an env-file, which is visible in
-# `podman inspect`; a token-file option is a follow-up, not part of this unit.
+# The Forgejo token is a mounted read-only file (0640 root:10001 on the host),
+# so its value is not exposed in `podman inspect` or the process environment.
 # The deployment TOML and the cloud credentials are mounted read-only.
 [Unit]
 Description=ci-burst apply (one bounded AWS Spot capacity decision)
@@ -48,6 +48,6 @@ ExecStart=/usr/bin/podman run --rm --replace --init --network ci-burst --name ci
     --volume /var/lib/ci-burst:/var/lib/ci-burst:rw \
     --volume /var/lib/ci-burst-pause:/var/lib/ci-burst-pause:ro \
     --volume /etc/ci-burst/aws-scaling:/etc/ci-burst/aws:ro \
-    --env-file /etc/ci-burst/forgejo.env \
+    --volume /etc/ci-burst/forgejo.token:/etc/ci-burst/forgejo.token:ro \
     localhost/ci-burst:latest apply --config /etc/ci-burst/deployment.toml
 ExecStopPost=-/usr/bin/podman rm --force --ignore --time 5 ci-burst-apply

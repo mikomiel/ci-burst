@@ -160,7 +160,7 @@ class RefreshHarness(unittest.TestCase):
             CI_BURST_IMAGE_STATE=str(self.state),
             CI_BURST_CONFIG=config,
             CI_BURST_AWS_DIR=config,
-            CI_BURST_TOKEN_ENV="",
+            CI_BURST_TOKEN_FILE="",
             CI_BURST_UNITS="",
             CI_BURST_SMOKE_COMMAND="plan",
             # A removed setting: a host that still has it, with any value, works.

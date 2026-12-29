@@ -13,9 +13,9 @@
 #   * cloud credentials are mounted read-only; none is baked into this image,
 #     and the SDK's instance-metadata fallback is disabled so a missing or
 #     unreadable file fails instead of using a host instance role.
-#   * the Forgejo token arrives in an --env-file, which is visible in
-#     `podman inspect`. A token-file option is a follow-up, not part of this
-#     change.
+#   * the Forgejo token is read from a mounted read-only file (or the
+#     environment variable named by token_env for compatibility), never baked
+#     into the image or passed in process arguments.
 # The base is pinned by its multi-arch index digest, not the moving
 # `python:3.12-slim` tag: the tag resolved to different bytes over time, so the
 # same source commit could build against a different interpreter base. The

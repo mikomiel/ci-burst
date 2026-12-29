@@ -291,6 +291,74 @@ class PruneTests(unittest.TestCase):
             self.run_prune(listing(reg(1)), apply=True)
         forgejo = self.config.forgejo
         self.assertEqual(client.call_args.args, (forgejo.base_url, forgejo.repository, "PRUNE_TOKEN"))
+        self.assertIsNone(client.call_args.kwargs["token_file"])
+
+    def load_with_token_files(self, queue_token, prune_token):
+        config_path = write_config(
+            self.root,
+            config={"registration_cleanup": {"token_file": str(prune_token)}},
+        )
+        config_path.write_text(
+            config_path.read_text(encoding="utf-8").replace(
+                'token_env = "CI_BURST_TEST_TOKEN"',
+                f"token_file = {json.dumps(str(queue_token))}",
+            ),
+            encoding="utf-8",
+        )
+        return load(config_path)
+
+    def test_apply_refuses_distinct_token_files_holding_one_token_before_any_request(self):
+        self.seed(id1=THRESHOLD)
+        before = self.state.read_bytes()
+        queue_token, prune_token = self.root / "queue.token", self.root / "prune.token"
+        secret = "sentinel-shared-token"
+        for path in (queue_token, prune_token):
+            path.write_text(secret, encoding="utf-8")
+            path.chmod(0o600)
+        config = self.load_with_token_files(queue_token, prune_token)
+        observer, client = listing(reg(1)), writer(reg(1))
+        with self.assertRaises(ConfigRefusal) as raised:
+            self.run_prune(observer, client, apply=True, config=config)
+        self.assertEqual(self.state.read_bytes(), before)
+        self.assertEqual(raised.exception.reason, "CONFIG_INVALID")
+        self.assertIn("registration_cleanup.token_file", raised.exception.detail)
+        self.assertNotIn(secret, json.dumps(raised.exception.as_dict()))
+        calls = (observer.registrations.call_count, client.read.call_count, client.delete.call_count)
+        self.assertEqual(calls, (0, 0, 0))
+        self.assertEqual(self.run_prune(listing(reg(1)), config=config)["decision"], "planned")
+
+    def test_distinct_file_and_variable_sources_with_one_value_are_refused_on_apply(self):
+        self.seed(id1=THRESHOLD)
+        queue_token = self.root / "queue.token"
+        queue_token.write_text("sentinel-shared-token", encoding="utf-8")
+        queue_token.chmod(0o600)
+        config = load(write_config(self.root, config={"registration_cleanup": {"token_env": "PRUNE_TOKEN"}}))
+        config_path = config.path
+        config_path.write_text(
+            config_path.read_text(encoding="utf-8").replace(
+                'token_env = "CI_BURST_TEST_TOKEN"',
+                f"token_file = {json.dumps(str(queue_token))}",
+            ),
+            encoding="utf-8",
+        )
+        config = load(config_path)
+        with mock.patch.dict("os.environ", {"PRUNE_TOKEN": "sentinel-shared-token"}):
+            with self.assertRaises(ConfigRefusal) as raised:
+                self.run_prune(listing(reg(1)), apply=True, config=config)
+        self.assertEqual(raised.exception.reason, "CONFIG_INVALID")
+        self.assertIn("registration_cleanup.token_env", raised.exception.detail)
+
+    def test_the_default_write_client_uses_a_configured_prune_token_file(self):
+        self.seed(id1=THRESHOLD)
+        prune_token = self.root / "prune.token"
+        prune_token.write_text("prune-secret", encoding="utf-8")
+        prune_token.chmod(0o600)
+        config = load(write_config(self.root, config={"registration_cleanup": {"token_file": str(prune_token)}}))
+        with mock.patch.dict("os.environ", {"CI_BURST_TEST_TOKEN": "queue-secret"}):
+            with mock.patch("ci_burst.registration_prune.ForgejoRegistrations", return_value=writer(reg(1))) as client:
+                self.run_prune(listing(reg(1)), apply=True, config=config)
+        self.assertEqual(client.call_args.args[:3], (config.forgejo.base_url, config.forgejo.repository, None))
+        self.assertEqual(client.call_args.kwargs["token_file"], prune_token)
 
 
 if __name__ == "__main__":

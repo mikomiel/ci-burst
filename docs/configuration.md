@@ -4,8 +4,9 @@ Part of the [operator contract](operations.md).
 
 Configuration is one TOML file. It carries product input, never a credential;
 the Forgejo token is read from the environment variable named by
-`forgejo.token_env`, and AWS uses the SDK credential chain. Edit it by hand, or change
-one of four settings with [the settings command](panel.md#change-a-setting).
+`forgejo.token_env` or the mounted file named by `forgejo.token_file`, and AWS
+uses the SDK credential chain. Edit it by hand, or change one of four settings
+with [the settings command](panel.md#change-a-setting).
 
 ```toml
 deployment = "example-ci-burst"
@@ -13,7 +14,7 @@ deployment = "example-ci-burst"
 [forgejo]
 base_url = "https://forgejo.example"
 repository = "example-owner/example-repository"
-token_env = "CI_BURST_FORGEJO_TOKEN"
+token_env = "CI_BURST_FORGEJO_TOKEN"  # or token_file = "/etc/ci-burst/forgejo.token"
 contract = "forgejo-17.0.1-runners-jobs"
 qualification = "fixtures-only"
 
@@ -37,6 +38,16 @@ non_compute_allowance = "0.50"
 [state]
 database = "state.sqlite3"
 ```
+
+`[forgejo]` requires exactly one of `token_env` (an environment variable name
+matching `ENV_NAME`) or `token_file`. A relative `token_file` resolves against
+the configuration file directory. A token file is opened without blocking or
+following a link; it must be a regular file of at most 4096 bytes with no
+world-access bits (`st_mode & 0o007 == 0`, so `0600` and `0640` are accepted),
+hold UTF-8 printable-ASCII token text without a space and have at most one
+trailing newline stripped. A refusal names the variable or path and never the
+token value. The same rules apply to `[registration_cleanup]` and are described
+with its keys in [observation.md](observation.md#prune-runner-registrations).
 
 Optional keys: `forgejo.timeout_seconds` (an integer in `1..60`, default `10`),
 `forgejo.max_response_bytes` (an integer in `1024..64000000`, default `2000000`),

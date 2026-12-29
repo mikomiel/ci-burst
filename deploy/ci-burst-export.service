@@ -1,7 +1,7 @@
 # One bounded observation run per invocation. The command reads the console of
 # the instances this deployment owns and writes two files: an append-only event
 # stream and one Prometheus textfile. It mutates nothing and holds no queue
-# credential, so this unit installs no Forgejo token env-file.
+# credential, so this unit installs no Forgejo token file.
 #
 # The image runs as uid 10001, and the textfile directory is root-owned because
 # the collector is not the only writer of that directory. The container

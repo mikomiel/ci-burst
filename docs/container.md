@@ -122,7 +122,7 @@ The scaler host runs `apply`; a separate cleanup host runs `reap --apply`.
 [scheduling.md](scheduling.md) requires cleanup outside the scaler's host
 failure boundary, so the two installs are separate. Both hosts need the image
 and the deployment TOML; only the scaler host needs the state directory, the
-scaling credentials and the token env-file; only the cleanup host needs the
+scaling credentials and the Forgejo token file; only the cleanup host needs the
 cleanup credentials.
 
 | Path | Host | Access in container | Purpose |
@@ -133,7 +133,8 @@ cleanup credentials.
 | `/var/lib/ci-burst-page` | scaler, optional | writable directory | the operator page ([panel.md](panel.md)) |
 | `/etc/ci-burst/aws-scaling` | scaler | read-only directory | scaling credentials, launch-capable profile |
 | `/etc/ci-burst/aws-cleanup` | cleanup | read-only directory | cleanup credentials, describe/terminate only |
-| `/etc/ci-burst/forgejo.env` | scaler | podman env-file, not mounted | Forgejo token |
+| `/etc/ci-burst/forgejo.token` | scaler | read-only file | Forgejo read token |
+| `/etc/ci-burst/forgejo-registrations.token` | scaler, prune | read-only file | prune write token |
 
 Prepare the scaler host:
 
@@ -142,7 +143,9 @@ install -d -o root -g root -m 0755 /etc/ci-burst
 install -o root -g root -m 0644 deployment.toml /etc/ci-burst/deployment.toml
 install -d -o 10001 -g 10001 -m 0700 /var/lib/ci-burst
 install -d -o root -g root -m 0755 /var/lib/ci-burst-pause
-install -o root -g root -m 0600 forgejo.env /etc/ci-burst/forgejo.env
+install -o root -g 10001 -m 0640 forgejo.token /etc/ci-burst/forgejo.token
+# When [registration_cleanup] is enabled:
+install -o root -g 10001 -m 0640 forgejo-registrations.token /etc/ci-burst/forgejo-registrations.token
 ```
 
 Prepare the independent cleanup host:
@@ -166,7 +169,7 @@ install -o root -g 10001 -m 0640 cleanup-credentials /etc/ci-burst/aws-cleanup/c
 ```
 
 The cleanup host needs no state directory, no scaling credentials and no token
-env-file.
+file.
 
 The AWS SDK reads `/etc/ci-burst/aws/credentials` and, if present,
 `/etc/ci-burst/aws/config` inside the container. The mount target is
@@ -200,7 +203,7 @@ Two values are specific to this shape:
 ```toml
 [forgejo]
 base_url = "https://forgejo.example.com"
-token_env = "CI_BURST_FORGEJO_TOKEN"
+token_file = "/etc/ci-burst/forgejo.token"
 
 [state]
 database = "/var/lib/ci-burst/state.sqlite3"
@@ -216,18 +219,24 @@ loopback warning below.
 
 ### Forgejo token
 
-The scaler host supplies the token with an env-file, which is visible in
-`podman inspect`:
+The scaler host supplies the token as a read-only mounted file whose content is
+just the token value:
 
 ```sh
-CI_BURST_FORGEJO_TOKEN=replace-with-an-owner-scoped-token
+install -o root -g 10001 -m 0640 forgejo.token /etc/ci-burst/forgejo.token
 ```
 
-Anyone who can inspect the container can read that value, and the value is also
-in the container process environment. Treat container-inspect access on this
-host as token access, keep the file mode `0600`, and rotate the token if that
-access changes hands. A token-file option is a follow-up, not part of this
-change. Do not put AWS keys in this file; cloud credentials are mounted files.
+Set `token_file = "/etc/ci-burst/forgejo.token"` in `[forgejo]`; the unit mounts
+the same path read-only inside the container
+(`--volume /etc/ci-burst/forgejo.token:/etc/ci-burst/forgejo.token:ro`). The
+loader refuses a link, a FIFO, a directory, a file above 4096 bytes or a file
+with a world-access bit; `0600` and `0640` are accepted, and at most one
+trailing newline is stripped. The token value is therefore not in the container
+environment or process arguments, and `podman inspect` does not show it. The
+legacy `token_env` route with an `--env-file` remains supported, but that value
+is visible in `podman inspect`; keep its file mode `0600` and treat inspect
+access on that host as token access. Do not put AWS keys in either token file;
+cloud credentials are mounted files.
 
 ## Run one command manually
 
@@ -243,7 +252,7 @@ podman run --rm --init --network ci-burst --name ci-burst-manual \
   --volume /var/lib/ci-burst:/var/lib/ci-burst:rw \
   --volume /var/lib/ci-burst-pause:/var/lib/ci-burst-pause:ro \
   --volume /etc/ci-burst/aws-scaling:/etc/ci-burst/aws:ro \
-  --env-file /etc/ci-burst/forgejo.env \
+  --volume /etc/ci-burst/forgejo.token:/etc/ci-burst/forgejo.token:ro \
   localhost/ci-burst:latest apply --config /etc/ci-burst/deployment.toml
 ```
 
@@ -267,7 +276,7 @@ podman run --rm --init --network ci-burst --name ci-burst-reap-manual \
 ```
 
 Every run prints one JSON document with stable reason codes. There is no
-daemon to restart: each run reads the TOML, the credentials and the env-file
+daemon to restart: each run reads the TOML, the credentials and the token file
 fresh.
 
 A manual run is named `ci-burst-manual` (`ci-burst-reap-manual` for `reap`).
@@ -305,7 +314,7 @@ The observation unit is optional and launches nothing. Where it runs, `apply`
 reads its record in the shared state directory as a brake that can withhold a
 launch after repeated futile launches; where it does not run, admission behaves
 as before ([Futile launch hold](troubleshooting.md#futile-launch-hold)). It runs the same
-image with no token env-file, writes its textfile into the state directory, and
+image with no token file, writes its textfile into the state directory, and
 publishes that file into the collector's directory from `ExecStartPost`:
 
 ```sh
@@ -450,8 +459,9 @@ systemctl list-timers 'ci-burst-*'
 
 The script defaults to `/opt/ci-burst-src`, `/var/lib/ci-burst-image`,
 `/etc/ci-burst/deployment.toml`, `/etc/ci-burst/aws-scaling` and
-`/etc/ci-burst/forgejo.env`; `CI_BURST_SOURCE`, `CI_BURST_IMAGE_STATE`,
-`CI_BURST_CONFIG`, `CI_BURST_AWS_DIR` and `CI_BURST_TOKEN_ENV` override them.
+`/etc/ci-burst/forgejo.token`; `CI_BURST_SOURCE`, `CI_BURST_IMAGE_STATE`,
+`CI_BURST_CONFIG`, `CI_BURST_AWS_DIR` and `CI_BURST_TOKEN_FILE` override them
+(`CI_BURST_TOKEN_ENV` is accepted as a compatibility alias).
 `CI_BURST_SMOKE_COMMAND` (default `plan`), `CI_BURST_SMOKE_NETWORK` (default
 `ci-burst`) and `CI_BURST_UNITS` adapt the smoke and the drift list to a host
 whose role is cleanup-only.
@@ -545,8 +555,8 @@ The drop-in is what makes the same unit safe on both hosts: the smoke runs
 `reap` without `--apply` (it reads this host's configuration, reaches the cleanup
 identity and selects expired instances without requesting their termination — a
 dry run may list them), the cleanup credentials mount where the scaling
-credentials mount on the controller host, the Forgejo token path is emptied so no
-`--env-file` is passed, and the drift report compares that host's own units. The
+credentials mount on the controller host, the Forgejo token file path is emptied
+so no token mount is passed, and the drift report compares that host's own units. The
 accepted decision there is `planned`; `wait` or `would_launch` would mean the
 smoke ran the wrong command and is refused.
 
@@ -956,7 +966,6 @@ outlive it. A manual `reap --apply` run does not replace the recurring schedule.
 
 ## Not included
 
-- A token-file option; the env-file route is inspect-visible by design today.
 - A daemon, published ports, a healthcheck, or readiness probing. One run, one
   exit code.
 - Signal-driven shutdown as the cleanup guarantee. The units force-remove their

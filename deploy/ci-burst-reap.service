@@ -5,7 +5,7 @@
 # termination, and this unit must keep working while the scaler is disabled.
 # Install it where the scaler's process and host failure cannot stop it.
 #
-# It deliberately receives no Forgejo token, no env-file and no state mount:
+# It deliberately receives no Forgejo token file and no state mount:
 # `reap --apply` needs neither Forgejo nor the scaling ledger. It describes
 # owned instances and terminates only expired ones with the cleanup identity.
 #

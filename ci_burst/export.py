@@ -1420,13 +1420,19 @@ def _config_snapshot(config):
     zone candidate that follows the top-level template version adds no version
     to the digest, so moving that version does not also change the digest. An
     absent router key adds nothing either, so the digest is that of the releases
-    before the key and an update of the program records no change.
+    before the key and an update of the program records no change. An absent
+    ``token_file`` on either token source adds nothing either, so a ``token_env``
+    configuration keeps the digest of earlier releases.
     """
     rest = asdict(config)
     del rest["path"]
     version = rest["aws"].pop("launch_template_version")
     if rest["aws"]["router_instance_id"] is None:
         del rest["aws"]["router_instance_id"]
+    if rest["forgejo"]["token_file"] is None:
+        del rest["forgejo"]["token_file"]
+    if rest["registration_cleanup"] is not None and rest["registration_cleanup"]["token_file"] is None:
+        del rest["registration_cleanup"]["token_file"]
     for zone in rest["aws"]["zones"]:
         if zone["launch_template_version"] == version:
             zone["launch_template_version"] = None

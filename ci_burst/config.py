@@ -13,6 +13,7 @@ instance-type list multiplies those candidates into one pool per type; the same
 type-major order is the priority the controller falls back through.
 """
 
+import os
 import re
 import tomllib
 from dataclasses import dataclass
@@ -93,7 +94,8 @@ REGISTRATION_STATE_FILE = "registrations.json"
 class ForgejoConfig:
     base_url: str
     repository: str
-    token_env: str
+    token_env: str | None
+    token_file: Path | None
     contract: str
     qualification: str
     timeout_seconds: int
@@ -195,7 +197,8 @@ class StateConfig:
 class RegistrationCleanupConfig:
     """The optional prune of ended workers' runner registrations; docs/observation.md owns the keys."""
 
-    token_env: str
+    token_env: str | None
+    token_file: Path | None
     cap: int
     margin_seconds: int
 
@@ -430,15 +433,33 @@ def _default(value, fallback):
     return fallback if value is None else value
 
 
-def _registration_cleanup(raw, forgejo_token_env, ledger):
+def _token_source(table, where, config_path):
+    """Return ``(token_env, token_file)`` with exactly one configured."""
+    has_env = "token_env" in table
+    has_file = "token_file" in table
+    if has_env and has_file:
+        _fail(f"{where}.token_file", f"must not be set together with {where}.token_env")
+    if not has_env and not has_file:
+        _fail(f"{where}.token_env or {where}.token_file", "exactly one is required")
+    if has_env:
+        return _string(table, "token_env", where, pattern=_ENV_NAME, pattern_name="ENV_NAME"), None
+    value = _string(table, "token_file", where)
+    # Keep the lexical path without following a final symbolic link: the token
+    # loader opens it with O_NOFOLLOW so a link at the path is refused there.
+    return None, Path(os.path.abspath(config_path.parent / value))
+
+
+def _registration_cleanup(raw, forgejo, ledger, config_path):
     """Return the validated prune configuration, or ``None`` when its table is absent."""
     if "registration_cleanup" not in raw:
         return None
     where = "registration_cleanup"
-    table = _table(raw[where], where, ("token_env", "cap", "margin_seconds"))
-    token_env = _string(table, "token_env", where, pattern=_ENV_NAME, pattern_name="ENV_NAME")
-    if token_env == forgejo_token_env:
+    table = _table(raw[where], where, ("token_env", "token_file", "cap", "margin_seconds"))
+    token_env, token_file = _token_source(table, where, config_path)
+    if token_env is not None and token_env == forgejo.token_env:
         _fail(f"{where}.token_env", "must differ from forgejo.token_env: the prune never uses the queue token")
+    if token_file is not None and token_file == forgejo.token_file:
+        _fail(f"{where}.token_file", "must differ from forgejo.token_file: the prune never uses the queue token file")
     cap = _integer(table, "cap", where, minimum=1, maximum=100, required=False)
     # The worker lifetime only schedules the start of the shutdown, so the margin must cover the shutdown.
     margin_seconds = _integer(table, "margin_seconds", where, minimum=300, maximum=3600, required=False)
@@ -448,7 +469,10 @@ def _registration_cleanup(raw, forgejo_token_env, ledger):
             f"must not be named {REGISTRATION_STATE_FILE} while [{where}] is set: the prune writes its state there",
         )
     return RegistrationCleanupConfig(
-        token_env=token_env, cap=_default(cap, 20), margin_seconds=_default(margin_seconds, 600)
+        token_env=token_env,
+        token_file=token_file,
+        cap=_default(cap, 20),
+        margin_seconds=_default(margin_seconds, 600),
     )
 
 
@@ -514,7 +538,16 @@ def load(path):
     forgejo_table = _table(
         raw.get("forgejo", {}),
         "forgejo",
-        ("base_url", "repository", "token_env", "contract", "qualification", "timeout_seconds", "max_response_bytes"),
+        (
+            "base_url",
+            "repository",
+            "token_env",
+            "token_file",
+            "contract",
+            "qualification",
+            "timeout_seconds",
+            "max_response_bytes",
+        ),
     )
     contract = _string(forgejo_table, "contract", "forgejo")
     if contract not in SUPPORTED_CONTRACTS:
@@ -523,10 +556,12 @@ def load(path):
     if qualification not in QUALIFICATIONS:
         _fail("forgejo.qualification", "must be one of: " + ", ".join(QUALIFICATIONS))
     repository = _string(forgejo_table, "repository", "forgejo", pattern=_REPOSITORY, pattern_name="owner/name")
+    token_env, token_file = _token_source(forgejo_table, "forgejo", config_path)
     forgejo = ForgejoConfig(
         base_url=_https_url(forgejo_table, "forgejo"),
         repository=repository,
-        token_env=_string(forgejo_table, "token_env", "forgejo", pattern=_ENV_NAME, pattern_name="ENV_NAME"),
+        token_env=token_env,
+        token_file=token_file,
         contract=contract,
         qualification=qualification,
         timeout_seconds=_integer(forgejo_table, "timeout_seconds", "forgejo", minimum=1, maximum=60, required=False) or 10,
@@ -628,5 +663,5 @@ def load(path):
         aws=aws,
         budget=budget,
         state=state,
-        registration_cleanup=_registration_cleanup(raw, forgejo.token_env, database),
+        registration_cleanup=_registration_cleanup(raw, forgejo, database, config_path),
     )

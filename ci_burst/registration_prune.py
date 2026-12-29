@@ -23,7 +23,7 @@ from pathlib import Path
 from .config import REGISTRATION_STATE_FILE as STATE_FILE, WORKER_LIFETIME_SECONDS
 from .errors import ConfigRefusal, ObservationRefusal
 from .export import _read_event_file, _write_atomic
-from .forgejo import _FORBIDDEN_DETAILS, ForgejoObserver, ForgejoRegistrations
+from .forgejo import _FORBIDDEN_DETAILS, _configured_token, ForgejoObserver, ForgejoRegistrations
 
 #: ``deploy/runner/bootstrap.sh`` registers ``burst-<hostname>``; no other name is this fleet's.
 NAME_PREFIX = "burst-"
@@ -47,8 +47,9 @@ def prune(config, *, apply=False, clock=time.time, observer=None, client=None):
             "CONFIG_INVALID", f"state.database: the prune's state file {STATE_FILE} resolves to the ledger"
         )
     if apply and _holds_the_queue_token(config, settings):
+        source = "registration_cleanup.token_file" if settings.token_file is not None else "registration_cleanup.token_env"
         raise ConfigRefusal(
-            "CONFIG_INVALID", "registration_cleanup.token_env: must hold a different token than forgejo.token_env"
+            "CONFIG_INVALID", f"{source}: must hold a different token than the forgejo token"
         )
     # A refusal of the list escapes here, before the state file is read or written.
     listed = (observer or ForgejoObserver(config)).registrations()
@@ -79,6 +80,7 @@ def prune(config, *, apply=False, clock=time.time, observer=None, client=None):
             settings.token_env,
             timeout_seconds=config.forgejo.timeout_seconds,
             max_response_bytes=config.forgejo.max_response_bytes,
+            token_file=settings.token_file,
         )
         _delete(chosen, client, tracked, report)
     _write_state(path, tracked)
@@ -88,9 +90,13 @@ def prune(config, *, apply=False, clock=time.time, observer=None, client=None):
 
 
 def _holds_the_queue_token(config, settings):
-    """True when both token variables hold one non-empty value: the prune would write with the queue token."""
-    queue = os.environ.get(config.forgejo.token_env)
-    return bool(queue) and queue == os.environ.get(settings.token_env)
+    """True when both configured sources yield one non-empty token value: the prune would write with the queue token."""
+    try:
+        queue = _configured_token(config.forgejo.token_env, config.forgejo.token_file, os.environ)
+        prune = _configured_token(settings.token_env, settings.token_file, os.environ)
+    except ObservationRefusal:
+        return False
+    return bool(queue) and queue == prune
 
 
 def _ours(registration):

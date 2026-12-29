@@ -49,8 +49,12 @@ CONFIG=${CI_BURST_CONFIG:-/etc/ci-burst/deployment.toml}
 AWS_CREDENTIALS=${CI_BURST_AWS_DIR:-/etc/ci-burst/aws-scaling}
 # No colon: an explicitly empty value must stay empty, because a cleanup-only
 # host opts out of the token file rather than falling back to one it may
-# have inherited from an earlier role.
-TOKEN_ENV=${CI_BURST_TOKEN_ENV-/etc/ci-burst/forgejo.env}
+# have inherited from an earlier role. CI_BURST_TOKEN_ENV is accepted for an
+# existing deployment drop-in; the default is the mounted token file path.
+TOKEN_FILE=${CI_BURST_TOKEN_FILE-/etc/ci-burst/forgejo.token}
+if [ "${CI_BURST_TOKEN_FILE+x}" != "x" ] && [ "${CI_BURST_TOKEN_ENV+x}" = "x" ]; then
+    TOKEN_FILE=$CI_BURST_TOKEN_ENV
+fi
 IMAGE=localhost/ci-burst
 RELEASE_IMAGE=ghcr.io/mikomiel/ci-burst
 SMOKE_RETRY_SECONDS=${CI_BURST_SMOKE_RETRY_SECONDS:-20}
@@ -343,9 +347,9 @@ while :; do
         --volume "$AWS_CREDENTIALS:/etc/ci-burst/aws:ro"
     # A cleanup-only host has no Forgejo token, and its reaper must not need one:
     # the reaper is deliberately independent of Forgejo. An empty or absent token
-    # path drops the flag instead of failing the run.
-    if [ -n "$TOKEN_ENV" ] && [ -f "$TOKEN_ENV" ]; then
-        set -- "$@" --env-file "$TOKEN_ENV"
+    # path drops the mount instead of failing the run.
+    if [ -n "$TOKEN_FILE" ] && [ -f "$TOKEN_FILE" ]; then
+        set -- "$@" --volume "$TOKEN_FILE:/etc/ci-burst/forgejo.token:ro"
     fi
     set -- "$@" "$IMAGE:candidate" "$SMOKE_COMMAND" --config /etc/ci-burst/deployment.toml
     smoke=$(podman "$@" 2>/dev/null) || smoke_rc=$?

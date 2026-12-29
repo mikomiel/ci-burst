@@ -214,8 +214,23 @@ class PruneTests(unittest.TestCase):
             {"version": 1, "seen": {"1": {**entry, "first_seen": True}}},
             {"version": 1, "seen": {"1": [1]}},
         )
+        documents += (
+            {"version": True, "seen": {}},
+            {"version": 1.0, "seen": {}},
+            {"version": 1, "seen": {"1": {**entry, "first_seen": -1}}},
+            {"version": 1, "seen": {"01": entry}},
+            {"version": 1, "seen": {"+1": entry}},
+            {"version": 1, "seen": {"0": entry}},
+            {"version": 1, "seen": {"-1": entry}},
+        )
         damaged = [b"\xff", b"not json", b"[]", b"null", b"[" * 100_000]
         damaged += [json.dumps(item).encode() for item in documents]
+        damaged += [
+            b'{"version": 1, "seen": {"1": {"uuid": "uuid-1", "first_seen": 1}, "1": {"uuid": "uuid-1", "first_seen": 1}}}',
+            b'{"version": 1, "version": 1, "seen": {}}',
+            b'{"version": 1, "seen": {"1": {"uuid": "uuid-1", "first_seen": NaN}}}',
+            b'{"version": 1, "seen": {"1": {"uuid": "uuid-1", "first_seen": Infinity}}}',
+        ]
         self.assertFalse(self.run_prune(listing(reg(1)))["state_reset"])  # a missing file is empty, not a reset
         for content in damaged:
             with self.subTest(content=content[:40]):

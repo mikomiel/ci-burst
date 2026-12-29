@@ -3127,6 +3127,10 @@ class QueueWaitTests(ControllerCase):
             "a time that is a boolean": json.dumps({"version": 1, "seen": {"0:1": True}}).encode(),
             "a time below zero": json.dumps({"version": 1, "seen": {"0:1": -1}}).encode(),
             "one bad time spoils the rest": json.dumps({"version": 1, "seen": {"0:1": old, "1:1": "x"}}).encode(),
+            "a repeated time": b'{"version": 1, "seen": {"0:1": 5, "0:1": 5}}',
+            "a repeated version": b'{"version": 1, "version": 1, "seen": {"0:1": old}}',
+            "a nonstandard constant": b'{"version": 1, "seen": {"0:1": NaN}}',
+            "a nonstandard infinity": b'{"version": 1, "seen": {"0:1": Infinity}}',
         }
         for name, content in cases.items():
             with self.subTest(name):

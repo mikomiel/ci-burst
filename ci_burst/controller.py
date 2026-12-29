@@ -46,7 +46,7 @@ from .config import QUEUE_SEEN_FILE, ZoneCandidate
 from .cost import CostModel
 from .credit import evidence as credit_evidence
 from .errors import ConfigRefusal, DeadlineRefusal, PASS_DEADLINE_EXCEEDED, ProviderRefusal, Refusal, StateRefusal
-from .export import _read_event_file, _write_atomic, default_record_path
+from .export import _read_event_file, _refuse_constant, _refuse_repeated_member, _write_atomic, default_record_path
 from .forgejo import ForgejoObserver
 from .launch_evidence import read_launch_evidence
 from .ledger import Ledger, current_window
@@ -159,7 +159,11 @@ def _read_queue_seen(path):
         content = _read_event_file(path, MAX_QUEUE_SEEN_BYTES)
         if content is None:
             return None
-        record = json.loads(content)
+        record = json.loads(
+            content,
+            parse_constant=_refuse_constant,
+            object_pairs_hook=_refuse_repeated_member,
+        )
     except (OSError, ValueError, RecursionError):
         return None
     if not isinstance(record, dict) or type(record.get("version")) is not int or record["version"] != QUEUE_SEEN_VERSION:

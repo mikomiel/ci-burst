@@ -13,6 +13,7 @@ reviewer_login = "ecomwizards-gandalf[bot]"
 reviewer_type = "Bot"
 # An approval from the configured App reviewer is required for every merge,
 # including merges by a maintainer or human.
+# Self-approval by the reviewer identity remains refused by merge-guard.
 require_app_approval = true
 required_checks = ["planning", "public-content", "dependency-review"]
 gate_context = "review"

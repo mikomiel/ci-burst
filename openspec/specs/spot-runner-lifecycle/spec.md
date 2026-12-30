@@ -657,6 +657,17 @@ The registration prune MUST read its state file without blocking and without fol
 - **WHEN** the state file path holds a link
 - **THEN** the prune reports `state_reset` and does not use the content of the link target
 
+### Requirement: The prune state is strict JSON
+The registration prune MUST decode its state as UTF-8 JSON without the constants `NaN`, `Infinity` or `-Infinity` and without repeated object members. Each entry MUST have a canonical positive integer registration-id key and a non-negative integer `first_seen`. Any other content MUST count as an unusable state: every clock starts again.
+
+#### Scenario: An entry has a negative age or a non-canonical key
+- **WHEN** the state file holds a negative `first_seen`, a non-canonical id key such as `01` or `+1`, or a repeated JSON member
+- **THEN** the prune reports `state_reset` and starts every clock again instead of deleting a registration early
+
+#### Scenario: A nonstandard JSON constant
+- **WHEN** the state file holds `NaN`, `Infinity` or `-Infinity`
+- **THEN** the prune reports `state_reset` and starts every clock again
+
 ### Requirement: Workers register the configured labels
 The repository bootstrap MUST hold a placeholder in place of the runner labels. The documented publish command MUST replace it with the items of `worker.labels`, unchanged, in their order and joined with commas. A bootstrap whose placeholder was not replaced MUST exit before the registration. The prerequisite check MUST report drift when the labels in the pinned user data differ from that value, also when only the order differs.
 

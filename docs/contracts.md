@@ -73,9 +73,11 @@ To qualify a deployment, the operator must, with an owner-scoped read token:
 3. record the evidence with the deployment;
 4. only then set `qualification = "live-verified"`.
 
-A changed response shape or a different Forgejo version needs a new contract
-identifier, not a re-declaration; correcting how the adapter reads an unchanged
-shape does not.
+A changed response shape or semantics needs a new contract identifier, not a
+re-declaration. A newer Forgejo version whose response shape is unchanged keeps
+the existing identifier — re-qualify the deployment live with `ci-burst plan`
+and a canary before enabling `apply`. Correcting how the adapter reads an
+unchanged shape does not need a new identifier either.
 
 #### Replayable contract reading
 

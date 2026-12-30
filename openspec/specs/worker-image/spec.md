@@ -253,6 +253,13 @@ At most one build, promote or prune MUST run at a time for one deployment config
 - **WHEN** a person prunes while the image of a scheduled build is pending or not yet pinned
 - **THEN** that image stays
 
+### Requirement: The configuration lock covers the live file
+A build, promote or prune MUST check that the configuration path still names the file it locked before reading it or making a cloud request. A run that opened a file that the path no longer names MUST refuse and change nothing.
+
+#### Scenario: The locked configuration was replaced
+- **WHEN** the configuration file is replaced after a run opens it and before it takes the lock
+- **THEN** the run refuses before reading the new file or any cloud request
+
 ### Requirement: A builder at work stops a second build
 A builder is at work when it is pending or running and younger than 14400 seconds, the longest lifetime that the warm recipe accepts. While another builder is at work, a build MUST refuse before its launch, and a refresh that has to build MUST refuse before it deletes an image. Each MUST name the builder and change nothing. Of two runs that launch at the same time, the later one, or with equal launch times the one with the larger instance ID, MUST end only its own builder and fail.
 

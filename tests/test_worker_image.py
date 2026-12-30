@@ -362,6 +362,20 @@ class BuildTests(ScriptCase):
             self.assertEqual(self.run_script("promote", "4"), 1)
         self.assertEqual(self.ec2.calls, [])
 
+    def test_a_configuration_replaced_after_open_is_not_used(self):
+        real_flock = fcntl.flock
+
+        def replace_before_lock(handle, operation):
+            replacement = self.path.with_suffix(".next")
+            replacement.write_bytes(self.path.read_bytes())
+            replacement.replace(self.path)
+            real_flock(handle, operation)
+
+        with mock.patch.object(worker_image.fcntl, "flock", replace_before_lock):
+            self.assertEqual(self.run_script("prune", "--apply"), 1)
+        self.assertIn("replaced while this run opened it", self.out.getvalue())
+        self.assertEqual(self.ec2.calls, [])
+
 
 class RefreshTests(ScriptCase):
     ENV = {**WARM_ENV, "WARM_CANARY_COMMAND": "canary"}

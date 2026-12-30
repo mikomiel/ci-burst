@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   gate:
-    # The switch between the two automations. Unset means the previous one.
+    # Kill-switch: keep MERGE_GUARD_ACTIVE set to 'true' while the gate is active.
     if: vars.MERGE_GUARD_ACTIVE == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10

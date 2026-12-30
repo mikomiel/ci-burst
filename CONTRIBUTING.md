@@ -78,8 +78,9 @@ posted App approval is not proof that GitHub counted it.
   `Reviewed-Head: <full head SHA>`, and it must not be edited later. A new head
   needs a new approval, and so does a change of the base branch.
 - A change request from an eligible reviewer blocks the merge. A dismissed
-  approval or unreadable evidence is a refusal. There is no dependency-bot
-  review exemption.
+  approval or unreadable evidence is a refusal. There is no dependency-bot or
+  release-PR review exemption: the release pull request needs CI and an
+  exact-head approval like every other PR, and a maintainer merges it.
 - A maintainer can click Merge only when all effective rules pass. Automation
   merges only with the review bot's own approval of the current head.
 
@@ -103,21 +104,13 @@ permission to repeat a merge blindly. A commit status is a stored assertion: a
 human click relies on the last published evaluation, and a withdrawn approval
 may take until the next successful sweep to appear.
 
-### The merge automation switch
+### The merge automation kill-switch
 
-The repository variable `MERGE_GUARD_ACTIVE` selects the merge automation.
-Exactly one of the two runs:
-
-| Value | Workflows | Policy |
-|---|---|---|
-| unset, or not `true` | `review-gate`, `automerge` | `scripts/pr_policy.py` |
-| `true` | `merge-guard review`, `merge-guard merge` | `.github/merge-guard.toml` |
-
-Only the maintainer changes the variable. The first row is the previous
-automation, which [#60](https://github.com/mikomiel/ci-burst/issues/60) removes.
-Its rules differ: for example, it needs no approval for the release pull request.
-Until then, both policies have the same ordinary paths, and a policy change edits
-both files.
+The repository variable `MERGE_GUARD_ACTIVE` stays `true` while
+`merge-guard review` and `merge-guard merge` are active. Setting it to any
+other value pauses both workflows as an emergency kill-switch. Only the
+maintainer changes the variable. `.github/merge-guard.toml` is the sole owner
+of the merge policy.
 
 ### Maintainer-controlled activation and rollback
 
@@ -133,19 +126,8 @@ agent must not place a standing `--auto` order.
 If activation fails, retain or restore the native maintainer-review requirement
 and disable the merge workflow. Preserve CI, state truth and published history.
 Revert defective source through a reviewed PR. Never lower protection merely to
-get a policy PR merged.
-
-Local observation with the previous automation is safe and does not publish
-statuses or merge:
-
-```sh
-python3 scripts/github_pr_automation.py review
-python3 scripts/github_pr_automation.py merge
-```
-
-`--apply` is refused outside the expected default-branch GitHub workflow
-context. Do not use it from an authoring session. No policy operation creates
-a release, deployment or cloud resource.
+get a policy PR merged. No policy operation creates a release, deployment or
+cloud resource.
 
 ## Response expectations
 
@@ -186,8 +168,9 @@ commits are hidden and do not open a release pull request by themselves, unless
 the commit is breaking. release-please opens a release pull request only when
 its changelog entry is non-empty, so those hidden sections are what keep a
 documentation-only or CI-only merge from releasing. The release pull request
-needs CI and an approval like every other one. It always changes a sensitive
-path, so the merge policy never auto-merges it: a maintainer merges it.
+needs CI and an exact-head approval like every other PR. It always changes a
+sensitive path, so the merge policy never auto-merges it: a maintainer merges
+it.
 
 A version names a release, not a working copy. Between releases `pyproject.toml`
 and `ci_burst/__init__.py` carry the last released version, and that is the

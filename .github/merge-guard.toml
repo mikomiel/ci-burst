@@ -11,10 +11,9 @@ forge = "github"
 reviewer_id = 351676210
 reviewer_login = "ecomwizards-gandalf[bot]"
 reviewer_type = "Bot"
-# A verified maintainer can also approve, for a merge by a person. That approval
-# needs the `Reviewed-Head:` line too. An unattended merge always needs the
-# configured reviewer.
-require_app_approval = false
+# An approval from the configured App reviewer is required for every merge,
+# including merges by a maintainer or human.
+require_app_approval = true
 required_checks = ["planning", "public-content", "dependency-review"]
 gate_context = "review"
 review_workflow = "merge-guard-review.yml"

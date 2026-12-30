@@ -18,7 +18,7 @@ INTENDED = {
         "reviewer_id": 351676210,
         "reviewer_login": "ecomwizards-gandalf[bot]",
         "reviewer_type": "Bot",
-        "require_app_approval": False,
+        "require_app_approval": True,
         "required_checks": ["planning", "public-content", "dependency-review"],
         "gate_context": "review",
         "review_workflow": "merge-guard-review.yml",

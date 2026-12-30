@@ -4239,6 +4239,34 @@ class ExportOutputPathTests(unittest.TestCase):
                 code, result, _ = self.run_cli("--metrics-file", target)
                 self.assertEqual((code, result["error"]["reason"]), (2, "OUTPUT_REFUSED"))
 
+    def test_no_output_can_replace_the_configuration_history(self):
+        state = self.root / "other" / "observed.json"
+        history = state.parent / "config-history.ndjson"
+        before = self.tree()
+        for option in ("--metrics-file", "--events-file", "--state-file"):
+            with self.subTest(option=option):
+                outputs = {
+                    "--metrics-file": str(self.root / "out" / "metrics"),
+                    "--events-file": str(self.root / "out" / "events"),
+                    "--state-file": str(state),
+                }
+                outputs[option] = str(history)
+                code, result, aws = self.run_cli(*(part for pair in outputs.items() for part in pair))
+                self.assertEqual((code, result["error"]["reason"]), (2, "OUTPUT_REFUSED"))
+                self.assertIn(option, result["error"]["detail"])
+                self.assertEqual(aws.calls, [])
+                self.assertEqual(self.tree(), before)
+        linked = self.root / "linked-history"
+        linked.symlink_to(history)
+        args = {
+            "--metrics-file": str(linked),
+            "--events-file": str(self.root / "out" / "events"),
+            "--state-file": str(state),
+        }
+        code, result, aws = self.run_cli(*(part for pair in args.items() for part in pair))
+        self.assertEqual((code, result["error"]["reason"]), (2, "OUTPUT_REFUSED"))
+        self.assertEqual(aws.calls, [])
+
     def test_the_default_paths_and_the_directory_of_the_ledger_are_accepted(self):
         for metrics in (self.state / "export" / "ci-burst.prom", self.state / "ci-burst.prom"):
             for attempt in ("new files", "existing files"):

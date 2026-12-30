@@ -285,9 +285,9 @@ podman run --rm --init --network ci-burst --name ci-burst-reap-manual \
   localhost/ci-burst:latest reap --apply --config /etc/ci-burst/deployment.toml
 ```
 
-Every run prints one JSON document with stable reason codes. There is no
-daemon to restart: each run reads the TOML, the credentials and the token file
-fresh.
+Every run prints one JSON document with stable reason codes; `explain` prints
+text unless `--json`. There is no daemon to restart: each run reads the TOML,
+the credentials and the token file fresh.
 
 A manual run is named `ci-burst-manual` (`ci-burst-reap-manual` for `reap`).
 If it does not exit after `Ctrl-C`, remove it by name with

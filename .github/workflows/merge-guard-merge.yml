@@ -35,7 +35,7 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
       - id: gate
-        uses: mikomiel/merge-guard@5ad23712e63e3292550eac4b6e188db3963ab904  # v0.24.0
+        uses: mikomiel/merge-guard@56ca225021820e95b1fc5e9b0f957ad2793e3a63  # v0.25.0
         with:
           mode: merge
           token: ${{ github.token }}

@@ -871,6 +871,9 @@ current `apply` unit and, where you use them, the `export` and `page` units:
 install -m 0755 deploy/ci-burst-pause.py /usr/local/sbin/ci-burst-pause
 ```
 
+Run `pause` and `resume` as root on the scaler host: rootful podman keeps its
+images in root's store, so another user's podman does not see the image.
+
 ```sh
 ci-burst-pause pause --reason 'router maintenance' --until 2027-01-05T18:00:00+01:00
 ci-burst-pause resume

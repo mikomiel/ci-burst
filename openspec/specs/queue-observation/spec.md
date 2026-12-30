@@ -94,9 +94,15 @@ The observer's contract qualification MUST be accompanied by a versioned reading
 - **THEN** the deployment remains `fixtures-only`
 - **AND** the matrix result is not recorded as live evidence
 
-#### Scenario: A recorded version changes
-- **WHEN** either the recorded server version or runner version changes, or a response shape has no fixture
-- **THEN** a new contract reading and a new operator canary are required
+#### Scenario: A recorded version changes with an unchanged response shape
+- **WHEN** either the recorded server version or runner version changes and the response shape matches the existing fixtures
+- **THEN** a new operator canary is required
+- **AND** the previous live qualification is not reused
+- **AND** no new contract identifier or manifest reading is required solely for the version bump
+
+#### Scenario: A response shape has no fixture
+- **WHEN** a server returns a response shape or semantics that no pinned fixture covers
+- **THEN** a new contract identifier, a new contract reading and a new operator canary are required
 - **AND** the previous live qualification is not reused
 
 ### Requirement: An invalid token is refused before a request

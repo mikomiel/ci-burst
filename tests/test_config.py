@@ -497,6 +497,14 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaises(ConfigRefusal):
             load(path)
 
+    def test_accepts_a_digest_pinned_docker_label(self):
+        label = (
+            "docker-build:docker://docker.io/library/node:24-trixie@sha256:"
+            "d1ad65ef0c4244223de9fb5fb5752cf756231585484fd1de67e1d66e156ca4c5"
+        )
+        path = write_config(self.root, config={"worker": {"labels": [label]}})
+        self.assertEqual(load(path).worker.labels, (label,))
+
     def test_refuses_duplicate_labels(self):
         path = write_config(self.root, config={"worker": {"labels": ["ci-burst:host", "ci-burst:host"]}})
         with self.assertRaises(ConfigRefusal):

@@ -289,6 +289,26 @@ class ObserverTests(unittest.TestCase):
         query = urllib.parse.parse_qs(urllib.parse.urlsplit(transport.calls[0][0]).query)
         self.assertEqual(query, {"labels": ["ci-burst,homelab"]})
 
+    def test_docker_executor_labels_filter_and_match_bare_runs_on(self):
+        label = (
+            "docker-build:docker://docker.io/library/node:24-trixie@sha256:"
+            "d1ad65ef0c4244223de9fb5fb5752cf756231585484fd1de67e1d66e156ca4c5"
+        )
+        self.config = load(write_config(self.root, config={"worker": {"labels": [label]}}))
+        record = {
+            "id": 9,
+            "run_id": 1,
+            "attempt": 1,
+            "handle": "h-9-1",
+            "status": "waiting",
+            "runs_on": ["docker-build"],
+            "needs": [],
+        }
+        observation, transport = self.observe(json.dumps([record]).encode())
+        self.assertEqual(observation.demand, 1)
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(transport.calls[0][0]).query)
+        self.assertEqual(query, {"labels": ["docker-build"]})
+
     def test_null_payload_is_a_verified_empty_queue(self):
         observation, _ = self.observe(b"null")
         self.assertEqual(observation.demand, 0)

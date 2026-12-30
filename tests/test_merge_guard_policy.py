@@ -26,6 +26,7 @@ INTENDED = {
         "carry_unchanged_diff": False,
         "require_reviewed_head": True,
         "allow_clean_refresh": True,
+        "human_approval_below": "write",
     },
     "paths": {
         "ordinary": [

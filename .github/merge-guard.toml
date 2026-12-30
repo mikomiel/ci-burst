@@ -24,6 +24,9 @@ merge_workflow = "merge-guard-merge.yml"
 carry_unchanged_diff = false
 require_reviewed_head = true
 allow_clean_refresh = true
+# A pull request from an author without verified write access also needs a later approval
+# of the same head from a person with write access. Merged pull requests give no trust.
+human_approval_below = "write"
 
 [paths]
 # An allowlist. A person merges everything else.

@@ -704,8 +704,8 @@ Forgejo. With the same read token
 4. only then set `qualification = "live-verified"` and reinstall the TOML on
    both hosts.
 
-Re-qualify live after a Forgejo upgrade; a new contract identifier is needed
-only when the response shape changes
+Re-qualify live after a Forgejo or runner upgrade; a new contract identifier is
+needed only when the response shape changes
 ([Qualifying live support](contracts.md#qualifying-live-support)).
 
 ## 8. First burst

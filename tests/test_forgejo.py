@@ -291,7 +291,7 @@ class ObserverTests(unittest.TestCase):
 
     def test_docker_executor_labels_filter_and_match_bare_runs_on(self):
         label = (
-            "docker-build:docker://docker.io/library/node:24-trixie@sha256:"
+            "docker-build:docker://registry.example/library/node:24-trixie@sha256:"
             "d1ad65ef0c4244223de9fb5fb5752cf756231585484fd1de67e1d66e156ca4c5"
         )
         self.config = load(write_config(self.root, config={"worker": {"labels": [label]}}))

@@ -312,7 +312,8 @@ down.
 | `${WORKER_LABELS:?}` | the items of `[worker].labels`, joined with commas, without quotes or spaces |
 
 `[worker].labels` is the only owner of the labels. Write each item there in the form
-that the runner registers, such as `name:host` or `name:docker://image`. Nothing adds the executor suffix later: the
+that the runner registers, such as `name:host` or `name:docker://image`
+([Labels choose an executor](#labels-choose-an-executor)). Nothing adds the executor suffix later: the
 publish command and `check-prerequisites` use the items as they are, and the
 controller removes the executor when it compares the names with a job. For
 `labels = ["cloud-ci:host", "aws:host"]`, the value is `cloud-ci:host,aws:host`.

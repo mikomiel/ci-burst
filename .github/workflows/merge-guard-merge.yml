@@ -24,7 +24,7 @@ concurrency:
 jobs:
   merge:
     # Kill-switch: keep MERGE_GUARD_ACTIVE set to 'true' while the gate is active.
-    if: vars.MERGE_GUARD_ACTIVE == 'true'
+    if: vars.MERGE_GUARD_ACTIVE == 'true' && (github.event_name != 'workflow_run' || github.event.workflow_run.event != 'schedule')
     outputs:
       merged: ${{ steps.gate.outputs.merged }}
     runs-on: ubuntu-24.04
@@ -35,7 +35,7 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
       - id: gate
-        uses: mikomiel/merge-guard@9d474725e7ae5af4f90868de7e9c33be24eaaae9  # v0.22.0
+        uses: mikomiel/merge-guard@868a63e9eb6cc07bd1389a68809f04a528216805  # v0.23.0
         with:
           mode: merge
           token: ${{ github.token }}

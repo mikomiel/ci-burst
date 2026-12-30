@@ -12,11 +12,14 @@ const defaultBranch = '${{ github.event.repository.default_branch }}';
 test('the merge-guard kill-switch guards both workflows', () => {
   const condition = (name, job) => workflow(name).jobs[job].if;
   assert.equal(condition('merge-guard-review.yml', 'gate'), "vars.MERGE_GUARD_ACTIVE == 'true'");
-  assert.equal(condition('merge-guard-merge.yml', 'merge'), "vars.MERGE_GUARD_ACTIVE == 'true'");
+  assert.equal(
+    condition('merge-guard-merge.yml', 'merge'),
+    "vars.MERGE_GUARD_ACTIVE == 'true' && (github.event_name != 'workflow_run' || github.event.workflow_run.event != 'schedule')",
+  );
 });
 
 for (const [file, id, mode, sources, cron, permission] of [
-  ['merge-guard-review.yml', 'gate', 'review', ['CI', 'review relay'], '*/5 * * * *',
+  ['merge-guard-review.yml', 'gate', 'review', ['CI', 'review relay'], '7 * * * *',
     { contents: 'read', 'pull-requests': 'read', checks: 'read', statuses: 'write' }],
   ['merge-guard-merge.yml', 'merge', 'merge', ['merge-guard review'], '17,47 * * * *',
     { contents: 'write', 'pull-requests': 'write', issues: 'write', checks: 'read', actions: 'read', statuses: 'read' }],

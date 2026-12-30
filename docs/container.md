@@ -18,8 +18,8 @@ CI build; neither needs a credential.
 
 ## What the image is
 
-- One command per process: `plan`, `apply`, `status` or `reap --apply`, with
-  `--config` pointing at the mounted TOML.
+- One command per process, with `--config` pointing at the mounted TOML. See
+  [Commands](operations.md#commands) for the commands the image can run.
 - Non-root: the process runs as UID/GID 10001.
 - No daemon, no published ports, no healthcheck. A run finishes with the
   controller's exit code: `0` completed decision, `2` refusal, including a
@@ -267,10 +267,11 @@ podman run --rm --init --network ci-burst --name ci-burst-manual \
 
 A run without the pause mount does not see a [pause](#pause-and-resume).
 
-For `plan` or `status`, replace `apply` with the command name and keep the
-mounts. Both are observation paths: they open an existing ledger read-only and
-never create or migrate it. Run `plan` before the first `apply`; it performs no
-durable write and no cloud mutation.
+For `plan`, `explain` or `status`, replace `apply` with the command name and
+keep the mounts. All three are observation paths: they open an existing ledger
+read-only and never create or migrate it. `explain` reads what `plan` reads and
+changes nothing. Run `plan` before the first `apply`; it performs no durable
+write and no cloud mutation.
 
 To request expiry termination by hand, use the cleanup identity and drop the
 token and the state directory, which `reap` does not need:

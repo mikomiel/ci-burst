@@ -9,75 +9,8 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const workflow = (name) => parse(readFileSync(resolve(root, '.github/workflows', name), 'utf8'));
 const defaultBranch = '${{ github.event.repository.default_branch }}';
 
-for (const [file, mode, permission] of [
-  ['review-gate.yml', 'review', { contents: 'read', 'pull-requests': 'read', statuses: 'write' }],
-  ['automerge.yml', 'merge', { contents: 'write', 'pull-requests': 'write', issues: 'write', checks: 'read', statuses: 'read' }],
-]) {
-  test(`${file}: write token only runs trusted default-branch code`, () => {
-    const w = workflow(file);
-    assert.deepEqual(w.permissions, permission);
-    assert.equal(w.env, undefined);
-    assert.equal(w.defaults, undefined);
-    assert.equal(w.concurrency['cancel-in-progress'], false);
-    for (const job of Object.values(w.jobs).filter((job) => job.uses === undefined)) {
-      assert.equal(job.permissions, undefined);
-      assert.equal(job.env, undefined);
-      assert.equal(job.defaults, undefined);
-      assert.equal(job.container, undefined);
-      assert.equal(job.services, undefined);
-      assert.equal(job.environment, undefined);
-      assert.equal(job['runs-on'], 'ubuntu-24.04');
-      assert.ok(job['timeout-minutes'] <= 10);
-      const [checkout, execute, ...unexpected] = job.steps;
-      assert.deepEqual(unexpected, []); // A write-token job has this explicit execution allowlist.
-      assert.match(checkout.uses, /^actions\/checkout@[a-f0-9]{40}$/);
-      assert.deepEqual(checkout.with, { ref: defaultBranch, 'persist-credentials': false });
-      assert.equal(
-        execute.run,
-        `python3 scripts/github_pr_automation.py ${mode} --apply`
-          + (mode === 'merge' ? ' --github-output "$GITHUB_OUTPUT"' : ''),
-      );
-      assert.equal(execute.env.GH_TOKEN, '${{ github.token }}');
-    }
-    for (const job of Object.values(w.jobs).filter((job) => job.uses !== undefined)) {
-      // A reusable-workflow call is its own allowlist entry, not a step job.
-      assert.equal(job.uses, './.github/workflows/release-please.yml');
-      assert.equal(job.secrets, 'inherit');
-      assert.deepEqual(job.permissions, { contents: 'write', 'pull-requests': 'write' });
-      assert.equal(job.needs, 'merge');
-      assert.equal(job.if, "needs.merge.outputs.merged == 'true'");
-    }
-  });
-
-  test(`${file}: no PR-head or caller-selected workflow trigger`, () => {
-    const triggers = workflow(file).on;
-    assert.equal(triggers.pull_request, undefined);
-    assert.equal(triggers.pull_request_review, undefined);
-    assert.equal(triggers.workflow_dispatch, undefined);
-    assert.equal(triggers.repository_dispatch, undefined);
-    assert.deepEqual(triggers.workflow_run.types, ['completed']);
-    assert.ok(triggers.workflow_run.workflows.includes('CI'));
-    assert.ok(triggers.schedule.length > 0);
-  });
-}
-
-test('review gate only wakes from trusted workflow completion or its sweep', () => {
-  const w = workflow('review-gate.yml');
-  assert.deepEqual(Object.keys(w.on).sort(), ['schedule', 'workflow_run']);
-  assert.deepEqual(w.on.workflow_run.workflows, ['CI', 'review-signal']);
-  assert.equal(w.on.schedule[0].cron, '*/5 * * * *');
-});
-
-test('merger only wakes from trusted workflow completion or its sweep', () => {
-  const w = workflow('automerge.yml');
-  assert.deepEqual(Object.keys(w.on).sort(), ['schedule', 'workflow_run']);
-  assert.ok(w.on.workflow_run.workflows.includes('review-gate'));
-});
-
-test('the switch lets exactly one gate and one merger run', () => {
+test('the merge-guard kill-switch guards both workflows', () => {
   const condition = (name, job) => workflow(name).jobs[job].if;
-  assert.equal(condition('review-gate.yml', 'publish-review'), "vars.MERGE_GUARD_ACTIVE != 'true'");
-  assert.equal(condition('automerge.yml', 'merge'), "vars.MERGE_GUARD_ACTIVE != 'true'");
   assert.equal(condition('merge-guard-review.yml', 'gate'), "vars.MERGE_GUARD_ACTIVE == 'true'");
   assert.equal(condition('merge-guard-merge.yml', 'merge'), "vars.MERGE_GUARD_ACTIVE == 'true'");
 });
@@ -159,17 +92,6 @@ test('the review relay holds no permission and wakes on a new base', () => {
     "github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.base",
   );
   assert.deepEqual(w.jobs.relay.steps, [{ run: 'echo "Pull request or review event received"' }]);
-});
-
-test('the release workflow is called only when the merge landed', () => {
-  const w = workflow('automerge.yml');
-  assert.equal(w.jobs.merge.outputs.merged, '${{ steps.merge.outputs.merged }}');
-  const execute = w.jobs.merge.steps.find((step) => step.id === 'merge');
-  assert.ok(execute, 'the job output reads this step id');
-  assert.ok(execute.run.endsWith('--github-output "$GITHUB_OUTPUT"'));
-  assert.equal(w.jobs.release.needs, 'merge');
-  assert.equal(w.jobs.release.if, "needs.merge.outputs.merged == 'true'");
-  assert.equal(w.jobs.release.uses, './.github/workflows/release-please.yml');
 });
 
 test('validation CI stays read-only and checks policy alongside OpenSpec', () => {

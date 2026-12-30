@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   merge:
-    # The switch between the two automations. Unset means the previous one.
+    # Kill-switch: keep MERGE_GUARD_ACTIVE set to 'true' while the gate is active.
     if: vars.MERGE_GUARD_ACTIVE == 'true'
     outputs:
       merged: ${{ steps.gate.outputs.merged }}

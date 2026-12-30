@@ -158,6 +158,8 @@ class PauseProgramTests(unittest.TestCase):
                 status, _, err = self.pause()
                 self.assertEqual(status, 2)
                 self.assertIn("image", err)
+                self.assertIn("run ci-burst-pause as root", err)
+                self.assertIn("another user's podman", err)
                 self.assertFalse(self.directory.exists())
 
     def test_warns_about_another_installed_unit_without_the_mount(self):

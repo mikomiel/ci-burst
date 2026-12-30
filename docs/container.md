@@ -238,6 +238,15 @@ is visible in `podman inspect`; keep its file mode `0600` and treat inspect
 access on that host as token access. Do not put AWS keys in either token file;
 cloud credentials are mounted files.
 
+Upgrading an existing `token_env` + `--env-file` deployment: the shipped apply
+and prune units mount token files and pass no env-file. Move the token into
+`/etc/ci-burst/forgejo.token` (and the prune token into
+`/etc/ci-burst/forgejo-registrations.token`) with mode `0640 root:10001`, and set
+`forgejo.token_file` (and `registration_cleanup.token_file`) in the deployment
+TOML. The image-refresh smoke also mounts the token file and does not supply the
+old environment variable; an unmigrated host fails closed with
+`FORGEJO_TOKEN_MISSING` until the TOML is updated.
+
 ## Run one command manually
 
 The scheduled units run the same shape with their fixed container name. Run

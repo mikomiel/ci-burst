@@ -449,6 +449,16 @@ def _token_source(table, where, config_path):
     return None, Path(os.path.abspath(config_path.parent / value))
 
 
+def _same_token_file(first, second):
+    """Whether two token paths resolve to one file, including links and hard links."""
+    if os.path.realpath(first) == os.path.realpath(second):
+        return True
+    try:
+        return os.path.samefile(first, second)
+    except OSError:
+        return False
+
+
 def _registration_cleanup(raw, forgejo, ledger, config_path):
     """Return the validated prune configuration, or ``None`` when its table is absent."""
     if "registration_cleanup" not in raw:
@@ -458,7 +468,7 @@ def _registration_cleanup(raw, forgejo, ledger, config_path):
     token_env, token_file = _token_source(table, where, config_path)
     if token_env is not None and token_env == forgejo.token_env:
         _fail(f"{where}.token_env", "must differ from forgejo.token_env: the prune never uses the queue token")
-    if token_file is not None and token_file == forgejo.token_file:
+    if token_file is not None and forgejo.token_file is not None and _same_token_file(token_file, forgejo.token_file):
         _fail(f"{where}.token_file", "must differ from forgejo.token_file: the prune never uses the queue token file")
     cap = _integer(table, "cap", where, minimum=1, maximum=100, required=False)
     # The worker lifetime only schedules the start of the shutdown, so the margin must cover the shutdown.

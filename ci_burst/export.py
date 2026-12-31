@@ -1424,19 +1424,20 @@ def refuse_outputs(config, outputs):
     The directory of the ledger is not refused: the shipped unit writes there.
     """
     database = config.state.database
-    history = Path(outputs["--state-file"]).parent / CONFIG_HISTORY_FILE
-    inputs = [config.path, history] + [
+    inputs = [config.path] + [
         Path(f"{name}{suffix}")
         for name in (database, os.path.realpath(database))
         for suffix in ("", "-wal", "-shm", "-journal", ".lock")
     ]
+    beside = [Path(outputs["--state-file"]).parent / CONFIG_HISTORY_FILE]
     if config.notify is not None:
-        # The run replaces this file, so it must not be another name of an input either.
-        delivered = Path(outputs["--state-file"]).parent / NOTIFY_STATE_FILE
         inputs += [path for files in config.notify.values() for path in files.values()]
-        if any(_same_file(delivered, other) for other in inputs):
-            raise Refusal("OUTPUT_REFUSED", f"{NOTIFY_STATE_FILE} beside --state-file is a file that the run reads")
-        inputs.append(delivered)
+        beside.append(Path(outputs["--state-file"]).parent / NOTIFY_STATE_FILE)
+    # The run replaces these files, so none of them may be another name of an input.
+    for path in beside:
+        if any(_same_file(path, other) for other in inputs):
+            raise Refusal("OUTPUT_REFUSED", f"{path.name} beside --state-file is a file that the run reads")
+    inputs += beside
     for option, path in outputs.items():
         if os.path.isdir(os.path.realpath(path)):
             raise Refusal("OUTPUT_REFUSED", f"{option} is a directory")

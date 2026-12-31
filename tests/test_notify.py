@@ -342,18 +342,22 @@ class ConfigurationTests(NotifyCase):
                 refuse_outputs(config, {"--state-file": self.root / "observed.json", "--metrics-file": self.root / name})
             self.assertEqual(refused.exception.reason, "OUTPUT_REFUSED")
 
-    def test_the_notification_state_cannot_replace_an_input(self):
+    def test_a_file_beside_the_record_cannot_be_an_input(self):
         config = self.config(self.tables("ntfy"))
         self.record.parent.mkdir()
         outputs = {"--state-file": self.root / "export" / "observed.json"}
         refuse_outputs(config, outputs)
-        for target in (config.path, config.state.database, self.root / "ntfy.url"):
-            with self.subTest(target=target):
-                self.record.unlink(missing_ok=True)
-                self.record.symlink_to(target)
-                with self.assertRaises(Refusal) as refused:
-                    refuse_outputs(config, outputs)
-                self.assertEqual(refused.exception.reason, "OUTPUT_REFUSED")
+        Path(config.state.database).touch()
+        for name in ("notify.json", "config-history.ndjson"):
+            beside = self.record.with_name(name)
+            for target in (config.path, config.state.database, self.root / "ntfy.url"):
+                for link in (beside.symlink_to, beside.hardlink_to):
+                    with self.subTest(name=name, target=target, link=link.__name__):
+                        link(target)
+                        with self.assertRaises(Refusal) as refused:
+                            refuse_outputs(config, outputs)
+                        self.assertEqual(refused.exception.reason, "OUTPUT_REFUSED")
+                    beside.unlink()
 
     def test_an_invalid_table_is_refused(self):
         for tail in (

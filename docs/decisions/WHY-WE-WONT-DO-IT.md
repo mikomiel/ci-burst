@@ -106,13 +106,15 @@ An entry is never rewritten; a new entry supersedes it.
 - **Evidence:** WONT-004, WHY-003.
 - **Revisit when:** A real use case comes with a design for the shared budget.
 
-## WONT-010: No token that creates runners on a worker
+## WONT-010: No token that creates runners on a GitHub or GitLab worker
 
 - **Status:** active, 2026-12-31
-- **Decision:** A token that can create or remove runners stays on the controller.
+- **Decision:** For GitHub and GitLab, a token that can create or remove runners stays on the controller. The
+  Forgejo worker keeps its present setup: its bootstrap reads a registration token and removes it before a job
+  starts.
 - **Why:** Job code runs on the worker and is not trusted.
 - **Rejected:** A forge administration token in the image, in user data or in a store that the worker can read.
-- **Evidence:** [Threat model](../../SECURITY.md), WHY-004.
+- **Evidence:** [Threat model](../../SECURITY.md), [Runner setup](../runner-setup.md), WHY-004.
 - **Revisit when:** Never weaken this.
 
 ## WONT-011: No GitHub workers for public repositories

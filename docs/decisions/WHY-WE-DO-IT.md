@@ -56,10 +56,11 @@ An entry is never rewritten; a new entry supersedes it.
 ## WHY-005: A new forge launches nothing before a live test
 
 - **Status:** active, 2026-12-31. The code for GitHub and GitLab is not built yet.
-- **Decision:** `apply` refuses for a forge until the operator records a successful live test in the configuration.
+- **Decision:** `apply` refuses for a forge until a live test passed. The operator keeps the evidence with the
+  deployment and only then sets `qualification = "live-verified"`.
 - **Why:** Tests with fakes do not prove how the real forge and AWS behave together.
 - **Rejected:** Launches as soon as the unit tests pass.
-- **Evidence:** The `qualification` setting in [Operations](../operations.md), [#489](https://github.com/mikomiel/ci-burst/issues/489).
+- **Evidence:** [Contracts](../contracts.md), [Configuration](../configuration.md), [#489](https://github.com/mikomiel/ci-burst/issues/489).
 - **Revisit when:** not recorded
 
 ## WHY-006: An optional preference for the cheaper listed type

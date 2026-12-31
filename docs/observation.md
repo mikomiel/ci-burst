@@ -498,8 +498,8 @@ ci_burst_cheaper_type_available{deployment="example",instance_type="m6g.xlarge"}
 ```
 
 A type or zone without a current price has no series, never 0. The second series also
-needs a price of at least one listed type; a listed type without a price is left out of
-the comparison. When the read fails, the run notes `spot_prices_omitted`, keeps every
+needs a price of every listed type. The read comes after the console reads and uses only
+the time that they left. When the read fails, the run notes `spot_prices_omitted`, keeps every
 other series and does not fail. Without a watch list there is no request and no series.
 
 ## Sample alerts

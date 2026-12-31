@@ -17,14 +17,14 @@ A record MUST hold only the time, `controller.max_instances`, `controller.min_qu
 ## ADDED Requirements
 
 ### Requirement: Watched types are optional and never launched
-`aws.watch_instance_types` MUST list at most eight unique type names, none of `aws.instance_types`, and MUST need a non-empty `aws.instance_types`. `aws.watch_saving_percent` MUST be `1..99`, default `5`, and MUST need a watch list. A watched type MUST NOT be launched.
+`aws.watch_instance_types` MUST list at most eight unique type names, none of `aws.instance_types`, and MUST need a non-empty `aws.instance_types`. `aws.watch_saving_percent` MUST be `1..99`, default `5`, and MUST need a watch list. A watched type MUST NOT be a candidate of a new launch.
 
 #### Scenario: A listed type is watched
 - **WHEN** a name is in both lists
 - **THEN** the configuration is refused with `CONFIG_INVALID`
 
 ### Requirement: The price of a watched type is published
-With a watch list, each `export` run MUST read the prices once and publish each listed and watched price per zone. It MUST publish `1` for a watched type whose lowest price is at most `100` minus the percentage of the lowest listed price, else `0`. A missing or stale price MUST give no sample. Without a watch list it MUST make no price request.
+With a watch list, each `export` run MUST read the prices once and publish each listed and watched price per zone. It MUST publish `1` for a watched type whose lowest price is at most `100` minus the percentage of the lowest listed price, else `0`, and nothing unless every listed type has a price. A missing or stale price MUST give no sample. Without a watch list it MUST make no price request.
 
 #### Scenario: Exactly the percentage cheaper
 - **WHEN** the value is `5` and a watched type is exactly 5% cheaper

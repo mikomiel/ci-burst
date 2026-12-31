@@ -4452,7 +4452,7 @@ class WatchedTypeMetricTests(ExportCase):
         exporter.aws.spot_quotes = mock.Mock(return_value=list(quotes), side_effect=error)
         summaries = []
         read = exporter._read_prices
-        exporter._read_prices = lambda summary: (summaries.append(summary), read(summary))
+        exporter._read_prices = lambda summary, started: (summaries.append(summary), read(summary, started))
         result = self.run_export(exporter)
         text = self.metrics.read_text()
         self.assertIn('ci_burst_worker_registered_total{deployment="test-deployment"} 1\n', text)
@@ -4483,15 +4483,16 @@ class WatchedTypeMetricTests(ExportCase):
 
     def test_a_missing_or_stale_price_gives_no_sample(self):
         _, _, _, text = self.export([
-            self.quote("m8g.xlarge", 20_000), self.quote("r8g.xlarge", 1_000, observed_at=NOW - 901),
+            self.quote("m8g.xlarge", 20_000), self.quote("m7g.xlarge", 20_000),
+            self.quote("r8g.xlarge", 1_000, observed_at=NOW - 901),
         ])
         self.assertIn('instance_type="m8g.xlarge"', text)
         self.assertNotIn("m6g.xlarge", text)
         self.assertNotIn("r8g.xlarge", text)
         self.assertNotIn("ci_burst_cheaper_type_available", text)
 
-    def test_without_a_listed_price_there_is_no_comparison(self):
-        _, summary, _, text = self.export([self.quote("m6g.xlarge", 1_000)])
+    def test_without_every_listed_price_there_is_no_comparison(self):
+        _, summary, _, text = self.export([self.quote("m8g.xlarge", 20_000), self.quote("m6g.xlarge", 1_000)])
         self.assertIn('use="watched"} 1000\n', text)
         self.assertNotIn("ci_burst_cheaper_type_available", text)
         self.assertIsNone(summary.cheaper_types)
@@ -4504,6 +4505,27 @@ class WatchedTypeMetricTests(ExportCase):
                 self.assertNotIn("ci_burst_cheaper_type_available", text)
                 self.assertIn("ci_burst_pause_active", text)
                 self.assertEqual(result["notes"].count("spot_prices_omitted"), 1)
+
+    def test_the_prices_are_read_after_the_consoles_in_the_time_that_is_left(self):
+        exporter = self.build([instance(self.WORKER)], {self.WORKER: CLEAN_BOOT})
+        state = {"database": str(self.root / "state" / "state.sqlite3")}
+        exporter.config = load(write_config(self.root, config={"state": state, "aws": self.TYPES}))
+        order, elapsed = [], [0.0]
+        exporter.monotonic = lambda: elapsed[0]
+        console = exporter.aws.console_output
+
+        def slow_console(identifiers):
+            order.append("console")
+            elapsed[0] += 100
+            return console(identifiers)
+
+        def prices(*_, deadline):
+            order.append(deadline - NOW)
+            return []
+
+        exporter.aws.console_output, exporter.aws.spot_quotes = slow_console, prices
+        self.run_export(exporter)
+        self.assertEqual(order[:2], ["console", 20])
 
     def test_without_a_watch_list_there_is_no_call_and_no_series(self):
         exporter, _, result, text = self.export(types={"instance_types": ["m8g.xlarge"]})

@@ -982,7 +982,6 @@ class Exporter:
         phase_started = self.monotonic()
         # Inside the time of the first reads, so it does not make the longest run longer.
         self._read_router(summary)
-        self._read_prices(summary)
         for item in reading:
             if self.monotonic() - phase_started >= FIRST_READ_SECONDS:
                 break
@@ -998,6 +997,8 @@ class Exporter:
                 # No read answered: refuse and write nothing, so the record ages and the outage shows.
                 raise refused
             summary.notes.append("console_read_failed")
+        # After the consoles and only in what is left of their time, so it costs no worker its read.
+        self._read_prices(summary, phase_started)
         summary.observed = len(instances)
         for instance in instances:
             provider_state = _normalize_state(instance.state)
@@ -1133,8 +1134,8 @@ class Exporter:
             print(f"export: router read failed: {reason}", file=sys.stderr)
             summary.notes.append("router_state_omitted")
 
-    def _read_prices(self, summary):
-        """Read the price of the listed and watched types once. A failed read leaves no price and a note."""
+    def _read_prices(self, summary, started):
+        """Read the listed and watched prices once, within ``FIRST_READ_SECONDS`` of ``started``, or add a note."""
         settings = self.config.aws
         if not settings.watch_instance_types:
             return
@@ -1142,7 +1143,7 @@ class Exporter:
             quotes = self.aws.spot_quotes(
                 settings.instance_types + settings.watch_instance_types,
                 [candidate.availability_zone for candidate in settings.zones],
-                deadline=self.clock() + FIRST_READ_SECONDS,
+                deadline=self.clock() + FIRST_READ_SECONDS - (self.monotonic() - started),
             )
             summary.spot_prices = [
                 {
@@ -1154,7 +1155,9 @@ class Exporter:
                 for quote in quotes
                 if self.clock() - quote.observed_at <= settings.price_max_age_seconds
             ]
-            summary.cheaper_types = _cheaper_types(summary.spot_prices, settings.watch_saving_percent)
+            summary.cheaper_types = _cheaper_types(
+                summary.spot_prices, settings.instance_types, settings.watch_saving_percent
+            )
         except Exception as error:  # noqa: BLE001 - auxiliary evidence, never the run
             reason = error.reason if isinstance(error, Refusal) else type(error).__name__
             print(f"export: spot price read failed: {reason}", file=sys.stderr)
@@ -1224,19 +1227,19 @@ class Exporter:
                     pass
 
 
-def _cheaper_types(prices, percent):
-    """Compare the lowest price of each watched type with the lowest listed price; ``None`` without the latter."""
+def _cheaper_types(prices, listed, percent):
+    """Compare each watched type with the lowest listed price; ``None`` unless every listed type has a price."""
     lowest = {}
     for price in prices:
-        key = price["use"], price["instance_type"]
-        lowest[key] = min(price["price_micros"], lowest.get(key, price["price_micros"]))
-    reference = min((micros for (use, _), micros in lowest.items() if use == "listed"), default=None)
-    if reference is None:
+        name, micros = price["instance_type"], price["price_micros"]
+        lowest[name] = min(micros, lowest.get(name, micros))
+    if not set(listed) <= set(lowest):
         return None
+    reference = min(lowest[name] for name in listed)
     return [
         {"instance_type": instance_type, "price_micros": micros, "reference_price_micros": reference}
-        for (use, instance_type), micros in lowest.items()
-        if use == "watched" and micros * 100 <= reference * (100 - percent)
+        for instance_type, micros in lowest.items()
+        if instance_type not in listed and micros * 100 <= reference * (100 - percent)
     ]
 
 

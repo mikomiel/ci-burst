@@ -958,9 +958,10 @@ class SpotQuotesTests(unittest.TestCase):
         client = mock.Mock()
         client.describe_spot_price_history.side_effect = [
             {"SpotPriceHistory": [history("0.030000", now - timedelta(minutes=5))], "NextToken": "more"},
+            # The provider also returns the last change before StartTime.
             {"SpotPriceHistory": [
-                history("0.020000", now),
-                history("0.010000", now, zone="eu-central-1b", instance_type="m6g.large"),
+                history("0.020000", now - timedelta(minutes=1)),
+                history("0.010000", now - timedelta(hours=8), zone="eu-central-1b", instance_type="m6g.large"),
             ]},
         ]
         with tempfile.TemporaryDirectory() as directory:

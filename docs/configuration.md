@@ -233,7 +233,8 @@ change: it follows `aws.max_spot_price`, not the price of a pool.
 
 `aws.watch_instance_types` names types that you do not use, so that you see when
 one of them becomes cheaper. This is information only: a watched type is never
-launched.
+a candidate of a new launch. A launch that was recorded before you removed the type
+from `aws.instance_types` can still go out, as for each type that you remove.
 
 ```toml
 [aws]

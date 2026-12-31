@@ -331,6 +331,7 @@ class Aws:
             deadline=deadline,
             InstanceTypes=list(instance_types),
             ProductDescriptions=["Linux/UNIX"],
+            # The answer also has the last change before this time, which is the price in effect then.
             StartTime=datetime.fromtimestamp(self._clock() - self._config.aws.price_max_age_seconds, timezone.utc),
         )
         observed_at = self._clock()

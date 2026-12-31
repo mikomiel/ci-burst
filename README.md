@@ -64,7 +64,7 @@ Other limits:
 
 - It is built for the runner-jobs API of Forgejo 17.0.1. It does not check the version
   of your server, so [run `plan` after an upgrade](docs/contracts.md#queue-contract).
-- It runs one machine at a time by default and at most sixteen.
+- It runs one machine at a time by default. `controller.max_instances` raises that number.
 - Jobs run directly on the machine, not in a container. The supplied image
   recipe is for arm64.
 - Your cost limits use estimates. They are not a hard cap on the AWS bill, and

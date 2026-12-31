@@ -12,6 +12,7 @@ use to exercise pagination and response parsing without any SDK.
 """
 
 import contextlib
+import itertools
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -27,6 +28,9 @@ OPERATION_TAG = "ci-burst:operation"
 EXPIRES_TAG = "ci-burst:expires-at"
 
 MAX_INVENTORY_PAGES = 20
+
+#: AWS refuses a request that names more instance identifiers than this.
+MAX_REQUEST_IDS = 1000
 
 #: One console read is bounded so a single image cannot turn an observation run
 #: into an unbounded download. The provider caps the same call at this size, but
@@ -403,6 +407,9 @@ class Aws:
         identifiers = list(instance_ids)
         if not identifiers:
             return []
+        if len(identifiers) > MAX_REQUEST_IDS:
+            batches = itertools.batched(identifiers, MAX_REQUEST_IDS)
+            return [item for batch in batches for item in self.instances(batch, deadline=deadline)]
         self._check_deadline(deadline, "DescribeInstances by-id read")
         client = self._client()
         try:
@@ -463,9 +470,8 @@ class Aws:
         return identifiers
 
     def terminate(self, instance_ids):
-        if not instance_ids:
-            return {}
-        return self._call("terminate_instances", InstanceIds=list(instance_ids))
+        for batch in itertools.batched(instance_ids, MAX_REQUEST_IDS):
+            self._call("terminate_instances", InstanceIds=list(batch))
 
 
 def _sdk_config(**overrides):

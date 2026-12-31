@@ -19,7 +19,7 @@ from unittest import mock
 import ci_burst.export as export_module
 from ci_burst import pause
 from ci_burst.aws import MAX_CONSOLE_BYTES, Aws, SpotQuote
-from ci_burst.config import MAX_INSTANCES, load
+from ci_burst.config import load
 from ci_burst.errors import ConfigRefusal, ProviderRefusal
 from ci_burst.export import (
     CONSOLE_FINAL_STATES,
@@ -822,7 +822,7 @@ class ExporterTests(ExportCase):
         self.assertIn("ci_burst_worker_launches_total", text)
 
     def test_a_full_fleet_leaves_reads_for_ended_workers(self):
-        live = [instance(f"i-0123456789abcdf{index:02x}") for index in range(MAX_INSTANCES)]
+        live = [instance(f"i-0123456789abcdf{index:02x}") for index in range(16)]
         ended = [
             instance(f"i-0123456789abcde{index:02x}", state="terminated") for index in range(4)
         ]
@@ -1656,19 +1656,15 @@ class ObservationRefusesOnlyWhenOwnedInstancesExceedTheLimitTests(ExportCase):
         self.assertTrue(self.metrics.exists())
         self.assertIn("ci_burst_export_last_run_timestamp_seconds", self.metrics.read_text())
 
-    def test_more_live_workers_than_the_read_budget_refuse(self):
-        owned = [
-            instance(f"i-0123456789abcde{index:02x}")
-            for index in range(MAX_CONSOLE_READS + 1)
-        ]
-        exporter = self.build(owned, {}, max_instances=1)
-        with self.assertRaises(ProviderRefusal) as raised:
-            self.run_export(exporter)
-        self.assertEqual(raised.exception.reason, "console_read_cap_exceeded")
-        self.assertIn("read budget", raised.exception.detail)
-        self.assertEqual(self.console_read_calls(exporter), [])
-        self.assertFalse(self.events.exists())
-        self.assertFalse(self.metrics.exists())
+    def test_every_live_worker_of_a_large_fleet_is_read(self):
+        live = [instance(f"i-0123456789abcde{index:02x}") for index in range(40)]
+        ended = [instance(f"i-0123456789abcdf{index:02x}", state="terminated") for index in range(12)]
+        exporter = self.build(live + ended, {}, max_instances=1)
+        result = self.run_export(exporter)
+        self.assertEqual(result["decision"], "reported")
+        self.assertEqual(set(self.console_read_calls(exporter)[0]), {item.instance_id for item in live + ended[:10]})
+        self.assertIn("above_configured_limit", result["notes"])
+        self.assertIn("console_read_deferred", result["notes"])
 
     def test_twelve_live_workers_at_their_limit_are_unchanged(self):
         owned = [instance(f"i-0123456789abc0{index:02x}") for index in range(12)]
@@ -1871,9 +1867,7 @@ class EndedWorkerConsoleTests(ExportCase):
         unlisted.aws.owned_instances_error = failure
         unread = self.build([instance("i-0123456789abcdef1")], {})
         unread.aws.console_output = mock.Mock(side_effect=failure)
-        live = [instance(f"i-0123456789abc0{index:02x}") for index in range(MAX_CONSOLE_READS + 1)]
-        refused = self.build(live, {})
-        for exporter in (unlisted, unread, refused):
+        for exporter in (unlisted, unread):
             with self.assertRaises(ProviderRefusal):
                 self.run_export(exporter, now=NOW + 70 * self.MINUTE)
             self.assertEqual(self.state_file.read_bytes(), before)
@@ -3244,10 +3238,10 @@ class RecordCadenceTests(ExportCase):
         old = NOW - 3600
         os.utime(self.state_file, (old, old))
         before = self.state_file.read_bytes()
-        live = [instance(f"i-0123456789abcd{index:02x}") for index in range(MAX_CONSOLE_READS + 1)]
-        with self.assertRaises(ProviderRefusal) as raised:
-            self.run_export(self.build(live, {}, max_instances=1), now=NOW + 60)
-        self.assertEqual(raised.exception.reason, "console_read_cap_exceeded")
+        unread = self.build([instance("i-0123456789abcdef1")], {})
+        unread.aws.console_output = mock.Mock(side_effect=ProviderRefusal("AWS_UNCERTAIN", "synthetic", uncertain=True))
+        with self.assertRaises(ProviderRefusal):
+            self.run_export(unread, now=NOW + 60)
         self.assertEqual(self.state_file.read_bytes(), before)
         self.assertEqual(os.stat(self.state_file).st_mtime, old)
 
@@ -3878,6 +3872,28 @@ class FirstReadTests(ExportCase):
         self.assertIn("console_read_deferred", result["notes"])
         self.assertNotIn("console_read_failed", result["notes"])
 
+    def test_a_large_fleet_that_runs_out_of_time_reads_every_worker_within_a_few_runs(self):
+        live = [instance(f"i-0123456789abcd0{index:02x}") for index in range(40)]
+        ended = [instance(f"i-0123456789abcd1{index:02x}", state="terminated") for index in range(10)]
+        hanging = {item.instance_id for item in live[:3]}
+        exporter = self.build(live + ended, {}, max_instances=40)
+        elapsed = [0.0]
+        exporter.monotonic = lambda: elapsed[0]
+        selected = []
+
+        def answer():
+            worker = exporter.aws.calls[-1][1][0]
+            selected.append(worker)
+            elapsed[0] += 40 if worker in hanging else 3
+            if worker in hanging:
+                raise ProviderRefusal("AWS_UNCERTAIN", "synthetic", uncertain=True)
+
+        exporter.aws.on_console_output = answer
+        for minute in range(20):
+            elapsed[0] = 0.0
+            self.assertEqual(self.run_export(exporter, now=NOW + minute * 60)["decision"], "reported")
+        self.assertEqual(set(selected), {item.instance_id for item in live + ended})
+
     def test_a_run_in_which_no_first_read_answers_refuses_and_writes_nothing(self):
         with self.assertRaises(ProviderRefusal):
             self.run_live({}, refused=[self.ANSWERS, self.REFUSED])
@@ -4276,6 +4292,20 @@ class ExportOutputPathTests(unittest.TestCase):
         code, result, aws = self.run_cli(*(part for pair in args.items() for part in pair))
         self.assertEqual((code, result["error"]["reason"]), (2, "OUTPUT_REFUSED"))
         self.assertEqual(aws.calls, [])
+
+    def test_a_history_file_that_is_a_hard_link_to_an_input_is_refused(self):
+        history = self.root / "other" / "config-history.ndjson"
+        history.parent.mkdir()
+        for target in (self.config_path, self.database):
+            with self.subTest(target=target):
+                history.hardlink_to(target)
+                before = target.read_bytes()
+                code, result, aws = self.run_cli(
+                    "--metrics-file", str(self.root / "metrics"), "--state-file", str(history.with_name("observed.json"))
+                )
+                self.assertEqual((code, result["error"]["reason"], aws.calls), (2, "OUTPUT_REFUSED", []))
+                self.assertEqual(target.read_bytes(), before)
+                history.unlink()
 
     def test_the_default_paths_and_the_directory_of_the_ledger_are_accepted(self):
         for metrics in (self.state / "export" / "ci-burst.prom", self.state / "ci-burst.prom"):

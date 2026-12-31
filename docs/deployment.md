@@ -338,6 +338,10 @@ it only after one burst is understood; the allowance still caps every batch.
 Before you raise it, multiply the value by the vCPUs of the template's instance
 type and add other Spot use in the account. The provider refuses a launch above
 the Spot vCPU quota of the Region.
+In a large fleet, the allowance, this quota and `controller.pass_deadline_seconds`
+limit launches: they go one after another, and the next pass continues. One
+`export` run starts no first console read after 120 seconds, and the
+[report](panel.md) refuses more than 100,000 launches in 30 days.
 [Fleet size and fan-out](admission.md#fleet-size-and-fan-out) owns the admission
 rule.
 

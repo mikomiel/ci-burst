@@ -36,9 +36,6 @@ SUPPORTED_CONTRACTS = {
 
 QUALIFICATIONS = ("fixtures-only", "live-verified")
 
-#: The largest ``controller.max_instances``. ``report`` holds its history records to the same bound.
-MAX_INSTANCES = 16
-
 _DEPLOYMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
 _REPOSITORY = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 _REGION = re.compile(r"^[a-z]{2}(-[a-z]+)+-\d$")
@@ -114,9 +111,9 @@ class WorkerConfig:
 class ControllerConfig:
     """How many owned workers one deployment may run at once, and for how long.
 
-    The default of one preserves the original single-slot behaviour; the
-    supported range is small on purpose, because every slot is a separate
-    reservation against the same allowance.
+    The default of one preserves the original single-slot behaviour. There is no
+    upper limit, because every slot is a separate reservation against the same
+    allowance.
 
     ``pass_deadline_seconds`` bounds one ``apply`` pass, including its provider
     reads. Its accepted range is 30..290. The default leaves room below the
@@ -286,7 +283,7 @@ def _string(table, key, where, *, required=True, pattern=None, pattern_name=""):
     return value
 
 
-def _integer(table, key, where, *, minimum, maximum, required=True):
+def _integer(table, key, where, *, minimum, maximum=None, required=True):
     value = table.get(key)
     if value is None:
         if required:
@@ -294,8 +291,8 @@ def _integer(table, key, where, *, minimum, maximum, required=True):
         return None
     if type(value) is not int:
         _fail(f"{where}.{key}", "must be an integer")
-    if not minimum <= value <= maximum:
-        _fail(f"{where}.{key}", f"must be between {minimum} and {maximum}")
+    if value < minimum or (maximum is not None and value > maximum):
+        _fail(f"{where}.{key}", f"must be at least {minimum}" if maximum is None else f"must be between {minimum} and {maximum}")
     return value
 
 
@@ -561,7 +558,7 @@ def load(path):
         ("max_instances", "pass_deadline_seconds", "claim_grace_seconds", "min_queue_wait_seconds"),
     )
     max_instances = _integer(
-        controller_table, "max_instances", "controller", minimum=1, maximum=MAX_INSTANCES, required=False
+        controller_table, "max_instances", "controller", minimum=1, required=False
     )
     pass_deadline_seconds = _integer(
         controller_table,

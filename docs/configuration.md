@@ -56,7 +56,7 @@ Optional keys: `forgejo.timeout_seconds` (an integer in `1..60`, default `10`),
 type names), `aws.prefer_cheaper_by_percent` (an integer in `0..99`, default `0`,
 see [Prefer a cheaper type](#prefer-a-cheaper-type)), `aws.watch_instance_types`
 (at most eight type names, default empty) and `aws.watch_saving_percent` (an integer
-in `1..99`, default `5`, see [Watch a type](#watch-a-type)), `controller.max_instances` (an integer in `1..16`, default `1`),
+in `1..99`, default `5`, see [Watch a type](#watch-a-type)), `controller.max_instances` (an integer of `1` or more, default `1`),
 `controller.pass_deadline_seconds` (an integer in `30..290`, default `240`),
 `controller.claim_grace_seconds` (an integer in `60..1800`, default `300`),
 `controller.min_queue_wait_seconds` (an integer in `0..3600`, default `0`).

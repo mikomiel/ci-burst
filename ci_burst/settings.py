@@ -38,7 +38,7 @@ def canonical(key, text):
             _refuse(str(error))
     if key not in COUNTS:
         _refuse(f"the settings are {', '.join(COUNTS + AMOUNTS)}")
-    if not re.fullmatch("[0-9]{1,9}", text):
+    if not re.fullmatch("[0-9]{1,19}", text):
         _refuse(f"{key} must be a whole number")
     return str(int(text))
 

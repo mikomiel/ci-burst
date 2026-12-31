@@ -66,6 +66,7 @@ import itertools
 import json
 import math
 import os
+import random
 import re
 import stat
 import sys
@@ -77,7 +78,7 @@ from pathlib import Path
 
 from . import notify
 from .aws import Aws
-from .config import INSTANCE_TYPE_PATTERN, MAX_INSTANCE_TYPE_LENGTH, MAX_INSTANCES
+from .config import INSTANCE_TYPE_PATTERN, MAX_INSTANCE_TYPE_LENGTH
 from .cost import CostModel
 from .errors import ProviderRefusal, Refusal
 from .explain import REASONS
@@ -85,13 +86,12 @@ from .ledger import NONTERMINAL, TERMINAL, Ledger, current_window
 from .money import format_money
 from .pause import Pause, read_pause
 
-#: One run reads at most this many consoles. The budget is spent on records that
-#: can still carry new evidence, live workers first; a run with more candidates
-#: than this defers the terminal surplus to the next run rather than refusing.
-#: Only more unfinished live candidates than the budget refuses, because then the
-#: live evidence itself cannot be covered in one run. It is above the largest fleet, so
-#: a full fleet still leaves reads for ended workers.
-MAX_CONSOLE_READS = MAX_INSTANCES + 4
+#: The smallest read budget of one run. The budget is spent on records that can
+#: still carry new evidence, live workers first; a run with more candidates defers
+#: the terminal surplus to the next run. Above 16 unfinished live workers the budget
+#: is five for each four of them, so ended workers still get reads, and
+#: ``FIRST_READ_SECONDS`` bounds the run.
+MAX_CONSOLE_READS = 20
 
 #: No first read starts this many seconds or more after the first one started, on
 #: a monotonic clock. A read can take 40 seconds to fail, and a run that the
@@ -493,8 +493,7 @@ def load_state(path):
     repeat would keep a record that the reader would not read, skip the finished
     workers in it and rewrite the file with a fresh heartbeat. The emitted history
     and the cumulative counters start again, as they do when the file is deleted,
-    and the run reads again the consoles that it selects within
-    ``MAX_CONSOLE_READS``.
+    and the run reads again the consoles that it selects within its read budget.
 
     A record whose registration evidence is damaged is kept with the values that
     are valid, its emitted markers and its counted flags. When no registration
@@ -963,25 +962,22 @@ class Exporter:
         # minutes late. Finished records are never read again.
         candidates = [item for item in instances if not _read_finished(state, item)]
         # First reads are the candidates that no read has seen ended. They are
-        # selected and ordered as on the release that finished a record on its
-        # first final read: live workers first, whose consoles still grow, then terminated ones,
-        # each in provider order. A repeated read of an ended worker, whatever its
+        # selected as on the release that finished a record on its first final read:
+        # live workers first, whose consoles still grow, then terminated ones, each in
+        # provider order. A repeated read of an ended worker, whatever its
         # state now, takes only the capacity that the first reads leave, oldest
         # read first, so it never changes which first reads a run makes.
         first = [item for item in candidates if _ended_record(state, item) is None]
         first.sort(key=lambda item: _normalize_state(item.state) == "terminated")
         repeated = [item for item in candidates if _ended_record(state, item) is not None]
         repeated.sort(key=lambda item: state["instances"][item.instance_id]["seen"])
-        # The one condition worth refusing: more unfinished live candidates than
-        # the whole budget means live evidence cannot be covered in one run.
-        unread_live = [item for item in first if _normalize_state(item.state) != "terminated"]
-        if len(unread_live) > MAX_CONSOLE_READS:
-            raise ProviderRefusal(
-                "console_read_cap_exceeded",
-                f"{len(unread_live)} unfinished non-terminal owned instances exceed the "
-                f"per-run console read budget of {MAX_CONSOLE_READS}",
-            )
-        reading = first[:MAX_CONSOLE_READS]
+        live_first = sum(_normalize_state(item.state) != "terminated" for item in first)
+        budget = max(MAX_CONSOLE_READS, live_first * 5 // 4)
+        reading = first[:budget]
+        if len(reading) > MAX_CONSOLE_READS:
+            # So many reads can run out of time. In a new order on each run, no worker is
+            # left out every time, and a few consoles that hang cannot stop every run.
+            random.Random(current).shuffle(reading)
         # One call for each worker, so that a refused read costs only that worker.
         consoles, read, refused = {}, [], None
         phase_started = self.monotonic()
@@ -1023,7 +1019,7 @@ class Exporter:
         # are optional, so a failure among them is reported and the run ends as the
         # release without them would have ended.
         try:
-            self._read_again(state, summary, instances, repeated[: MAX_CONSOLE_READS - len(reading)],
+            self._read_again(state, summary, instances, repeated[: budget - len(reading)],
                              unread, paths, times, current, started, reads_before)
         except Exception as error:  # noqa: BLE001 - optional work after the published run
             print(f"export: repeated reads stopped: {type(error).__name__}", file=sys.stderr)
@@ -1485,11 +1481,11 @@ def refuse_outputs(config, outputs):
     if config.notify is not None:
         inputs += [path for files in config.notify.values() for path in files.values()]
         replaced.append(history.with_name(NOTIFY_STATE_FILE))
-        # The run replaces both files. A symbolic link at the history path is left out, because it only
-        # causes ``config_history_failed``, whatever it names.
-        for path, other in itertools.product(replaced, inputs):
-            if _same_file(path, other) and not (path == history and history.is_symlink()):
-                raise Refusal("OUTPUT_REFUSED", f"{path.name} beside --state-file is a file that the run reads")
+    # The run replaces these files. A symbolic link at the history path is left out, because it only
+    # causes ``config_history_failed``, whatever it names.
+    for path, other in itertools.product(replaced, inputs):
+        if _same_file(path, other) and not (path == history and history.is_symlink()):
+            raise Refusal("OUTPUT_REFUSED", f"{path.name} beside --state-file is a file that the run reads")
     inputs += replaced
     for option, path in outputs.items():
         if os.path.isdir(os.path.realpath(path)):

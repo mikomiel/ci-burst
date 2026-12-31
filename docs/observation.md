@@ -18,15 +18,17 @@ python -m ci_burst export --config deployment.toml --state-file PATH \
 A run also keeps the [configuration history](panel.md) beside the state file.
 
 `export` refuses (`OUTPUT_REFUSED`, exit 2) before it reads the ledger or the
-provider or writes a file if either condition holds:
+provider or writes a file if one of these conditions holds:
 
 - `--metrics-file`, `--events-file` or `--state-file` names a directory, the
   configuration file, the ledger, its `-wal`, `-shm`, `-journal` or `.lock`
   file, or the configuration history beside the state file.
 - Two output options name the same file. The message names both options.
   Choose separate paths and retry. Check the defaults above if you omit an option.
+- The configuration history beside the state file is a hard link to a file that the
+  run reads, such as the configuration file or the ledger.
 
-Both checks follow symbolic and hard links. Distinct files beside the ledger
+The first two checks follow symbolic and hard links. Distinct files beside the ledger
 are allowed.
 
 **One writer.** A set of export files (the record, the configuration history, the
@@ -201,9 +203,9 @@ record under the epoch.
 
 | Bound | Value |
 | --- | --- |
-| console reads per run | 20, four more than the largest `controller.max_instances`, over the records that can still carry new evidence |
+| console reads per run | 20, or five for each four unfinished live workers when that is more, over the records that can still carry new evidence |
 | non-terminal owned instances | above `controller.max_instances`: reported with `above_configured_limit` |
-| unfinished live workers per run | refused above that budget (`console_read_cap_exceeded`) |
+| time for first reads | no first read starts 120 seconds or more after the first one |
 | bytes read per console | the last 64 KiB |
 | error kinds per instance | 3 |
 | published console text | none |
@@ -229,7 +231,9 @@ marker counts too, so a damaged or future-dated record whose exit code the loade
 cleared is finished: its console is not read again and it stays no evidence.
 A first read is a worker that no read has seen ended; every other candidate is
 a repeated read, whatever its state now. First reads go first: live workers, whose consoles
-still grow, then terminated ones, each in provider order. A `stopped` worker
+still grow, then terminated ones, each in provider order. A run with more than 20 first
+reads makes them in a new random order, so a run that ends at the time limit does not
+leave out the same workers each time. A `stopped` worker
 counts as live for its first read in that state. Repeated reads take only the
 capacity that first reads leave, oldest read first, one at a time, and all
 within 20 seconds of their start (on a monotonic clock): a read still in flight
@@ -246,9 +250,9 @@ on every run. A steady inflow of newly ended workers can still defer an
 already-read one until the provider drops it, and it is then counted under the
 one-hour rule.
 
-A run whose unfinished non-terminal candidates fit within the budget but whose
-candidate list exceeds it defers the surplus terminal history with the note
-`console_read_deferred`, and a later run picks it up while it is still visible.
+A run with more candidates than its read budget defers the surplus terminal
+history with the note `console_read_deferred`, and a later run picks it up while
+it is still visible.
 A deferred run is partial observation: the note is the
 signal, and the run must not be read as complete evidence.
 
@@ -263,14 +267,14 @@ fleet. Each worker's record holds in `console` what its last read gave: `read`
 (text), `empty` (no text) or `failed` (refused, or a repeated read that did not
 answer in time). A worker that no read ever answered has no record.
 
-The read budget does not follow the configured fleet size. A deployment running
-more non-terminal owned workers than its configured `controller.max_instances`
-is a supported drain, not a refusal: the run reports `above_configured_limit` and
-still writes both artefacts. `shutting-down`, `stopping` and `stopped` still
-occupy a slot, so the count matches the controller's. The only refusal is the
-read budget itself: when more unfinished non-terminal workers than that are
-candidates, live evidence cannot be covered in one run and the command refuses
-(`console_read_cap_exceeded`, exit 2, nothing written).
+The read budget follows the unfinished live workers, not the configured fleet
+size. It selects each of them and some ended workers, and the 120 seconds of the
+first reads bound the run. A deployment running more non-terminal owned workers
+than its configured
+`controller.max_instances` is a supported drain: the run reports
+`above_configured_limit` and still writes both artefacts. `shutting-down`,
+`stopping` and `stopped` still occupy a slot, so the count matches the
+controller's.
 
 An instance without the ownership tags — a hand-launched canary — is invisible
 here on purpose; read its console directly with the provider CLI instead. The one

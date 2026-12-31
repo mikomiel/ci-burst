@@ -25,7 +25,6 @@ from pathlib import Path
 from . import pause
 from .config import (
     DEFAULT_WATCH_SAVING_PERCENT,
-    MAX_INSTANCES,
     MAX_WATCHED_TYPES,
     _instance_types,
     _integer,
@@ -293,7 +292,7 @@ def _history_record(line):
     record = {"ts": _utc(_seconds(raw["ts"]))}
     # The bounds of the configuration parser.
     for key, minimum, maximum in (
-        ("controller.max_instances", 1, MAX_INSTANCES),
+        ("controller.max_instances", 1, None),
         ("controller.min_queue_wait_seconds", 0, 3600),
         ("aws.launch_template_version", 1, 10_000),
     ):

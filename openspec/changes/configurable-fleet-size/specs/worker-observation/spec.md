@@ -277,7 +277,7 @@ complete. The size of the fleet MUST NOT make the command refuse.
 - **THEN** the command does not refuse
 
 ### Requirement: Export refuses an output that names the configuration history
-`export` MUST refuse with `OUTPUT_REFUSED` and exit code 2 when an output option names the configuration history beside the state file, including by a symbolic or hard link. It MUST name the option and refuse before it writes a file. It MUST also refuse when that history is a hard link to a file that the run reads.
+`export` MUST refuse with `OUTPUT_REFUSED` and exit code 2 when an output option names the configuration history beside the state file, including by a symbolic or hard link. It MUST name the option and refuse before it writes a file. It MUST also refuse when that history is a hard link to the configuration, a file of the ledger or a file of a notification channel.
 
 #### Scenario: An option names the configuration history
 - **WHEN** `--metrics-file`, `--events-file` or `--state-file` names the configuration history beside the state file or a link to it

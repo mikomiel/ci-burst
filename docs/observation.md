@@ -25,8 +25,8 @@ provider or writes a file if one of these conditions holds:
   file, or the configuration history beside the state file.
 - Two output options name the same file. The message names both options.
   Choose separate paths and retry. Check the defaults above if you omit an option.
-- The configuration history beside the state file is a hard link to a file that the
-  run reads, such as the configuration file or the ledger.
+- The configuration history beside the state file is a hard link to the
+  configuration file, a file of the ledger or a file of a notification channel.
 
 The first two checks follow symbolic and hard links. Distinct files beside the ledger
 are allowed.

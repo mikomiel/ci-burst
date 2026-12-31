@@ -1054,6 +1054,36 @@ class ApplyTests(ControllerCase):
         self.assertIn("expiry_cleanup", result)
         self.assertEqual(len([call for call in self.aws.calls if call[0] == "run_spot"]), 0)
 
+    def test_an_expired_worker_that_already_ends_is_not_an_expiry_refusal(self):
+        expired = self.clock.now - 10
+        states = {"a": "shutting-down", "b": "terminated"}
+        for name in states:
+            self.seed(operation_id=name, instance_id="i-" + name, expires_at=expired)
+        controller = self.build(observation=observation_demand())
+        self.aws.instances_result = [
+            instance(instance_id="i-" + name, operation=name, state=state, expires_at=expired)
+            for name, state in states.items()
+        ]
+        result = controller.apply()
+        self.assertNotIn("expiry_refusals", result)
+        self.assertEqual(self.aws.terminated, [])
+
+    def test_an_expired_worker_without_expiry_evidence_is_an_expiry_refusal(self):
+        expired = self.clock.now - 10
+        tags = {"untagged": None, "later": self.clock.now + 60}
+        for name in ("gone", *tags):
+            self.seed(operation_id=name, instance_id="i-" + name, expires_at=expired)
+        controller = self.build(observation=observation_demand())
+        self.aws.instances_result = [
+            instance(instance_id="i-" + name, operation=name, expires_at=tag) for name, tag in tags.items()
+        ]
+        result = controller.apply()
+        self.assertEqual(
+            sorted((entry["operation"], entry["reason"]) for entry in result["expiry_refusals"]),
+            [(name, "EXPIRY_EVIDENCE_INVALID") for name in ("gone", "later", "untagged")],
+        )
+        self.assertEqual(self.aws.terminated, [])
+
     def test_one_pass_terminates_what_one_request_can_name_and_the_next_pass_the_rest(self):
         expired = self.clock.now - 10
         for name in ("a", "b"):

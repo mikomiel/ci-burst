@@ -38,16 +38,19 @@ An entry is never rewritten; a new entry supersedes it.
   [#410](https://github.com/mikomiel/ci-burst/issues/410) for the shared part and GitLab. Related: WONT-008, WONT-009.
 - **Revisit when:** The live test of a forge fails for a reason that the design cannot solve.
 
-## WHY-004: One single-use runner configuration for each GitHub worker
+## WHY-004: One own runner for each GitHub or GitLab worker
 
 - **Status:** active, 2026-12-31. The code is not built yet.
-- **Decision:** The controller registers one just-in-time runner for one machine and stores its configuration so
-  that only this machine can read it. This is an exception to one rejected option of WONT-003: a runner
-  registration by the controller. The rest of WONT-003 stays.
-- **Why:** Job code is not trusted. Such a configuration works for one runner only, so a job cannot register
+- **Decision:** The controller registers one runner for one machine and stores its configuration so that only
+  this machine can read it. GitHub gives a just-in-time configuration; GitLab gives a runner that the controller
+  deletes after the job. This is an exception to one rejected option of WONT-003: a runner registration by the
+  controller. The rest of WONT-003 stays.
+- **Why:** Job code is not trusted. Such a configuration belongs to one runner only, so a job cannot register
   another one with it.
-- **Rejected:** A registration token that several workers share. A token on the worker that can create runners.
-- **Evidence:** [#485](https://github.com/mikomiel/ci-burst/issues/485), [#487](https://github.com/mikomiel/ci-burst/issues/487).
+- **Rejected:** A registration token or a runner token that several workers share. A token on the worker that can
+  create runners.
+- **Evidence:** [#485](https://github.com/mikomiel/ci-burst/issues/485), [#487](https://github.com/mikomiel/ci-burst/issues/487),
+  [#409](https://github.com/mikomiel/ci-burst/issues/409).
 - **Revisit when:** not recorded
 
 ## WHY-005: A new forge launches nothing before a live test

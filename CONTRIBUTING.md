@@ -107,10 +107,14 @@ may take until the next successful sweep to appear.
 ### The merge automation kill-switch
 
 The repository variable `MERGE_GUARD_ACTIVE` stays `true` while
-`merge-guard review` and `merge-guard merge` are active. Setting it to any
-other value pauses both workflows as an emergency kill-switch. Only the
-maintainer changes the variable. `.github/merge-guard.toml` is the sole owner
+`merge-guard review`, `merge-guard merge` and `merge-guard advance` are active.
+Setting it to any other value pauses all three as an emergency kill-switch. Only
+the maintainer changes the variable. `.github/merge-guard.toml` is the sole owner
 of the merge policy.
+
+After each merge run, `merge-guard advance` updates one approved pull request of
+this repository that is behind `main`, so that its checks run again. It never
+merges.
 
 ### Maintainer-controlled activation and rollback
 

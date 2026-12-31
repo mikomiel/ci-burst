@@ -116,7 +116,8 @@ against.
 ## Written with AI agents
 
 Parts of this project are written with AI agents. `main` requires green CI checks
-and an approval by a review bot or a maintainer. The agents follow
+and an approval by the review bot
+([Review and merge](https://github.com/mikomiel/ci-burst/blob/main/CONTRIBUTING.md#review-and-merge)). The agents follow
 [AGENTS.md](https://github.com/mikomiel/ci-burst/blob/main/AGENTS.md). Judge the code by its tests and
 [specifications](https://github.com/mikomiel/ci-burst/tree/main/openspec/specs), and do your own check before you use it.
 

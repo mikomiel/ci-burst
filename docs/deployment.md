@@ -300,6 +300,9 @@ launch_template_version = 3
 # Optional, ordered, at most four. Each type multiplies every candidate into one
 # pool; docs/configuration.md has the instance type rule.
 instance_types = ["m8g.xlarge", "m7g.xlarge"]
+# Optional, 0..99, default 0. A listed type this many percent cheaper than the
+# first goes first; needs at least two types.
+prefer_cheaper_by_percent = 0
 max_spot_price = "0.1200"
 max_lifetime_seconds = 3600
 profile = "default"
@@ -368,7 +371,9 @@ owns the formulas and the reconciliation with the provider bill.
 Start with the one candidate the scaling policy authorizes. An optional
 `aws.instance_types` list multiplies that candidate over several types, and
 when it is present its order is the priority: workers start on the first listed
-type and a later type is used only after a capacity rejection. The template's
+type and a later type is used only after a capacity rejection. The exception is
+[`aws.prefer_cheaper_by_percent`](configuration.md#prefer-a-cheaper-type), which
+can move a clearly cheaper type to the front. The template's
 own type is then the reference for the type rule and the default when the list is absent; it
 does not decide where workers land.
 

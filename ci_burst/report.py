@@ -62,7 +62,8 @@ SETTINGS = {
     "budget.allowance": "The most that one budget window may spend or reserve, by the estimate.",
     "aws.max_spot_price": "The highest price for one hour of one worker. A higher Spot price stops new workers.",
     "aws.launch_template_version": "The launch template version, which selects the worker image, except in a zone that has its own version.",
-    "aws.instance_types": "The instance types that may start, in order of preference.",
+    "aws.instance_types": "The instance types that may start, in order of preference unless a price moves one to the front.",
+    "aws.prefer_cheaper_by_percent": "A listed type that is this many percent cheaper than the first goes first. 0 keeps the listed order.",
     "aws.region": "The AWS Region of the workers.",
 }
 #: docs/container.md, "Rollback", step 1. A test compares the two.
@@ -78,7 +79,7 @@ STOP_COMMANDS = (
 def build(config, now=None):
     """Return the report as one bounded JSON document."""
     now = time.time() if now is None else now
-    snapshot = _config_snapshot(config)
+    snapshot = _with_defaults(_config_snapshot(config))
     record = default_record_path(config.state.database)
     ledger = _read_ledger(config, now)
     try:
@@ -226,6 +227,11 @@ def _costs(rows, cost, now, today):
     }
 
 
+def _with_defaults(settings):
+    """A snapshot or a record with the settings that it names only when they are set."""
+    return {**settings, "aws.prefer_cheaper_by_percent": settings.get("aws.prefer_cheaper_by_percent", 0)}
+
+
 def _history(path, snapshot):
     """The newest configuration changes; a line that does not validate is only counted."""
     records, damaged, state = [], 0, "read"
@@ -237,7 +243,7 @@ def _history(path, snapshot):
         content, state = b"", "missing"
     for line in content.splitlines():
         try:
-            records.append(_history_record(line))
+            records.append(_with_defaults(_history_record(line)))
         except (ConfigRefusal, KeyError, TypeError, ValueError, RecursionError):
             damaged += 1
     changes = [
@@ -285,6 +291,9 @@ def _history_record(line):
     if not isinstance(types, list):
         raise ValueError("aws.instance_types")
     record["aws.instance_types"] = list(_instance_types({"instance_types": types})) if types != [] else []
+    key = "aws.prefer_cheaper_by_percent"
+    if key in raw:
+        record[key] = _integer(raw, key, "history", minimum=0, maximum=99)
     if not re.fullmatch("[0-9a-f]{64}", raw["other_settings_sha256"]):
         raise ValueError("other_settings_sha256")
     record["other_settings_sha256"] = raw["other_settings_sha256"]

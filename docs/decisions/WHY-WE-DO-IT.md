@@ -31,8 +31,8 @@ An entry is never rewritten; a new entry supersedes it.
 
 - **Status:** active, 2026-12-31. Only Forgejo works today.
 - **Decision:** ci-burst supports Forgejo, GitHub and GitLab. One deployment serves one repository on one of them.
-- **Why:** The cost protection does not depend on the forge. An outside contributor already wrote a working
-  draft for GitHub.
+- **Why:** The cost protection does not depend on the forge. An outside contributor already wrote a draft
+  for GitHub.
 - **Rejected:** Forgejo only. A separate product for each forge.
 - **Evidence:** [#483](https://github.com/mikomiel/ci-burst/issues/483) for GitHub, [#407](https://github.com/mikomiel/ci-burst/issues/407) to
   [#410](https://github.com/mikomiel/ci-burst/issues/410) for the shared part and GitLab. Related: WONT-008, WONT-009.
@@ -64,13 +64,13 @@ An entry is never rewritten; a new entry supersedes it.
 
 ## WHY-006: An optional preference for the cheaper listed type
 
-- **Status:** active, 2026-12-31. The code is not built yet.
+- **Status:** active, 2026-12-31
 - **Decision:** The operator can let the controller start with a cheaper type from the configured list, when it is
   cheaper by at least a set percentage. Without the setting the configured order stays.
 - **Why:** The order of Spot prices changes over time, and the controller already reads these prices.
 - **Rejected:** The fixed order as the only mode. Always the cheapest type, because small price changes would then
   change the machine type often.
-- **Evidence:** [#491](https://github.com/mikomiel/ci-burst/issues/491). Related: WONT-007.
+- **Evidence:** [#491](https://github.com/mikomiel/ci-burst/issues/491), [Admission](../admission.md). Related: WONT-007.
 - **Revisit when:** Measured job times show that the cheaper type costs more for each job.
 
 ## WHY-007: Notifications without a new dependency

@@ -1445,6 +1445,10 @@ def _config_snapshot(config):
         "aws.launch_template_version": version,
         "aws.instance_types": list(rest["aws"].pop("instance_types")),
     }
+    # Named only when set, so an update of the program records no change.
+    prefer_cheaper = rest["aws"].pop("prefer_cheaper_by_percent")
+    if prefer_cheaper:
+        snapshot["aws.prefer_cheaper_by_percent"] = prefer_cheaper
     others = json.dumps(rest, sort_keys=True, default=str).encode("utf-8")
     snapshot["other_settings_sha256"] = hashlib.sha256(others).hexdigest()
     return snapshot

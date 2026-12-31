@@ -53,7 +53,8 @@ Optional keys: `forgejo.timeout_seconds` (an integer in `1..60`, default `10`),
 `forgejo.max_response_bytes` (an integer in `1024..64000000`, default `2000000`),
 `aws.price_max_age_seconds` (an integer in `60..86400`, default `900`), `aws.profile`,
 `aws.availability_zones`, `aws.instance_types` (an ordered list of at most four
-type names), `controller.max_instances` (an integer in `1..16`, default `1`),
+type names), `aws.prefer_cheaper_by_percent` (an integer in `0..99`, default `0`,
+see [Prefer a cheaper type](#prefer-a-cheaper-type)), `controller.max_instances` (an integer in `1..16`, default `1`),
 `controller.pass_deadline_seconds` (an integer in `30..290`, default `240`),
 `controller.claim_grace_seconds` (an integer in `60..1800`, default `300`),
 `controller.min_queue_wait_seconds` (an integer in `0..3600`, default `0`).
@@ -185,7 +186,9 @@ subnet_id = "subnet-0123456789abcdef0"
 ```
 
 The order is type-major and it is the priority: every zone of `m8g.xlarge`
-first, then every zone of `m7g.xlarge`. The example lists the newer generation
+first, then every zone of `m7g.xlarge`. Only
+[`aws.prefer_cheaper_by_percent`](#prefer-a-cheaper-type) can move a type to the
+front. The example lists the newer generation
 first and the older one as the capacity fallback;
 [deployment.md](deployment.md#5-write-the-deployment-toml) gives the rule and the
 measurement that checks it. [Admission](admission.md) owns how a batch and a
@@ -196,6 +199,33 @@ The list is optional. When it is absent, the launch template's own
 When it is present it is authoritative, and `RunInstances` carries the selected
 pool's `InstanceType` explicitly; the template's type stays required as the
 default and as the reference for the type rule.
+
+### Prefer a cheaper type
+
+`aws.prefer_cheaper_by_percent` lets the Spot price change which type goes
+first. It is off at `0`, the default. A value above `0` needs
+`aws.instance_types` with at least two types, else the configuration is refused
+with `CONFIG_INVALID`.
+
+```toml
+[aws]
+instance_types = ["m8g.xlarge", "m7g.xlarge"]
+prefer_cheaper_by_percent = 5
+```
+
+Each decision takes the lowest usable price of each type over the zones. A price
+is usable when its pool is eligible. The reference is the first listed type that
+has one. Another type qualifies when its price is at least that many percent
+lower: exactly 5% lower qualifies at `5`, 4% lower does not. The cheapest
+qualifying type goes first with all its zones, and a tie keeps the listed order.
+All other types, and the zones inside each type, keep their order. A type without
+a usable price does not stop another one.
+
+With the reference at `0.0200` and the second type at `0.0190`, the second type
+goes first. A capacity rejection of all its pools then leads to the first listed
+type. When a type moves, `plan`, `apply` and `explain` show
+`price_preference` with both types and both prices. The reservation does not
+change: it follows `aws.max_spot_price`, not the price of a pool.
 
 ### Instance type rule
 

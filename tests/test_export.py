@@ -3981,6 +3981,16 @@ class ConfigHistoryTests(ExportCase):
         self.assertEqual(second["aws.instance_types"], types["instance_types"])
         self.assertEqual(first["other_settings_sha256"], second["other_settings_sha256"])
 
+    def test_the_price_preference_is_recorded_only_when_set(self):
+        types = {"instance_types": ["m8g.xlarge", "r8g.xlarge"]}
+        self.export(aws=types)
+        self.export(aws=types | {"prefer_cheaper_by_percent": 0})
+        self.export(aws=types | {"prefer_cheaper_by_percent": 5})
+        first, second = self.records()
+        self.assertEqual(set(second), self.KEPT | {"aws.prefer_cheaper_by_percent"})
+        self.assertEqual(second["aws.prefer_cheaper_by_percent"], 5)
+        self.assertEqual(first["other_settings_sha256"], second["other_settings_sha256"])
+
     def test_another_setting_reaches_the_history_as_a_digest_only(self):
         self.export()
         self.export(forgejo={"base_url": "https://other-forge.example", "repository": "other-owner/other-repo"})

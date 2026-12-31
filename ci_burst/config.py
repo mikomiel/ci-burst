@@ -175,6 +175,8 @@ class AwsConfig:
     profile: str | None
     #: ``None`` when the key is absent: ``export`` reads and publishes nothing about a router.
     router_instance_id: str | None = None
+    #: A listed type this many percent cheaper than the first goes first; 0 keeps the listed order.
+    prefer_cheaper_by_percent: int = 0
 
 
 @dataclass(frozen=True)
@@ -599,6 +601,7 @@ def load(path):
             "availability_zone",
             "availability_zones",
             "instance_types",
+            "prefer_cheaper_by_percent",
             "launch_template_name",
             "launch_template_version",
             "max_spot_price",
@@ -612,6 +615,9 @@ def load(path):
     launch_template_version = _integer(aws_table, "launch_template_version", "aws", minimum=1, maximum=10_000)
     zones = _zone_candidates(aws_table, region, launch_template_version)
     instance_types = _instance_types(aws_table)
+    prefer_cheaper = _integer(aws_table, "prefer_cheaper_by_percent", "aws", minimum=0, maximum=99, required=False) or 0
+    if prefer_cheaper and len(instance_types) < 2:
+        _fail("aws.prefer_cheaper_by_percent", "above 0 needs aws.instance_types with at least two types")
     profile = aws_table.get("profile")
     if profile is not None and (not isinstance(profile, str) or not profile):
         _fail("aws.profile", "must be a non-empty string when set")
@@ -638,6 +644,7 @@ def load(path):
             pattern=_INSTANCE,
             pattern_name="an EC2 instance id",
         ),
+        prefer_cheaper_by_percent=prefer_cheaper,
     )
 
     budget_table = _table(

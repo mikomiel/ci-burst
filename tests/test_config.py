@@ -381,6 +381,34 @@ class ConfigTests(unittest.TestCase):
             "aws.instance_types: must list at most 4 instance types",
         )
 
+    def test_the_price_preference_is_off_unless_set(self):
+        types = {"instance_types": ["m7g.xlarge", "m8g.xlarge"]}
+        self.assertEqual(load(write_config(self.root)).aws.prefer_cheaper_by_percent, 0)
+        for value in (0, 99):
+            with self.subTest(value=value):
+                path = write_config(self.root, config={"aws": {**types, "prefer_cheaper_by_percent": value}})
+                self.assertEqual(load(path).aws.prefer_cheaper_by_percent, value)
+        self.assertEqual(
+            load(write_config(self.root, config={"aws": {"prefer_cheaper_by_percent": 0}})).aws.instance_types, ()
+        )
+
+    def test_refuses_an_unusable_price_preference(self):
+        two = ["m7g.xlarge", "m8g.xlarge"]
+        needs = "above 0 needs aws.instance_types with at least two types"
+        for aws, problem in (
+            ({"instance_types": two, "prefer_cheaper_by_percent": -1}, "must be between 0 and 99"),
+            ({"instance_types": two, "prefer_cheaper_by_percent": 100}, "must be between 0 and 99"),
+            ({"instance_types": two, "prefer_cheaper_by_percent": 2.5}, "must be an integer"),
+            ({"instance_types": two, "prefer_cheaper_by_percent": "5"}, "must be an integer"),
+            ({"prefer_cheaper_by_percent": 5}, needs),
+            ({"instance_types": ["m7g.xlarge"], "prefer_cheaper_by_percent": 5}, needs),
+        ):
+            with self.subTest(aws=aws):
+                with self.assertRaises(ConfigRefusal) as raised:
+                    load(write_config(self.root, config={"aws": aws}))
+                self.assertEqual(raised.exception.reason, "CONFIG_INVALID")
+                self.assertEqual(raised.exception.detail, f"aws.prefer_cheaper_by_percent: {problem}")
+
     def test_relative_state_path_resolves_against_config(self):
         config = load(write_config(self.root, config={"state": {"database": "var/state.sqlite3"}}))
         self.assertTrue(str(config.state.database).endswith("var/state.sqlite3"))

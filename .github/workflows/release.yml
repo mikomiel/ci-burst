@@ -24,7 +24,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: mikomiel/merge-guard/actions/release-verify@56ca225021820e95b1fc5e9b0f957ad2793e3a63 # v0.25.0
+      - uses: mikomiel/merge-guard/actions/release-verify@97ab117982a4a09ff35249ec17a8024645719794 # v0.26.0
 
   image:
     needs: verify
@@ -36,7 +36,7 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: mikomiel/merge-guard/actions/release-image@56ca225021820e95b1fc5e9b0f957ad2793e3a63 # v0.25.0
+      - uses: mikomiel/merge-guard/actions/release-image@97ab117982a4a09ff35249ec17a8024645719794 # v0.26.0
         with:
           image: ghcr.io/mikomiel/ci-burst
 
@@ -47,6 +47,6 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: mikomiel/merge-guard/actions/release-finalize@56ca225021820e95b1fc5e9b0f957ad2793e3a63 # v0.25.0
+      - uses: mikomiel/merge-guard/actions/release-finalize@97ab117982a4a09ff35249ec17a8024645719794 # v0.26.0
         with:
           files: "false"

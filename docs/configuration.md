@@ -54,7 +54,9 @@ Optional keys: `forgejo.timeout_seconds` (an integer in `1..60`, default `10`),
 `aws.price_max_age_seconds` (an integer in `60..86400`, default `900`), `aws.profile`,
 `aws.availability_zones`, `aws.instance_types` (an ordered list of at most four
 type names), `aws.prefer_cheaper_by_percent` (an integer in `0..99`, default `0`,
-see [Prefer a cheaper type](#prefer-a-cheaper-type)), `controller.max_instances` (an integer in `1..16`, default `1`),
+see [Prefer a cheaper type](#prefer-a-cheaper-type)), `aws.watch_instance_types`
+(at most eight type names, default empty) and `aws.watch_saving_percent` (an integer
+in `1..99`, default `5`, see [Watch a type](#watch-a-type)), `controller.max_instances` (an integer in `1..16`, default `1`),
 `controller.pass_deadline_seconds` (an integer in `30..290`, default `240`),
 `controller.claim_grace_seconds` (an integer in `60..1800`, default `300`),
 `controller.min_queue_wait_seconds` (an integer in `0..3600`, default `0`).
@@ -226,6 +228,36 @@ goes first. A capacity rejection of all its pools then leads to the first listed
 type. When a type moves, `plan`, `apply` and `explain` show
 `price_preference` with both types and both prices. The reservation does not
 change: it follows `aws.max_spot_price`, not the price of a pool.
+
+### Watch a type
+
+`aws.watch_instance_types` names types that you do not use, so that you see when
+one of them becomes cheaper. This is information only: a watched type is never
+a candidate of a new launch. A launch that was recorded before you removed the type
+from `aws.instance_types` can still go out, as for each type that you remove.
+
+```toml
+[aws]
+instance_types = ["m8g.xlarge", "m7g.xlarge"]
+watch_instance_types = ["m6g.xlarge"]
+watch_saving_percent = 5
+```
+
+The list takes at most eight unique type names and no name from
+`aws.instance_types`. It needs a non-empty `aws.instance_types`.
+`aws.watch_saving_percent` needs a watch list. A wrong name, a double name or a
+ninth name is refused with `INSTANCE_TYPES_INVALID`, the other cases with
+`CONFIG_INVALID`.
+
+Each `export` run reads the prices once, so the export timer is the interval.
+A watched type counts as cheaper when its lowest price over the configured zones
+is at least that many percent below the lowest price of the listed types.
+[Observation](observation.md#spot-prices-of-watched-types) has the metrics.
+
+Before you move a watched type to `aws.instance_types`, check its vCPU count,
+memory and architecture against the [instance type rule](#instance-type-rule),
+and measure how long a job takes on it. A lower hourly price does not show a
+lower cost of a job.
 
 ### Instance type rule
 

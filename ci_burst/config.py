@@ -72,6 +72,9 @@ MAX_INSTANCE_TYPE_LENGTH = 64
 #: every configured type in every configured zone, so the bound keeps those
 #: synchronous provider reads predictable.
 _MAX_INSTANCE_TYPES = 4
+#: ``export`` reads the watched types in the same request as the listed ones.
+MAX_WATCHED_TYPES = 8
+DEFAULT_WATCH_SAVING_PERCENT = 5
 #: The worker's own lifetime. ``deploy/runner/bootstrap.sh`` arms its shutdown with this literal and ends
 #: its job earlier; a test compares the two. ``apply`` admits only under it (``Config.require_worker_lifetime``, #138).
 WORKER_LIFETIME_SECONDS = 3600
@@ -177,6 +180,9 @@ class AwsConfig:
     router_instance_id: str | None = None
     #: A listed type this many percent cheaper than the first goes first; 0 keeps the listed order.
     prefer_cheaper_by_percent: int = 0
+    #: Types whose price ``export`` compares with the listed ones; none of them is a candidate of a new launch.
+    watch_instance_types: tuple = ()
+    watch_saving_percent: int = DEFAULT_WATCH_SAVING_PERCENT
 
 
 @dataclass(frozen=True)
@@ -412,12 +418,15 @@ def _instance_types(aws_table):
     listed = aws_table.get("instance_types")
     if listed is None:
         return ()
+    return _type_names(listed, where, _MAX_INSTANCE_TYPES)
+
+
+def _type_names(listed, where, maximum):
+    """Return a non-empty, bounded list of unique instance type names as a tuple."""
     if not isinstance(listed, list) or not listed:
         _instance_types_refusal(where, "must be a non-empty array of instance type names")
-    if len(listed) > _MAX_INSTANCE_TYPES:
-        _instance_types_refusal(
-            where, f"must list at most {_MAX_INSTANCE_TYPES} instance types"
-        )
+    if len(listed) > maximum:
+        _instance_types_refusal(where, f"must list at most {maximum} instance types")
     seen = set()
     for index, entry in enumerate(listed):
         if not isinstance(entry, str) or not INSTANCE_TYPE_PATTERN.fullmatch(entry) or len(entry) > MAX_INSTANCE_TYPE_LENGTH:
@@ -602,6 +611,8 @@ def load(path):
             "availability_zones",
             "instance_types",
             "prefer_cheaper_by_percent",
+            "watch_instance_types",
+            "watch_saving_percent",
             "launch_template_name",
             "launch_template_version",
             "max_spot_price",
@@ -618,6 +629,15 @@ def load(path):
     prefer_cheaper = _integer(aws_table, "prefer_cheaper_by_percent", "aws", minimum=0, maximum=99, required=False) or 0
     if prefer_cheaper and len(instance_types) < 2:
         _fail("aws.prefer_cheaper_by_percent", "above 0 needs aws.instance_types with at least two types")
+    watched = aws_table.get("watch_instance_types", [])
+    watched = () if watched == [] else _type_names(watched, "aws.watch_instance_types", MAX_WATCHED_TYPES)
+    if watched and not instance_types:
+        _fail("aws.watch_instance_types", "needs a non-empty aws.instance_types to compare with")
+    if set(watched) & set(instance_types):
+        _fail("aws.watch_instance_types", "must not name a type of aws.instance_types")
+    watch_saving = _integer(aws_table, "watch_saving_percent", "aws", minimum=1, maximum=99, required=False)
+    if watch_saving is not None and not watched:
+        _fail("aws.watch_saving_percent", "needs aws.watch_instance_types")
     profile = aws_table.get("profile")
     if profile is not None and (not isinstance(profile, str) or not profile):
         _fail("aws.profile", "must be a non-empty string when set")
@@ -645,6 +665,8 @@ def load(path):
             pattern_name="an EC2 instance id",
         ),
         prefer_cheaper_by_percent=prefer_cheaper,
+        watch_instance_types=watched,
+        watch_saving_percent=DEFAULT_WATCH_SAVING_PERCENT if watch_saving is None else watch_saving,
     )
 
     budget_table = _table(

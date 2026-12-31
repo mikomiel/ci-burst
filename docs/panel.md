@@ -147,6 +147,7 @@ A line is one JSON object:
   `budget.allowance`, `aws.max_spot_price`, `aws.launch_template_version` and
   `aws.instance_types`;
 - `aws.prefer_cheaper_by_percent`, only when it is above `0`;
+- `aws.watch_instance_types` and `aws.watch_saving_percent`, only with a watch list;
 - `other_settings_sha256`: one digest of all other settings. No other value is
   stored. A zone candidate's own `launch_template_version` is part of the
   digest, so the line shows that something changed and not which version.

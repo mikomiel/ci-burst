@@ -1387,7 +1387,8 @@ def refuse_outputs(config, outputs):
     The directory of the ledger is not refused: the shipped unit writes there.
     """
     database = config.state.database
-    inputs = [config.path] + [
+    history = Path(outputs["--state-file"]).parent / CONFIG_HISTORY_FILE
+    inputs = [config.path, history] + [
         Path(f"{name}{suffix}")
         for name in (database, os.path.realpath(database))
         for suffix in ("", "-wal", "-shm", "-journal", ".lock")
@@ -1396,7 +1397,7 @@ def refuse_outputs(config, outputs):
         if os.path.isdir(os.path.realpath(path)):
             raise Refusal("OUTPUT_REFUSED", f"{option} is a directory")
         if any(_same_file(path, other) for other in inputs):
-            raise Refusal("OUTPUT_REFUSED", f"{option} is the configuration or a file of the ledger")
+            raise Refusal("OUTPUT_REFUSED", f"{option} is the configuration, a file of the ledger, or the configuration history")
     for (first, path), (second, other) in itertools.combinations(outputs.items(), 2):
         if _same_file(path, other):
             raise Refusal("OUTPUT_REFUSED", f"{first} and {second} name the same file")

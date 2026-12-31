@@ -9,6 +9,9 @@ reason with its next step:
 ci-burst explain --config deployment.toml
 ```
 
+On a container host, run it as described in
+[Run one command manually](container.md#run-one-command-manually).
+
 | Symptom | Go to |
 | --- | --- |
 | Nothing launches | [When nothing launches](#when-nothing-launches) |

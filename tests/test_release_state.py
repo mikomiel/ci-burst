@@ -9,19 +9,17 @@ describe a different version.
 The test does not prove a release, a tag, a deployment or runtime behaviour.
 """
 
+import fnmatch
 import json
 import re
-import sys
 import tomllib
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
-
-import pr_policy  # noqa: E402
 
 CONFIG = json.loads((ROOT / "release-please-config.json").read_text(encoding="utf-8"))
+POLICY = tomllib.loads((ROOT / ".github" / "merge-guard.toml").read_text(encoding="utf-8"))
 MANIFEST = json.loads((ROOT / ".release-please-manifest.json").read_text(encoding="utf-8"))
 PYPROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
 LOCK = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
@@ -50,11 +48,31 @@ class ReleaseConfigTests(unittest.TestCase):
         self.assertIs(CONFIG["draft"], True)
         self.assertIs(CONFIG["force-tag-creation"], True)
 
-    def test_the_review_exemption_covers_every_file_that_the_release_updates(self):
-        """Another path would leave the generated release pull request without a green `review`."""
+    def test_extra_files_are_limited_to_the_lockfile_and_release_stays_sensitive(self):
+        """release-please updates only uv.lock beyond its built-in files; release PRs stay sensitive."""
         extra = {item["path"] for item in CONFIG["packages"]["."]["extra-files"]}
         self.assertEqual(extra, {"uv.lock"})
-        self.assertLessEqual(extra, pr_policy.RELEASE_PATHS)
+        ordinary = POLICY["paths"]["ordinary"]
+        release_sensitive = extra | {
+            "pyproject.toml",
+            "ci_burst/__init__.py",
+            "release-please-config.json",
+            ".release-please-manifest.json",
+        }
+        for path in sorted(release_sensitive):
+            with self.subTest(path=path):
+                path_parts = path.split("/")
+                self.assertFalse(
+                    any(
+                        len(path_parts) == len(pattern.split("/"))
+                        and all(
+                            fnmatch.fnmatchcase(part, pat)
+                            for part, pat in zip(path_parts, pattern.split("/"), strict=True)
+                        )
+                        for pattern in ordinary
+                    ),
+                    path,
+                )
 
     def test_only_release_relevant_sections_are_visible(self):
         """release-please releases only when its changelog entry is non-empty.

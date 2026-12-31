@@ -519,7 +519,10 @@ def main(argv=None, ec2=None, environ=os.environ):
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise ImageError("another run holds the lock on this configuration") from None
-            # A promotion replaces the file, so read the pin only under the lock.
+            # A promotion replaces the file, so a lock on a file that lost its name
+            # protects nothing: check the path still names the locked file, then read.
+            if not os.path.samestat(os.fstat(lock.fileno()), path.stat()):
+                raise ImageError("the configuration was replaced while this run opened it; run it again")
             config = load(path)
             if args.command == "promote" and args.rollback:
                 return rollback(path, config, args.version)

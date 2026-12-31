@@ -251,7 +251,9 @@ ci-burst integrates with no secret manager and does not require one.
 is visible in `podman inspect`; treat inspect access on that host as token
 access and keep that file mode `0600`. A token file must be a regular file of at
 most 4096 bytes with no world-access bits (`0600` or `0640`); links, FIFOs and
-oversized files are refused. See [container.md](container.md) § "Forgejo token".
+oversized files are refused. An existing `token_env` + `--env-file` deployment
+must move to the mounted token file and `token_file` setting when updating the
+shipped units; see [container.md](container.md) § "Forgejo token".
 
 ## 5. Write the deployment TOML
 
@@ -702,8 +704,9 @@ Forgejo. With the same read token
 4. only then set `qualification = "live-verified"` and reinstall the TOML on
    both hosts.
 
-A different Forgejo version or a changed response shape needs a new contract
-identifier, not a re-declaration.
+Re-qualify live after a Forgejo or runner upgrade; a new contract identifier is
+needed only when the response shape changes
+([Qualifying live support](contracts.md#qualifying-live-support)).
 
 ## 8. First burst
 

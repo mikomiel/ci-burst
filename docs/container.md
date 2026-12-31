@@ -18,8 +18,8 @@ CI build; neither needs a credential.
 
 ## What the image is
 
-- One command per process: `plan`, `apply`, `status` or `reap --apply`, with
-  `--config` pointing at the mounted TOML.
+- One command per process, with `--config` pointing at the mounted TOML. See
+  [Commands](operations.md#commands) for the commands the image can run.
 - Non-root: the process runs as UID/GID 10001.
 - No daemon, no published ports, no healthcheck. A run finishes with the
   controller's exit code: `0` completed decision, `2` refusal, including a
@@ -238,6 +238,15 @@ is visible in `podman inspect`; keep its file mode `0600` and treat inspect
 access on that host as token access. Do not put AWS keys in either token file;
 cloud credentials are mounted files.
 
+Upgrading an existing `token_env` + `--env-file` deployment: the shipped apply
+and prune units mount token files and pass no env-file. Move the token into
+`/etc/ci-burst/forgejo.token` (and the prune token into
+`/etc/ci-burst/forgejo-registrations.token`) with mode `0640 root:10001`, and set
+`forgejo.token_file` (and `registration_cleanup.token_file`) in the deployment
+TOML. The image-refresh smoke also mounts the token file and does not supply the
+old environment variable; an unmigrated host fails closed with
+`FORGEJO_TOKEN_MISSING` until the TOML is updated.
+
 ## Run one command manually
 
 The scheduled units run the same shape with their fixed container name. Run
@@ -258,10 +267,11 @@ podman run --rm --init --network ci-burst --name ci-burst-manual \
 
 A run without the pause mount does not see a [pause](#pause-and-resume).
 
-For `plan` or `status`, replace `apply` with the command name and keep the
-mounts. Both are observation paths: they open an existing ledger read-only and
-never create or migrate it. Run `plan` before the first `apply`; it performs no
-durable write and no cloud mutation.
+For `plan`, `explain` or `status`, replace `apply` with the command name and
+keep the mounts. All three are observation paths: they open an existing ledger
+read-only and never create or migrate it. `explain` reads what `plan` reads and
+changes nothing. Run `plan` before the first `apply`; it performs no durable
+write and no cloud mutation.
 
 To request expiry termination by hand, use the cleanup identity and drop the
 token and the state directory, which `reap` does not need:
@@ -275,9 +285,9 @@ podman run --rm --init --network ci-burst --name ci-burst-reap-manual \
   localhost/ci-burst:latest reap --apply --config /etc/ci-burst/deployment.toml
 ```
 
-Every run prints one JSON document with stable reason codes. There is no
-daemon to restart: each run reads the TOML, the credentials and the token file
-fresh.
+Every run prints one JSON document with stable reason codes; `explain` prints
+text unless `--json`. There is no daemon to restart: each run reads the TOML,
+the credentials and the token file fresh.
 
 A manual run is named `ci-burst-manual` (`ci-burst-reap-manual` for `reap`).
 If it does not exit after `Ctrl-C`, remove it by name with
@@ -860,6 +870,9 @@ current `apply` unit and, where you use them, the `export` and `page` units:
 # scaler host
 install -m 0755 deploy/ci-burst-pause.py /usr/local/sbin/ci-burst-pause
 ```
+
+Run `pause` and `resume` as root on the scaler host: rootful podman keeps its
+images in root's store, so another user's podman does not see the image.
 
 ```sh
 ci-burst-pause pause --reason 'router maintenance' --until 2027-01-05T18:00:00+01:00

@@ -72,6 +72,10 @@ optional port and an optional path. The path takes letters, digits and `._~-` be
 slashes, without a trailing slash. The publish command fills this URL and the labels into
 the worker user data, which has a size limit in EC2. So `forgejo.base_url` and the
 `worker.labels` joined with commas can have at most 256 bytes together.
+Each label is 1 to 200 characters of letters, digits, and `._:/@-`, starting
+with a letter or digit, so a Docker label such as
+`docker-build:docker://docker.io/library/node:24-trixie@sha256:<64 hex>` is
+accepted.
 
 `controller.claim_grace_seconds` is how long a recent launch covers one waiting job
 ([Claim grace](admission.md#claim-grace)), so a job that arrives within this time can

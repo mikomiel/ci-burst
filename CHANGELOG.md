@@ -9,6 +9,26 @@ The version, this file and the release tag are maintained by
 conventional commits on `main`; [CONTRIBUTING.md](CONTRIBUTING.md#releases)
 owns the release boundary. Do not edit a released section by hand.
 
+## [0.26.0](https://github.com/mikomiel/ci-burst/compare/v0.25.0...v0.26.0) (2026-12-30)
+
+
+### Added
+
+* **config:** support mounted token files for Forgejo credentials ([#458](https://github.com/mikomiel/ci-burst/issues/458)) ([f69e401](https://github.com/mikomiel/ci-burst/commit/f69e401839383e8d8874d2783a70f55496baceaf))
+* **worker-image:** install acl and masked nginx-light ([#438](https://github.com/mikomiel/ci-burst/issues/438)) ([2aea33f](https://github.com/mikomiel/ci-burst/commit/2aea33fb6ac93038bf175d835a22fc08082f763c))
+
+
+### Fixed
+
+* **config:** accept digest-pinned Docker worker labels ([#449](https://github.com/mikomiel/ci-burst/issues/449)) ([755a15e](https://github.com/mikomiel/ci-burst/commit/755a15e1fc043271724e1e37748fb0a683af3ba3))
+* **config:** resolve duplicate token file paths and document upgrade ([#459](https://github.com/mikomiel/ci-burst/issues/459)) ([540f692](https://github.com/mikomiel/ci-burst/commit/540f692246625110c8ce5af0980460564467cdf2))
+* **deps:** update openspec and resolve tar 8.2.3 without an override ([#457](https://github.com/mikomiel/ci-burst/issues/457)) ([29d4610](https://github.com/mikomiel/ci-burst/commit/29d46101a1157cebe25fb98c59f0f1593742f446))
+* **export:** refuse outputs that name the configuration history ([#464](https://github.com/mikomiel/ci-burst/issues/464)) ([31c266c](https://github.com/mikomiel/ci-burst/commit/31c266c9f813de40e0d1da4ddb1f27d547a5ae48))
+* **pause:** tell the operator to run as root ([#462](https://github.com/mikomiel/ci-burst/issues/462)) ([3824791](https://github.com/mikomiel/ci-burst/commit/3824791d25ad41cf81d6f0cd929d7c05acd21e43))
+* reject unsafe registration-prune and queue-seen state ([#455](https://github.com/mikomiel/ci-burst/issues/455)) ([ea7f969](https://github.com/mikomiel/ci-burst/commit/ea7f969738b9bcaaac4872c7afe16f66b77ec6ea))
+* require the IPv4 default route for worker egress ([#456](https://github.com/mikomiel/ci-burst/issues/456)) ([32f0418](https://github.com/mikomiel/ci-burst/commit/32f041842031f8867b0f5a8bf813c99295d31c74))
+* **worker-image:** verify the lock still names the live file ([#463](https://github.com/mikomiel/ci-burst/issues/463)) ([f0e69cb](https://github.com/mikomiel/ci-burst/commit/f0e69cb7a597532ef74b2c31986a43577486d701))
+
 ## [0.25.0](https://github.com/mikomiel/ci-burst/compare/v0.24.3...v0.25.0) (2026-12-26)
 
 

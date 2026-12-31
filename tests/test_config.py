@@ -1,4 +1,5 @@
 import json
+import os
 import re
 import tempfile
 import unittest
@@ -96,6 +97,32 @@ class ConfigTests(unittest.TestCase):
             load(path)
         self.assertEqual(raised.exception.reason, "CONFIG_INVALID")
         self.assertIn("registration_cleanup.token_file: must differ from forgejo.token_file", raised.exception.detail)
+
+    def test_registration_cleanup_refuses_another_path_to_the_same_token_file(self):
+        queue = self.root / "queue.token"
+        queue.write_text("queue", encoding="utf-8")
+        queue.chmod(0o600)
+        linked = self.root / "alias.token"
+        os.link(queue, linked)
+        alias_dir = self.root / "alias-dir"
+        alias_dir.symlink_to(self.root, target_is_directory=True)
+        for cleanup_path in (str(linked), str(alias_dir / "queue.token")):
+            with self.subTest(cleanup_path=cleanup_path):
+                config_path = write_config(
+                    self.root,
+                    config={"registration_cleanup": {"token_file": cleanup_path}},
+                )
+                config_path.write_text(
+                    config_path.read_text(encoding="utf-8").replace(
+                        'token_env = "CI_BURST_TEST_TOKEN"',
+                        f'token_file = {json.dumps(str(queue))}',
+                    ),
+                    encoding="utf-8",
+                )
+                with self.assertRaises(ConfigRefusal) as raised:
+                    load(config_path)
+                self.assertEqual(raised.exception.reason, "CONFIG_INVALID")
+                self.assertIn("must differ from forgejo.token_file", raised.exception.detail)
 
     def test_registration_cleanup_requires_exactly_one_token_source(self):
         path = write_config(self.root, config={"registration_cleanup": {}})
@@ -469,6 +496,26 @@ class ConfigTests(unittest.TestCase):
         path = write_config(self.root, config={"aws": {"availability_zone": "us-east-1a"}})
         with self.assertRaises(ConfigRefusal):
             load(path)
+
+    def test_accepts_a_digest_pinned_docker_label(self):
+        label = (
+            "docker-build:docker://registry.example/library/node:24-trixie@sha256:"
+            "d1ad65ef0c4244223de9fb5fb5752cf756231585484fd1de67e1d66e156ca4c5"
+        )
+        path = write_config(self.root, config={"worker": {"labels": [label]}})
+        self.assertEqual(load(path).worker.labels, (label,))
+
+    def test_enforces_worker_label_length_and_leading_character_bounds(self):
+        at_limit = "a" + "b" * 199
+        path = write_config(self.root, config={"worker": {"labels": [at_limit]}})
+        self.assertEqual(load(path).worker.labels, (at_limit,))
+
+        for bad in ("a" * 201, "@sha256:abcdef", "@docker:host"):
+            with self.subTest(label=bad):
+                path = write_config(self.root, config={"worker": {"labels": [bad]}})
+                with self.assertRaises(ConfigRefusal) as raised:
+                    load(path)
+                self.assertIn("worker.labels[0]", raised.exception.detail)
 
     def test_refuses_duplicate_labels(self):
         path = write_config(self.root, config={"worker": {"labels": ["ci-burst:host", "ci-burst:host"]}})

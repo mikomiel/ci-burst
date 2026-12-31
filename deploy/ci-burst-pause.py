@@ -89,7 +89,8 @@ def check_host(run):
     label = output_of(run, ["podman", "image", "inspect", "--format",
                             f'{{{{index .Config.Labels "{LABEL}"}}}}', IMAGE])
     if label is None or label.strip() != "1":
-        raise Refusal(f"the image {IMAGE} is missing or does not declare {LABEL}=1: update the image")
+        raise Refusal(f"the image {IMAGE} is missing or does not declare {LABEL}=1: update the image, "
+                      "and run ci-burst-pause as root: another user's podman does not see the images of root")
 
 
 def read_old(path):

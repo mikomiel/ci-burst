@@ -21,7 +21,8 @@ A run also keeps the [configuration history](panel.md) beside the state file.
 provider or writes a file if either condition holds:
 
 - `--metrics-file`, `--events-file` or `--state-file` names a directory, the
-  configuration file, the ledger, or its `-wal`, `-shm`, `-journal` or `.lock` file.
+  configuration file, the ledger, its `-wal`, `-shm`, `-journal` or `.lock`
+  file, or the configuration history beside the state file.
 - Two output options name the same file. The message names both options.
   Choose separate paths and retry. Check the defaults above if you omit an option.
 

@@ -653,7 +653,7 @@ An operator who runs `export` outside the unit MUST pass a `--state-file` in a d
 - **THEN** the command refuses and the ledger keeps its bytes
 
 #### Scenario: An option names another file beside the ledger
-- **WHEN** the output paths are distinct and an output option names a file in the directory of the ledger that is not one of its files
+- **WHEN** the output paths are distinct and an output option names a file in the directory of the ledger that is not one of its files or the configuration history
 - **THEN** the command accepts it
 
 #### Scenario: Metrics would replace the record
@@ -663,6 +663,13 @@ An operator who runs `export` outside the unit MUST pass a `--state-file` in a d
 #### Scenario: The operator corrects the paths
 - **WHEN** the operator retries with three distinct safe output paths
 - **THEN** the command accepts the paths
+
+### Requirement: Export refuses an output that names the configuration history
+`export` MUST refuse with `OUTPUT_REFUSED` and exit code 2 when an output option names the configuration history beside the state file, including by a symbolic or hard link. It MUST name the option and refuse before it writes a file.
+
+#### Scenario: An option names the configuration history
+- **WHEN** `--metrics-file`, `--events-file` or `--state-file` names the configuration history beside the state file or a link to it
+- **THEN** the command refuses before it writes a file and the history keeps its bytes
 
 ### Requirement: Console grant covers owned instances only
 The shipped example scaler policy MUST allow `ec2:GetConsoleOutput` only on an instance whose `ci-burst:managed` tag is `true` and whose `ci-burst:deployment` tag equals the deployment name.

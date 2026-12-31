@@ -11,7 +11,6 @@ to declare ``live-verified`` in configuration; the bundled contracts are
 validated against synthetic fixtures.
 """
 
-import itertools
 import os
 import stat
 import time
@@ -137,23 +136,26 @@ class ForgejoObserver:
     def _runner_records(self):
         """Every page of the list, ordered by the server by the last contact of each runner.
 
-        A runner can therefore move to a later page during the read: an id that an earlier
-        page held is skipped. A list that takes longer than one request may take is refused,
-        so a part of it is never taken for all of it.
+        A runner can therefore move between pages during the read. An id that an earlier page
+        held is skipped, and while the list is shorter than the server's total, the pages are
+        read again. A list that takes longer than one request may take is refused, so a part
+        of it is never taken for all of it.
         """
         headers, started = self._headers(self._token()), time.monotonic()
-        records, identifiers = [], set()
-        for page in itertools.count(1):
+        records, identifiers, page = [], set(), 1
+        while True:
             query = urllib.parse.urlencode({"page": page, "limit": RUNNERS_PER_PAGE})
             body, answer = self._transport.get_with_headers(f"{self.runners_endpoint()}?{query}", headers)
-            new = [item for item in _parse_runners(body) if _identifier(item) not in identifiers]
-            records += new
-            total = answer.get("x-total-count", "")
-            if not new or (total.isdecimal() and len(records) >= int(total)):
-                return records
+            rows = _parse_runners(body)
             if time.monotonic() - started >= self._config.forgejo.timeout_seconds:
                 raise ObservationRefusal("FORGEJO_UNAVAILABLE", "the runner list took too long")
+            new = [row for row in rows if _identifier(row) not in identifiers]
+            records += new
             identifiers.update(identifier for identifier in map(_identifier, new) if identifier is not None)
+            total = answer.get("x-total-count", "")
+            if len(records) >= int(total) if total.isdecimal() else not rows:
+                return records
+            page = page + 1 if rows else 1
 
     def _worker_label_names(self):
         names = set()

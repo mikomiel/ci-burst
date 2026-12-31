@@ -375,8 +375,9 @@ status.
 Forgejo returns the list in pages, and the read follows them to the end. A page
 that is refused, or a list that takes longer than `forgejo.timeout_seconds`,
 refuses the whole read. Forgejo sorts the list by the last contact of each runner,
-so a runner that moves between two pages counts once, or is missing until the next
-read.
+so a runner can move between two pages during the read. It counts once, and the
+pages are read again while the list is shorter than the total that Forgejo reports.
+A runner that registers or ends during the read can still change the count by one.
 
 Any status other than these three refuses the whole read with
 `FORGEJO_RUNNERS_UNKNOWN_STATUS`. A status that is not a string, and a missing

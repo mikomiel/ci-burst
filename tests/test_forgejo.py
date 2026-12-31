@@ -640,6 +640,33 @@ class ObserverTests(unittest.TestCase):
         observer, _ = self.paged([[listed(1), listed(2)], [listed(2), listed(3)]], total=3)
         self.assertEqual([row.id for row in observer.registrations()], [1, 2, 3])
 
+    def test_a_page_of_known_runners_does_not_end_the_list(self):
+        for total in (3, None):
+            with self.subTest(total=total):
+                observer, _ = self.paged([[listed(1), listed(2)], [listed(1), listed(2)], [listed(3)]], total)
+                self.assertEqual([row.id for row in observer.registrations()], [1, 2, 3])
+
+    def test_a_runner_that_moved_to_a_page_already_read_is_found_on_the_next_round(self):
+        first, second = [listed(1), listed(2)], [listed(2)]
+        observer, transport = self.paged([first, second], total=3)
+        read = transport.get_with_headers
+
+        def answer(url, headers):
+            if len(transport.calls) == 3:
+                first[:] = [listed(3), listed(1)]
+            return read(url, headers)
+
+        transport.get_with_headers = answer
+        self.assertEqual([row.id for row in observer.registrations()], [1, 2, 3])
+        self.assertEqual(len(transport.calls), 4)
+
+    def test_a_list_that_ends_after_the_time_limit_is_refused(self):
+        for pages, total in (([[listed(1)]], 1), ([], None)):
+            with self.subTest(total=total), mock.patch("ci_burst.forgejo.time.monotonic", side_effect=[0.0, 1000.0]):
+                with self.assertRaises(ObservationRefusal) as raised:
+                    self.paged(pages, total)[0].registrations()
+                self.assertEqual(raised.exception.reason, "FORGEJO_UNAVAILABLE")
+
     def test_an_incomplete_runner_list_is_refused(self):
         pages = [[listed(1)], [listed(2)]]
         with self.assertRaises(ObservationRefusal) as raised:

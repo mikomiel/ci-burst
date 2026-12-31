@@ -11,6 +11,10 @@ A read of the registration list MUST follow the pages of the server to the end a
 - **WHEN** two pages hold the same registration id
 - **THEN** it counts once
 
+#### Scenario: A page holds only known registrations
+- **WHEN** every id on a page was on an earlier page and the list is shorter than the server's total
+- **THEN** the read continues
+
 #### Scenario: A later page is refused
 - **WHEN** the server refuses the second page
 - **THEN** the read is refused and no count is published

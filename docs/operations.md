@@ -15,7 +15,7 @@ scheduler:
 - ci-burst owns launch intent, ownership metadata and a conservative forward
   cost commitment.
 
-A release publishes a semantic-version tag, the controller image and an
+A release publishes a semantic-version tag, the controller image, the Python package and an
 immutable GitHub Release. Warm worker images, deployment, and live Forgejo
 qualification each have their own approval and evidence. A green validation
 run establishes source behavior.

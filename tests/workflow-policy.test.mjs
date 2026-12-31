@@ -188,26 +188,42 @@ test('release-please observes automated merges and requires its token', () => {
   assert.equal(step.env, undefined);
 });
 
-test('the release publishes the image before the GitHub release and runs no own code', () => {
+test('the release publishes the image and the package before the GitHub release and gives no own code a write token', () => {
   const w = workflow('release.yml');
   assert.deepEqual(w.on, { push: { tags: ['v*.*.*'] }, workflow_dispatch: null });
   assert.deepEqual(w.permissions, {});
-  assert.deepEqual(Object.keys(w.jobs), ['verify', 'image', 'finalize']);
-  const { verify, image, finalize } = w.jobs;
-  assert.deepEqual([verify.needs, image.needs, finalize.needs], [undefined, 'verify', ['verify', 'image']]);
+  assert.deepEqual(Object.keys(w.jobs), ['verify', 'python', 'image', 'pypi', 'finalize']);
+  const { verify, python, image, pypi, finalize } = w.jobs;
+  assert.deepEqual(Object.values(w.jobs).map((job) => job.needs), [
+    undefined, 'verify', ['verify', 'python'], ['python', 'image'], ['verify', 'python', 'image', 'pypi'],
+  ]);
   assert.deepEqual(verify.permissions, { contents: 'read' });
   assert.deepEqual(image.permissions, {
     contents: 'read', packages: 'write', 'id-token': 'write', attestations: 'write',
   });
-  assert.deepEqual(finalize.permissions, { contents: 'write' });
+  assert.deepEqual(python.permissions, { contents: 'read' });
+  assert.deepEqual(finalize.permissions, {
+    contents: 'write', 'id-token': 'write', attestations: 'write',
+  });
   for (const [name, job] of Object.entries(w.jobs)) {
     assert.equal(job.if, undefined, `${name} must not run after a failed job`);
+    if (job === pypi) continue;
     const [step, ...unexpected] = job.steps;
     assert.deepEqual(unexpected, []);
     assert.match(step.uses, new RegExp(`^mikomiel/merge-guard/actions/release-${name}@[a-f0-9]{40}$`));
   }
   assert.deepEqual(image.steps[0].with, { image: 'ghcr.io/mikomiel/ci-burst' });
-  assert.deepEqual(finalize.steps[0].with, { files: 'false' });
+  assert.deepEqual(python.steps[0].with, { command: 'ci-burst --help' });
+  assert.deepEqual(finalize.steps[0].with, { 'pypi-project': 'ci-burst' });
+  // PyPI accepts an upload from this file name and this environment, without a stored token.
+  assert.equal(pypi.environment, 'pypi');
+  assert.deepEqual(pypi.permissions, { 'id-token': 'write' });
+  const [download, upload, ...others] = pypi.steps;
+  assert.deepEqual(others, []);
+  assert.match(download.uses, /^actions\/download-artifact@[a-f0-9]{40}$/);
+  assert.deepEqual(download.with, { name: 'release-python', path: 'dist/' });
+  assert.match(upload.uses, /^pypa\/gh-action-pypi-publish@[a-f0-9]{40}$/);
+  assert.deepEqual(upload.with, { 'skip-existing': true });
 });
 
 // The container image job is a build proof, not a publication path. These

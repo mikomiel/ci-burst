@@ -156,9 +156,10 @@ The tag starts [`release.yml`](.github/workflows/release.yml), which uses the
 shared release actions of [merge-guard](https://github.com/mikomiel/merge-guard).
 It refuses a tag whose commit is not on `main` or whose version differs from the
 manifest or `pyproject.toml`. It publishes `ghcr.io/mikomiel/ci-burst:MAJOR.MINOR.PATCH`
-for amd64 and arm64 with an SBOM and a build attestation, and the immutable GitHub
-Release last. To continue a failed release, run its failed jobs again, or start a
-new run on the same tag:
+for amd64 and arm64 with an SBOM and a build attestation, then the wheel and the sdist
+on [PyPI](https://pypi.org/project/ci-burst/), and last the immutable GitHub Release
+with the same files. To continue a failed release, run its failed jobs again, or
+start a new run on the same tag:
 
 ```sh
 gh workflow run release.yml --ref vMAJOR.MINOR.PATCH
@@ -166,6 +167,12 @@ gh workflow run release.yml --ref vMAJOR.MINOR.PATCH
 
 GitHub creates the package as private, so the first release stops at the anonymous
 pull. Make the package `ci-burst` public, then run the failed jobs again.
+
+The `pypi` job uses no stored token. PyPI trusts the file name `release.yml` and the
+environment `pypi` of this repository. That environment must exist before the first
+release and must allow only tags that match `v*`: GitHub creates a missing environment
+without that limit. PyPI never accepts the same file name twice, so correct a bad version
+with the next release and mark the bad one as yanked.
 
 Before 1.0, a `feat` commit is a minor release, a `fix` or `perf` commit is a
 patch, and a breaking change is a minor release. A released section lists
@@ -194,7 +201,7 @@ access token stored in the `RELEASE_PLEASE_TOKEN` secret; the default
 trigger the pull-request workflows, so the required checks would never run.
 
 `CHANGELOG.md` records released source history, never deployment or runtime
-evidence. A release publishes the image and nothing else: deployment and cloud
+evidence. A release publishes the image and the package: deployment and cloud
 decisions remain separate operator decisions and are not authorized by it.
 
 ## Checks

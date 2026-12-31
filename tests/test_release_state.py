@@ -43,6 +43,11 @@ class ReleaseConfigTests(unittest.TestCase):
         self.assertEqual(CONFIG["packages"]["."]["package-name"], PACKAGE)
         self.assertEqual(PYPROJECT["project"]["name"], PACKAGE)
 
+    def test_readme_links_work_on_the_package_page(self):
+        # PyPI shows README.md outside the repository, where a relative link is broken.
+        readme = (ROOT / PYPROJECT["project"]["readme"]).read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"\]\((?!https://)[^)]*\)", readme), [])
+
     def test_a_release_starts_as_a_draft_with_its_tag(self):
         # release.yml starts from the tag and publishes the draft last.
         self.assertIs(CONFIG["draft"], True)

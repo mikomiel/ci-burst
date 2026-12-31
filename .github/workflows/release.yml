@@ -1,8 +1,8 @@
 # The version tag that release-please creates starts this workflow. It checks the
-# tag, publishes the image and only then publishes the draft GitHub Release, so a
-# visible release means that the image can be pulled. It never deploys: a host
-# runs a release only after its operator pins it. CONTRIBUTING.md has the rules
-# of a release and how to continue a failed one.
+# tag, publishes the image and the Python package, and only then publishes the draft
+# GitHub Release, so a visible release means that both can be installed. It never
+# deploys: a host runs a release only after its operator pins it. CONTRIBUTING.md has
+# the rules of a release and how to continue a failed one.
 name: release
 
 on:
@@ -26,8 +26,19 @@ jobs:
     steps:
       - uses: mikomiel/merge-guard/actions/release-verify@96261e998ba27040ed259fe26b9905816675f151 # v0.26.3
 
-  image:
+  python:
     needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: mikomiel/merge-guard/actions/release-python@96261e998ba27040ed259fe26b9905816675f151 # v0.26.3
+        with:
+          command: ci-burst --help
+
+  image:
+    needs: [verify, python]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -40,13 +51,35 @@ jobs:
         with:
           image: ghcr.io/mikomiel/ci-burst
 
+  # PyPI trusts this file name, so this job cannot move to a shared workflow or action.
+  # It runs no code of the repository. An upload cannot be taken back, so it waits for
+  # everything that can fail.
+  pypi:
+    needs: [python, image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-python
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          # A second run is allowed. `finalize` proves that PyPI has the same files.
+          skip-existing: true
+
   finalize:
-    needs: [verify, image]
+    needs: [verify, python, image, pypi]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: mikomiel/merge-guard/actions/release-finalize@96261e998ba27040ed259fe26b9905816675f151 # v0.26.3
         with:
-          files: "false"
+          pypi-project: ci-burst

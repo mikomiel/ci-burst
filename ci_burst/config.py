@@ -215,6 +215,8 @@ class Config:
     state: StateConfig
     #: ``None`` when the ``[registration_cleanup]`` table is absent: no prune.
     registration_cleanup: RegistrationCleanupConfig | None = None
+    #: The files of each configured channel, or ``None`` when ``[notify]`` is absent: no message.
+    notify: dict | None = None
 
     @property
     def hourly_ceiling(self):
@@ -486,6 +488,37 @@ def _registration_cleanup(raw, forgejo, ledger, config_path):
     )
 
 
+#: The files of each notification channel: the required keys, then the optional ones.
+_NOTIFY_KEYS = {
+    "apprise": (("url_file",), ()),
+    "ntfy": (("url_file",), ("token_file",)),
+    "pushover": (("token_file", "user_file"), ()),
+}
+
+
+def _notify(raw):
+    """Return ``{channel: {key: path}}``, or ``None`` when the ``[notify]`` table is absent."""
+    if "notify" not in raw:
+        return None
+    table = _table(raw["notify"], "notify", _NOTIFY_KEYS)
+    if not table:
+        _fail("notify", "needs at least one channel table")
+    channels = {}
+    for channel, value in table.items():
+        where = f"notify.{channel}"
+        required, optional = _NOTIFY_KEYS[channel]
+        value = _table(value, where, required + optional)
+        channels[channel] = {}
+        for key in required + optional:
+            path = _string(value, key, where, required=key in required)
+            if path is None:
+                continue
+            if not os.path.isabs(path):
+                _fail(f"{where}.{key}", "must be an absolute path")
+            channels[channel][key] = Path(path)
+    return channels
+
+
 def load(path):
     """Load and validate a configuration file, or raise ``ConfigRefusal``."""
     config_path = Path(path)
@@ -501,7 +534,7 @@ def load(path):
     _table(
         raw,
         "config",
-        ("deployment", "controller", "forgejo", "worker", "aws", "budget", "state", "registration_cleanup"),
+        ("deployment", "controller", "forgejo", "worker", "aws", "budget", "state", "registration_cleanup", "notify"),
     )
 
     deployment = _string(raw, "deployment", "config", pattern=_DEPLOYMENT, pattern_name="a tag-safe name")
@@ -674,4 +707,5 @@ def load(path):
         budget=budget,
         state=state,
         registration_cleanup=_registration_cleanup(raw, forgejo, database, config_path),
+        notify=_notify(raw),
     )

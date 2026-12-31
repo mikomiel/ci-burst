@@ -103,6 +103,14 @@ average, the launches that short waits cause. It does not guarantee fewer launch
 every sequence: a persistent runner that takes a long job can leave short jobs to age
 into demand.
 
+## Notifications
+
+The optional tables `[notify.apprise]` (`url_file`), `[notify.ntfy]` (`url_file`, optional
+`token_file`) and `[notify.pushover]` (`token_file`, `user_file`) make `export` send
+[notifications](notifications.md). Each value is an absolute path of a file. A release from before
+these tables refuses the whole file (`CONFIG_INVALID`), so update every host that reads it before
+you add one, and remove them before you go back.
+
 ## Router instance id
 
 `aws.router_instance_id` is the EC2 instance id of [the optional router](router.md):

@@ -54,6 +54,12 @@ This section says which failures the code defends against and which it does not.
   `export` replaces a file that it cannot decode. In another damaged file it keeps valid values.
 - `queue-seen.json` and `registrations.json`: unusable content counts as empty. That only delays a
   launch or a deletion.
+- [`notify.json`](docs/notifications.md#delivery-and-failures): unusable content counts as empty.
+  That only repeats a message.
+
+**Outbound messages:** only with `[notify]`, `export` sends fixed sentences with the deployment name
+over `https` to the configured services, with redirects refused. Their addresses and tokens come
+from files and appear in no output of ci-burst.
 
 **Not supported**, so not a defect by itself:
 - A person or another process that edits a state file, or changes a mount or a link, during a run

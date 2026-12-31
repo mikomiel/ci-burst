@@ -75,6 +75,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from . import notify
 from .aws import Aws
 from .config import INSTANCE_TYPE_PATTERN, MAX_INSTANCE_TYPE_LENGTH, MAX_INSTANCES
 from .cost import CostModel
@@ -125,6 +126,10 @@ MAX_ERROR_KINDS = 3
 MAX_EVENTS_BYTES = 4 * 1024 * 1024
 CONFIG_HISTORY_FILE = "config-history.ndjson"
 MAX_CONFIG_HISTORY_BYTES = 256 * 1024
+#: What each notification channel got, beside the record. It is separate from the
+#: record, which is saved before a message goes out and dates the launch hold.
+NOTIFY_STATE_FILE = "notify.json"
+MAX_NOTIFY_STATE_BYTES = 4096
 STATE_RETENTION_SECONDS = 7 * 86400
 STATE_VERSION = 2
 
@@ -1018,9 +1023,41 @@ class Exporter:
             print(f"export: repeated reads stopped: {type(error).__name__}", file=sys.stderr)
             if "console_retry_failed" not in summary.notes:
                 summary.notes.append("console_retry_failed")
+        # Last, so that a slow channel delays none of the files above.
+        failures = self._notify(summary, state_file)
         result = summary.as_dict()
         result["decision"] = "reported"
+        if failures:
+            result["notify_failures"] = failures
         return result
+
+    def _notify(self, summary, state_file):
+        """Send each change of state once to each channel, and return the failures."""
+        if self.config.notify is None:
+            return []
+        failures = []
+        try:
+            path = Path(state_file).parent / NOTIFY_STATE_FILE
+            try:
+                delivered = notify.parse_record(_read_event_file(path, MAX_NOTIFY_STATE_BYTES))
+            except OSError:
+                delivered = {}
+            remaining = summary.remaining_micros
+            # The controller's admission arithmetic: no worst-case launch fits in what remains.
+            used_up = None if remaining is None else remaining < CostModel.from_config(self.config).per_launch_micros()
+            states = {
+                "budget_used_up": used_up,
+                "router_down": None if summary.router_running is None else not summary.router_running,
+            }
+            failures, kept = notify.deliver(self.config.deployment, self.config.notify, states, delivered)
+            for failure in failures:
+                print(f"export: notification by {failure['channel']} failed: {failure['reason']}", file=sys.stderr)
+            if kept != delivered:
+                _write_atomic(path, json.dumps(kept, sort_keys=True) + "\n")
+        except Exception as error:  # noqa: BLE001 - a message never fails the published run
+            print(f"export: notification failed: {type(error).__name__}", file=sys.stderr)
+            summary.notes.append("notify_failed")
+        return failures
 
     def _read_again(self, state, summary, instances, queue, unread, paths, times, now, started, reads_before):
         """Read the queue one console at a time within ``REPEATED_READ_SECONDS``.
@@ -1393,6 +1430,8 @@ def refuse_outputs(config, outputs):
         for name in (database, os.path.realpath(database))
         for suffix in ("", "-wal", "-shm", "-journal", ".lock")
     ]
+    if config.notify is not None:
+        inputs.append(Path(outputs["--state-file"]).parent / NOTIFY_STATE_FILE)
     for option, path in outputs.items():
         if os.path.isdir(os.path.realpath(path)):
             raise Refusal("OUTPUT_REFUSED", f"{option} is a directory")
@@ -1423,7 +1462,8 @@ def _config_snapshot(config):
     absent router key adds nothing either, so the digest is that of the releases
     before the key and an update of the program records no change. An absent
     ``token_file`` on either token source adds nothing either, so a ``token_env``
-    configuration keeps the digest of earlier releases.
+    configuration keeps the digest of earlier releases, and so does a
+    deployment without ``[notify]``.
     """
     rest = asdict(config)
     del rest["path"]
@@ -1434,6 +1474,8 @@ def _config_snapshot(config):
         del rest["forgejo"]["token_file"]
     if rest["registration_cleanup"] is not None and rest["registration_cleanup"]["token_file"] is None:
         del rest["registration_cleanup"]["token_file"]
+    if rest["notify"] is None:
+        del rest["notify"]
     for zone in rest["aws"]["zones"]:
         if zone["launch_template_version"] == version:
             zone["launch_template_version"] = None

@@ -122,6 +122,7 @@ and an approval by a review bot or a maintainer. The agents follow
 
 - [Commands and operator pages](docs/operations.md)
 - [Configuration](docs/configuration.md)
+- [Notifications](docs/notifications.md)
 - [Troubleshooting](docs/troubleshooting.md)
 - [Contributing](CONTRIBUTING.md) and [security reports](SECURITY.md)
 - [Changelog](CHANGELOG.md) and [releases](https://github.com/mikomiel/ci-burst/releases)

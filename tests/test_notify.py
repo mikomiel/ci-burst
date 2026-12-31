@@ -13,7 +13,7 @@ from unittest import mock
 
 from ci_burst import notify
 from ci_burst.config import load
-from ci_burst.errors import ConfigRefusal
+from ci_burst.errors import ConfigRefusal, Refusal
 from ci_burst.export import Exporter, _config_snapshot, refuse_outputs
 
 from support import FakeAws, instance, write_config
@@ -270,7 +270,9 @@ class ChangeTests(NotifyCase):
         self.run_export(config, router="unreadable", committed=None)
         self.assertEqual(self.messages(), [])
         self.run_export(config, router="stopped", committed=10_000_000)
-        self.assertEqual(len(self.messages()), 2)
+        self.assertEqual(
+            self.messages(), ["test-deployment: The launch budget is used up. The router is not running."]
+        )
         record = self.record.read_text()
         self.run_export(config, router="unreadable", committed=None)
         self.assertEqual((self.messages(), self.record.read_text()), ([], record))
@@ -331,6 +333,27 @@ class ConfigurationTests(NotifyCase):
         with self.assertRaises(Exception) as refused:
             refuse_outputs(config, outputs)
         self.assertEqual(refused.exception.reason, "OUTPUT_REFUSED")
+
+    def test_an_output_cannot_replace_a_channel_file(self):
+        config = self.config(self.tables("ntfy", "pushover"))
+        (self.root / "linked").hardlink_to(self.root / "ntfy.token")
+        for name in ("ntfy.url", "ntfy.token", "pushover.token", "pushover.user", "linked"):
+            with self.subTest(name=name), self.assertRaises(Refusal) as refused:
+                refuse_outputs(config, {"--state-file": self.root / "observed.json", "--metrics-file": self.root / name})
+            self.assertEqual(refused.exception.reason, "OUTPUT_REFUSED")
+
+    def test_the_notification_state_cannot_replace_an_input(self):
+        config = self.config(self.tables("ntfy"))
+        self.record.parent.mkdir()
+        outputs = {"--state-file": self.root / "export" / "observed.json"}
+        refuse_outputs(config, outputs)
+        for target in (config.path, config.state.database, self.root / "ntfy.url"):
+            with self.subTest(target=target):
+                self.record.unlink(missing_ok=True)
+                self.record.symlink_to(target)
+                with self.assertRaises(Refusal) as refused:
+                    refuse_outputs(config, outputs)
+                self.assertEqual(refused.exception.reason, "OUTPUT_REFUSED")
 
     def test_an_invalid_table_is_refused(self):
         for tail in (

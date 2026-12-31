@@ -1431,12 +1431,17 @@ def refuse_outputs(config, outputs):
         for suffix in ("", "-wal", "-shm", "-journal", ".lock")
     ]
     if config.notify is not None:
-        inputs.append(Path(outputs["--state-file"]).parent / NOTIFY_STATE_FILE)
+        # The run replaces this file, so it must not be another name of an input either.
+        delivered = Path(outputs["--state-file"]).parent / NOTIFY_STATE_FILE
+        inputs += [path for files in config.notify.values() for path in files.values()]
+        if any(_same_file(delivered, other) for other in inputs):
+            raise Refusal("OUTPUT_REFUSED", f"{NOTIFY_STATE_FILE} beside --state-file is a file that the run reads")
+        inputs.append(delivered)
     for option, path in outputs.items():
         if os.path.isdir(os.path.realpath(path)):
             raise Refusal("OUTPUT_REFUSED", f"{option} is a directory")
         if any(_same_file(path, other) for other in inputs):
-            raise Refusal("OUTPUT_REFUSED", f"{option} is the configuration, a file of the ledger, or the configuration history")
+            raise Refusal("OUTPUT_REFUSED", f"{option} is the configuration, a file of the ledger, the configuration history, or a file of a notification channel")
     for (first, path), (second, other) in itertools.combinations(outputs.items(), 2):
         if _same_file(path, other):
             raise Refusal("OUTPUT_REFUSED", f"{first} and {second} name the same file")

@@ -167,6 +167,14 @@ class ExportUnitTests(unittest.TestCase):
         self.assertLessEqual(FIRST_READ_SECONDS + CONNECT_TIMEOUT_SECONDS + READ_TIMEOUT_SECONDS, 180)
         self.assertGreaterEqual(int(self.service["Service"]["timeoutstartsec"]), 180 + REPEATED_READ_SECONDS + 30)
 
+    def test_the_start_timeout_covers_the_notifications(self):
+        from ci_burst.config import _NOTIFY_KEYS
+        from ci_burst.export import REPEATED_READ_SECONDS
+        from ci_burst.notify import TIMEOUT_SECONDS
+
+        needed = 180 + REPEATED_READ_SECONDS + 30 + len(_NOTIFY_KEYS) * TIMEOUT_SECONDS
+        self.assertGreaterEqual(int(self.service["Service"]["timeoutstartsec"]), needed)
+
     def test_runs_the_export_command_read_only(self):
         self.assertIn("--read-only", self.exec_start)
         self.assertIn("export --config /etc/ci-burst/deployment.toml", self.exec_start)

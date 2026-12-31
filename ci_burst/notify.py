@@ -22,8 +22,9 @@ EVENTS = {
     "router_down": ("The router is not running.", "The router is running again."),
 }
 
-#: The wall-clock bound of one request, name resolution included.
-TIMEOUT_SECONDS = 5
+#: The wall-clock bound of one request, name resolution included. A run makes at most
+#: one for each channel; the start timeout of the shipped unit covers them all.
+TIMEOUT_SECONDS = 3
 
 PUSHOVER_URL = "https://api.pushover.net/1/messages.json"
 
@@ -54,7 +55,7 @@ def parse_record(content):
 
 
 def deliver(deployment, channels, states, delivered):
-    """Send each change to each channel once, and return ``(failures, delivered)``.
+    """Send each channel its changes in one message, and return ``(failures, delivered)``.
 
     ``states`` maps an event to ``True`` (active), ``False`` or ``None``. An
     unknown state is no change. ``delivered`` holds, for each channel, the events
@@ -64,16 +65,16 @@ def deliver(deployment, channels, states, delivered):
     failures, kept = [], {}
     for channel, files in channels.items():
         told = set(delivered.get(channel, ()))
-        for event, active in states.items():
-            if active is None or active == (event in told):
-                continue
-            sentence = EVENTS[event][0 if active else 1]
+        changed = {event for event, active in states.items() if active is not None and active != (event in told)}
+        if changed:
+            sentences = " ".join(EVENTS[event][0 if states[event] else 1] for event in states if event in changed)
+            started = any(states[event] for event in changed)
             try:
-                _send(channel, files, f"ci-burst {deployment}", f"{deployment}: {sentence}", active)
+                _send(channel, files, f"ci-burst {deployment}", f"{deployment}: {sentences}", started)
             except _Failed as failure:
                 failures.append({"channel": channel, "reason": str(failure)})
             else:
-                told ^= {event}
+                told ^= changed
         if told:
             kept[channel] = sorted(told)
     return failures, kept
@@ -104,19 +105,19 @@ def _address(path):
     raise _Failed("NOTIFY_URL_REFUSED")
 
 
-def _apprise(files, title, message, active):
-    body = {"title": title, "body": message, "type": "warning" if active else "success"}
+def _apprise(files, title, message, started):
+    body = {"title": title, "body": message, "type": "warning" if started else "success"}
     return _address(files["url_file"]), json.dumps(body).encode(), {"Content-Type": "application/json"}
 
 
-def _ntfy(files, title, message, active):  # noqa: ARG001
+def _ntfy(files, title, message, started):  # noqa: ARG001
     headers = {"Title": title, "Content-Type": "text/plain; charset=utf-8"}
     if "token_file" in files:
         headers["Authorization"] = f"Bearer {_word(files['token_file'])}"
     return _address(files["url_file"]), message.encode(), headers
 
 
-def _pushover(files, title, message, active):  # noqa: ARG001
+def _pushover(files, title, message, started):  # noqa: ARG001
     form = {"token": _word(files["token_file"]), "user": _word(files["user_file"]), "title": title, "message": message}
     return PUSHOVER_URL, urllib.parse.urlencode(form).encode(), {"Content-Type": "application/x-www-form-urlencoded"}
 
@@ -124,9 +125,9 @@ def _pushover(files, title, message, active):  # noqa: ARG001
 _CHANNELS = {"apprise": _apprise, "ntfy": _ntfy, "pushover": _pushover}
 
 
-def _send(channel, files, title, message, active):
+def _send(channel, files, title, message, started):
     """Make one request, or raise ``_Failed``. Any 2xx status is a delivery."""
-    url, body, headers = _CHANNELS[channel](files, title, message, active)
+    url, body, headers = _CHANNELS[channel](files, title, message, started)
     outcome = []
 
     def post():

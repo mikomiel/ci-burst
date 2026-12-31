@@ -82,7 +82,7 @@ When something is wrong, run `ci-burst explain` and open
 | [state.md](state.md) | the ledger, unresolved launch intents, ownership scope and tags |
 | [scheduling.md](scheduling.md) | identities, the scheduler, cleanup placement and rollback |
 | [observation.md](observation.md) | worker evidence, events, metrics, the fleet snapshot, [sample alerts](observation.md#sample-alerts) and the registration prune |
-| [notifications.md](notifications.md) | optional messages when the budget is used up or the router is down |
+| [notifications.md](notifications.md) | optional messages when the budget is used up, the router is down or a watched type is cheaper |
 | [troubleshooting.md](troubleshooting.md) | symptoms, status and cleanup results, unresolved launches, the futile launch hold |
 
 [deployment.md](deployment.md) sequences an installation, and

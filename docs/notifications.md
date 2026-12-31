@@ -12,14 +12,29 @@ sends; the controller never does.
 | --- | --- | --- |
 | Budget used up | the remaining allowance is below the reservation of one launch, so [admission](admission.md) allows none | `The launch budget is used up.` and `The launch budget allows a launch again.` |
 | Router down | [the configured router](router.md) is not running; only with `aws.router_instance_id` | `The router is not running.` and `The router is running again.` |
+| Cheaper type | at least one [watched type](configuration.md#watch-a-type) is cheaper than every listed type by `aws.watch_saving_percent`; only with `aws.watch_instance_types` | `A watched instance type is cheaper than every listed type by the set percentage: <types>.` and `No watched instance type is cheaper than every listed type by the set percentage now.` |
 
 Each run compares the current state with the last state that it saved as delivered for the channel,
 and sends one message when they differ. Changes in the same run share one message. When a run cannot
 read a value, the state is unknown: nothing changes and nothing is sent. The budget event follows the current
 commitment, so it can end when a running worker ends below its reserved cost, and start again later.
 
+The cheaper type state is unknown when the price read fails or a listed type has no current price.
+A watched type without a current price does not count as cheaper, so the event can end then.
+Without a watch list the state is unknown too. An active event stays saved, and the next watch list
+continues from it.
+The start message names the types that are cheaper in that run. A change of these types while the
+event stays active sends nothing;
+[`ci_burst_cheaper_type_available`](observation.md#spot-prices-of-watched-types) shows the current ones.
+
+Each `export` run reads the prices, with the shipped timer about once a minute. There is no
+hysteresis: each run that sees the price on the other side of the limit sends a message. A price
+that moves around the limit can therefore send a start and an end again and again. To stop this,
+set another `aws.watch_saving_percent`, so that the limit is away from the price.
+
 The message starts with the `deployment` name, and the title is `ci-burst <deployment>`. It holds
-no amount, repository name, address or identifier.
+no amount, repository name, address or identifier. The only configured values in it are the
+deployment name and the names of the cheaper instance types.
 
 ## Set up a channel
 

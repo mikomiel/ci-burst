@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 from ci_burst import notify
+from ci_burst.aws import SpotQuote
 from ci_burst.config import load
 from ci_burst.errors import ConfigRefusal, Refusal
 from ci_burst.export import Exporter, _config_snapshot, refuse_outputs
@@ -92,8 +93,9 @@ class NotifyCase(unittest.TestCase):
         }
         return {name: tables[name] for name in channels}
 
-    def config(self, tables, router=True):
-        extra = {"aws": {"router_instance_id": ROUTER}} if router else {}
+    def config(self, tables, router=True, types=None):
+        aws = {"router_instance_id": ROUTER} if router else {}
+        extra = {"aws": aws | (types or {})}
         path = write_config(self.root, config=extra)
         text = path.read_text()
         for channel, files in tables.items():
@@ -101,12 +103,15 @@ class NotifyCase(unittest.TestCase):
         path.write_text(text)
         return load(path)
 
-    def run_export(self, config, *, router="running", committed=0):
+    def run_export(self, config, *, router="running", committed=0, prices=None):
         instances = [] if router is None else [instance(ROUTER, router)]
         aws = FakeAws()
         aws.instances = lambda identifiers, **_: instances
         if router == "unreadable":
             aws.instances = mock.Mock(side_effect=OSError("unreadable"))
+        # ``prices`` maps an instance type to its price; ``None`` is a price read that fails.
+        quotes = [SpotQuote(micros, NOW, "", name, "eu-central-1a", NOW) for name, micros in (prices or {}).items()]
+        aws.spot_quotes = mock.Mock(return_value=quotes, side_effect=OSError("unreadable") if prices is None else None)
         ledger = Ledger()
         ledger.committed = committed
         if committed is None:
@@ -312,6 +317,54 @@ class ChangeTests(NotifyCase):
         self.record.mkdir(parents=True)
         result = self.run_export(config, router="stopped")
         self.assertEqual((result["decision"], result["notes"].count("notify_failed")), ("reported", 1))
+
+
+class CheaperTypeTests(NotifyCase):
+    TYPES = {"instance_types": ["m8g.xlarge"], "watch_instance_types": ["m7g.xlarge", "m6g.xlarge"]}
+    START = "test-deployment: A watched instance type is cheaper than every listed type by the set percentage: "
+    END = "test-deployment: No watched instance type is cheaper than every listed type by the set percentage now."
+
+    def prices(self, m7g, m6g=20_000):
+        return {"m8g.xlarge": 20_000, "m7g.xlarge": m7g, "m6g.xlarge": m6g}
+
+    def test_one_message_at_the_start_and_one_at_the_end(self):
+        config = self.config(self.tables("ntfy"), router=False, types=self.TYPES)
+        self.run_export(config, prices=self.prices(20_000))
+        self.assertEqual(self.messages(), [])
+        self.run_export(config, prices=self.prices(19_000))
+        self.assertEqual(self.messages(), [self.START + "m7g.xlarge."])
+        # Another type joins while the event is active.
+        self.run_export(config, prices=self.prices(19_000, 18_000))
+        self.assertEqual(self.messages(), [])
+        self.run_export(config, prices=self.prices(20_000))
+        self.assertEqual(self.messages(), [self.END])
+
+    def test_the_start_names_every_cheaper_type(self):
+        config = self.config(self.tables("ntfy"), router=False, types=self.TYPES)
+        self.run_export(config, prices=self.prices(19_000, 18_000))
+        self.assertEqual(self.messages(), [self.START + "m7g.xlarge, m6g.xlarge."])
+
+    def test_unknown_prices_change_nothing(self):
+        config = self.config(self.tables("ntfy"), router=False, types=self.TYPES)
+        self.run_export(config, prices=self.prices(19_000))
+        self.messages()
+        for prices in (None, {"m7g.xlarge": 20_000}):
+            with self.subTest(prices=prices):
+                self.run_export(config, prices=prices)
+                self.assertEqual(self.messages(), [])
+                self.assertEqual(json.loads(self.record.read_text()), {"ntfy": ["cheaper_type"]})
+
+    def test_a_missing_watched_price_ends_the_event(self):
+        config = self.config(self.tables("ntfy"), router=False, types=self.TYPES)
+        self.run_export(config, prices=self.prices(19_000))
+        self.messages()
+        self.run_export(config, prices={"m8g.xlarge": 20_000, "m6g.xlarge": 20_000})
+        self.assertEqual(self.messages(), [self.END])
+
+    def test_without_a_watch_list_nothing_is_sent(self):
+        config = self.config(self.tables("ntfy"), router=False)
+        self.run_export(config, prices=self.prices(1))
+        self.assertEqual(self.messages(), [])
 
 
 class ConfigurationTests(NotifyCase):

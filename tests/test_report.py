@@ -474,6 +474,21 @@ class PageTests(ReportCase):
     def test_the_page_says_how_it_ages(self):
         self.assertRegex(self.render().text, r"more than 15 minutes ago.*old")
 
+    def test_a_change_of_the_price_preference_is_shown_in_both_directions(self):
+        types = {"instance_types": ["m8g.xlarge", "r8g.xlarge"]}
+        self.record(NOW - 200, aws=types)
+        self.record(NOW - 100, aws=types | {"prefer_cheaper_by_percent": 5})
+        self.record(NOW, aws=types)
+        built = self.build()
+        history = built["history"]
+        self.assertEqual(
+            [(change["setting"], change["old"], change["new"]) for change in history["changes"]],
+            [("aws.prefer_cheaper_by_percent", 5, 0), ("aws.prefer_cheaper_by_percent", 0, 5)],
+        )
+        self.assertTrue(history["current_settings_recorded"])
+        self.assertEqual(history["damaged_lines"], 0)
+        self.assertEqual(built["settings"]["aws.prefer_cheaper_by_percent"], 0)
+
     def test_each_setting_has_its_value_and_a_sentence(self):
         self.configure(
             controller={"max_instances": 6, "min_queue_wait_seconds": 45}, budget={"allowance": "42.50"},

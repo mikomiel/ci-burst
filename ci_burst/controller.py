@@ -836,6 +836,34 @@ class Controller:
                 plans.append(CandidatePlan(candidate, instance_type, template, quote, reason, refusal))
         return plans
 
+    def _prefer_cheaper(self, plans, decision):
+        """Move the pools of a clearly cheaper listed type to the front.
+
+        The price of a type is the lowest one among its eligible pools, and the
+        reference is the first listed type that has one. A move is named in
+        ``decision``; every other pool keeps its place.
+        """
+        percent = self.config.aws.prefer_cheaper_by_percent
+        if not percent:
+            return plans
+        lowest = {}
+        for name in self.config.aws.instance_types:
+            prices = [plan.quote.price_micros for plan in plans if plan.eligible and plan.instance_type == name]
+            if prices:
+                lowest[name] = min(prices)
+        priced = list(lowest)
+        cheaper = [name for name in priced[1:] if lowest[name] * 100 <= lowest[priced[0]] * (100 - percent)]
+        if not cheaper:
+            return plans
+        moved = min(cheaper, key=lowest.get)
+        decision["price_preference"] = {
+            "instance_type": moved,
+            "price": format_money(lowest[moved]),
+            "reference_instance_type": priced[0],
+            "reference_price": format_money(lowest[priced[0]]),
+        }
+        return sorted(plans, key=lambda plan: plan.instance_type != moved)
+
     def _recent_launches(self, slot, aged_at):
         """Count the launches that each still cover one waiting job.
 
@@ -1009,7 +1037,7 @@ class Controller:
                 judged.append(replace(plan, reason="spot_price_above_cap"))
             else:
                 judged.append(plan)
-        plans = judged
+        plans = self._prefer_cheaper(judged, decision)
         decision["candidates"] = [plan.as_dict() for plan in plans]
         eligible = [plan for plan in plans if plan.eligible]
         if not eligible:

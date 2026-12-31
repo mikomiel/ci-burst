@@ -75,9 +75,9 @@ npm run check:spec
   tests, `.github/`, `scripts/`, `deploy/`, the licence and the dependency
   files. Do not narrow that boundary to unblock a pull request.
 - A source change does not authorize a release tag. A maintainer merges the
-  release pull request to authorize the tag, the controller image and the GitHub
-  Release. Neither authorizes a package, a warm worker image, a deployment, a
-  cloud resource, a credential or an IAM change. [Worker image
+  release pull request to authorize the tag, the controller image, the Python
+  package and the GitHub Release. Neither authorizes a warm worker image, a
+  deployment, a cloud resource, a credential or an IAM change. [Worker image
   refresh](#worker-image-refresh) is the one standing exception.
 
 ## Worker image refresh

@@ -38,6 +38,9 @@ class StubTransport:
             raise self.error
         return self.body
 
+    def get_with_headers(self, url, headers):
+        return self.get(url, headers), {"x-total-count": "0"}
+
 
 def fixture(name):
     return (FIXTURES / name).read_bytes()
@@ -603,9 +606,76 @@ class ObserverTests(unittest.TestCase):
             ),
         )
         ((url, headers),) = transport.calls
-        self.assertEqual(url, ForgejoObserver(self.config).runners_endpoint())
+        self.assertEqual(url.partition("?")[0], ForgejoObserver(self.config).runners_endpoint())
         self.assertEqual(headers["Authorization"], "token queue-secret")
         self.assertEqual(self.registrations([])[0], ())
+
+    def paged(self, pages, total=None, refuse=None):
+        """An observer of a server that answers with these pages, then with empty ones."""
+        transport = StubTransport()
+
+        def answer(url, headers):
+            transport.calls.append(url)
+            page = int(urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["page"][0])
+            if page == refuse:
+                raise ObservationRefusal("FORGEJO_UNEXPECTED_STATUS", "HTTP 500")
+            body = pages[page - 1] if page <= len(pages) else []
+            return json.dumps(body).encode(), {} if total is None else {"x-total-count": str(total)}
+
+        transport.get_with_headers = answer
+        return ForgejoObserver(self.config, transport=transport, environ={"CI_BURST_TEST_TOKEN": "x"}), transport
+
+    def test_every_page_of_the_runner_list_is_read(self):
+        rows = [listed(number, status="idle" if number < 40 else "offline") for number in range(1, 66)]
+        pages = [rows[:30], rows[30:60], rows[60:]]
+        for total, requests in ((65, 3), (None, 4)):
+            with self.subTest(total=total):
+                observer, transport = self.paged(pages, total)
+                self.assertEqual([row.id for row in observer.registrations()], list(range(1, 66)))
+                self.assertEqual(len(transport.calls), requests)
+                counts = observer.runners()
+                self.assertEqual((counts.total, counts.active, counts.offline), (65, 39, 26))
+
+    def test_a_runner_that_moves_to_the_next_page_counts_once(self):
+        observer, _ = self.paged([[listed(1), listed(2)], [listed(2), listed(3)]], total=3)
+        self.assertEqual([row.id for row in observer.registrations()], [1, 2, 3])
+
+    def test_a_page_of_known_runners_does_not_end_the_list(self):
+        for total in (3, None):
+            with self.subTest(total=total):
+                observer, _ = self.paged([[listed(1), listed(2)], [listed(1), listed(2)], [listed(3)]], total)
+                self.assertEqual([row.id for row in observer.registrations()], [1, 2, 3])
+
+    def test_a_runner_that_moved_to_a_page_already_read_is_found_on_the_next_round(self):
+        first, second = [listed(1), listed(2)], [listed(2)]
+        observer, transport = self.paged([first, second], total=3)
+        read = transport.get_with_headers
+
+        def answer(url, headers):
+            if len(transport.calls) == 3:
+                first[:] = [listed(3), listed(1)]
+            return read(url, headers)
+
+        transport.get_with_headers = answer
+        self.assertEqual([row.id for row in observer.registrations()], [1, 2, 3])
+        self.assertEqual(len(transport.calls), 4)
+
+    def test_a_list_that_ends_after_the_time_limit_is_refused(self):
+        for pages, total in (([[listed(1)]], 1), ([], None)):
+            with self.subTest(total=total), mock.patch("ci_burst.forgejo.time.monotonic", side_effect=[0.0, 1000.0]):
+                with self.assertRaises(ObservationRefusal) as raised:
+                    self.paged(pages, total)[0].registrations()
+                self.assertEqual(raised.exception.reason, "FORGEJO_UNAVAILABLE")
+
+    def test_an_incomplete_runner_list_is_refused(self):
+        pages = [[listed(1)], [listed(2)]]
+        with self.assertRaises(ObservationRefusal) as raised:
+            self.paged(pages, total=2, refuse=2)[0].registrations()
+        self.assertEqual(raised.exception.reason, "FORGEJO_UNEXPECTED_STATUS")
+        with mock.patch("ci_burst.forgejo.time.monotonic", side_effect=[0.0, 1000.0]):
+            with self.assertRaises(ObservationRefusal) as raised:
+                self.paged(pages, total=2)[0].runners()
+        self.assertEqual(raised.exception.reason, "FORGEJO_UNAVAILABLE")
 
     def test_a_registration_that_never_sent_its_labels_stays_in_the_prune_list(self):
         rows, _ = self.registrations([listed(1), listed(2, labels=None)])

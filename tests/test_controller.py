@@ -576,7 +576,9 @@ class ApplyTests(ControllerCase):
         observation = replace(observation_demand(), running=2)
         runners = ForgejoObserver(
             self.config,
-            transport=SimpleNamespace(get=lambda url, headers: RUNNERS_ALL_STATUSES.read_bytes()),
+            transport=SimpleNamespace(
+                get_with_headers=lambda url, headers: (RUNNERS_ALL_STATUSES.read_bytes(), {"x-total-count": "4"})
+            ),
             environ={"CI_BURST_TEST_TOKEN": "secret-token"},
         )
         observer = FakeObserver(observation)

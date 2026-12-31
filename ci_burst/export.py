@@ -1047,11 +1047,14 @@ class Exporter:
             remaining = summary.remaining_micros
             # The controller's admission arithmetic: no worst-case launch fits in what remains.
             used_up = None if remaining is None else remaining < CostModel.from_config(self.config).per_launch_micros()
+            cheaper = summary.cheaper_types
             states = {
                 "budget_used_up": used_up,
                 "router_down": None if summary.router_running is None else not summary.router_running,
+                "cheaper_type": None if cheaper is None else bool(cheaper),
             }
-            failures, kept = notify.deliver(self.config.deployment, self.config.notify, states, delivered)
+            types = ", ".join(entry["instance_type"] for entry in cheaper or ())
+            failures, kept = notify.deliver(self.config.deployment, self.config.notify, states, delivered, types)
             for failure in failures:
                 print(f"export: notification by {failure['channel']} failed: {failure['reason']}", file=sys.stderr)
             if kept != delivered:

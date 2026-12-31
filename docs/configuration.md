@@ -260,7 +260,8 @@ ninth name is refused with `INSTANCE_TYPES_INVALID`, the other cases with
 Each `export` run reads the prices once, so the export timer is the interval.
 A watched type counts as cheaper when its lowest price over the configured zones
 is at least that many percent below the lowest price of the listed types.
-[Observation](observation.md#spot-prices-of-watched-types) has the metrics.
+[Observation](observation.md#spot-prices-of-watched-types) has the metrics, and
+[notifications](notifications.md#events) can send a message.
 
 Before you move a watched type to `aws.instance_types`, check its vCPU count,
 memory and architecture against the [instance type rule](#instance-type-rule),

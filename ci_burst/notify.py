@@ -20,6 +20,10 @@ from .forgejo import _read_token_file
 EVENTS = {
     "budget_used_up": ("The launch budget is used up.", "The launch budget allows a launch again."),
     "router_down": ("The router is not running.", "The router is running again."),
+    "cheaper_type": (
+        "A watched instance type is cheaper than every listed type by the set percentage: {types}.",
+        "No watched instance type is cheaper than every listed type by the set percentage now.",
+    ),
 }
 
 #: The longest wait for one request, name resolution included. A run makes at most
@@ -54,13 +58,14 @@ def parse_record(content):
     return {}
 
 
-def deliver(deployment, channels, states, delivered):
+def deliver(deployment, channels, states, delivered, types=""):
     """Send each channel its changes in one message, and return ``(failures, delivered)``.
 
     ``states`` maps an event to ``True`` (active), ``False`` or ``None``. An
     unknown state is no change. ``delivered`` holds, for each channel, the events
     whose start that channel got and whose end it did not get yet. A failed
-    message changes nothing there, so the next run compares again.
+    message changes nothing there, so the next run compares again. ``types`` names
+    the cheaper instance types in the start sentence of ``cheaper_type``.
     """
     failures, kept = [], {}
     for channel, files in channels.items():
@@ -68,6 +73,7 @@ def deliver(deployment, channels, states, delivered):
         changed = {event for event, active in states.items() if active is not None and active != (event in told)}
         if changed:
             sentences = " ".join(EVENTS[event][0 if states[event] else 1] for event in states if event in changed)
+            sentences = sentences.replace("{types}", types)
             started = any(states[event] for event in changed)
             try:
                 _send(channel, files, f"ci-burst {deployment}", f"{deployment}: {sentences}", started)

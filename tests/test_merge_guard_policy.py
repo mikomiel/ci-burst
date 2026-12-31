@@ -97,6 +97,7 @@ INTENDED = {
         ],
         "dependency_update_exemption": False,
     },
+    "advance": {"enabled": True, "include_sensitive": True},
 }
 
 

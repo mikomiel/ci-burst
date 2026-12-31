@@ -348,16 +348,28 @@ class ConfigurationTests(NotifyCase):
         outputs = {"--state-file": self.root / "export" / "observed.json"}
         refuse_outputs(config, outputs)
         Path(config.state.database).touch()
-        for name in ("notify.json", "config-history.ndjson"):
-            beside = self.record.with_name(name)
-            for target in (config.path, config.state.database, self.root / "ntfy.url"):
-                for link in (beside.symlink_to, beside.hardlink_to):
-                    with self.subTest(name=name, target=target, link=link.__name__):
-                        link(target)
-                        with self.assertRaises(Refusal) as refused:
-                            refuse_outputs(config, outputs)
-                        self.assertEqual(refused.exception.reason, "OUTPUT_REFUSED")
-                    beside.unlink()
+        record, history = (self.record.with_name(name) for name in ("notify.json", "config-history.ndjson"))
+        targets = (config.path, config.state.database, self.root / "ntfy.url")
+        links = [(link, target) for link in (record.symlink_to, record.hardlink_to) for target in targets]
+        for link, target in [*links, (history.hardlink_to, self.root / "ntfy.url")]:
+            with self.subTest(link=link.__name__, target=target):
+                link(target)
+                with self.assertRaises(Refusal) as refused:
+                    refuse_outputs(config, outputs)
+                self.assertEqual(refused.exception.reason, "OUTPUT_REFUSED")
+            record.unlink(missing_ok=True)
+            history.unlink(missing_ok=True)
+
+    def test_a_link_at_the_history_path_does_not_stop_the_run(self):
+        self.record.parent.mkdir()
+        history = self.record.with_name("config-history.ndjson")
+        outputs = {"--state-file": self.root / "export" / "observed.json"}
+        for config in (self.config({}), self.config(self.tables("ntfy"))):
+            for target in (config.path, self.root / "ntfy.url"):
+                with self.subTest(notify=config.notify is not None, target=target):
+                    history.symlink_to(target)
+                    refuse_outputs(config, outputs)
+                history.unlink()
 
     def test_an_invalid_table_is_refused(self):
         for tail in (

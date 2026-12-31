@@ -22,7 +22,7 @@ EVENTS = {
     "router_down": ("The router is not running.", "The router is running again."),
 }
 
-#: The wall-clock bound of one request, name resolution included. A run makes at most
+#: The longest wait for one request, name resolution included. A run makes at most
 #: one for each channel; the start timeout of the shipped unit covers them all.
 TIMEOUT_SECONDS = 3
 
@@ -142,7 +142,7 @@ def _send(channel, files, title, message, started):
             timed_out = isinstance(getattr(error, "reason", error), TimeoutError)
             outcome.append("NOTIFY_TIMEOUT" if timed_out else "NOTIFY_UNAVAILABLE")
 
-    # The socket timeout bounds each operation only, so a daemon thread bounds the whole request.
+    # The socket timeout bounds each operation only, so a daemon thread bounds the wait.
     sender = threading.Thread(target=post, name="ci-burst-notify", daemon=True)
     sender.start()
     sender.join(TIMEOUT_SECONDS)

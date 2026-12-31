@@ -63,7 +63,7 @@ An address must use `https`, without user information. A redirect is refused. Th
 
 ## Delivery and failures
 
-A request has 3 seconds, and each run tries each channel at most once. Any `2xx` status is
+A run waits at most 3 seconds for a request, and each run tries each channel at most once. Any `2xx` status is
 a delivery. What each channel got is kept in `notify.json` beside the observation record. The next
 run makes the same comparison, so a channel that failed gets the message while the state still
 differs, and the other channels get no repeat.

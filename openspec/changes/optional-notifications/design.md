@@ -12,7 +12,7 @@ holds the lock of its state directory.
 - The delivered events of each channel are in `notify.json`, not in `observed.json`: the record is
   saved before a message goes out, is validated field by field and dates the launch hold.
 - Addresses are secrets and come from files, under the checks of a Forgejo token file.
-- A daemon thread bounds each request to 3 seconds by the wall clock, because the socket timeout
+- A run waits at most 3 seconds for a request, which runs in a daemon thread: the socket timeout
   does not cover name resolution or a slow answer.
 - The configuration digest omits an absent `notify`, so an update records no change.
 

@@ -1475,20 +1475,20 @@ def refuse_outputs(config, outputs):
     The directory of the ledger is not refused: the shipped unit writes there.
     """
     database = config.state.database
-    inputs = [config.path] + [
+    history = Path(outputs["--state-file"]).parent / CONFIG_HISTORY_FILE
+    inputs = [config.path, history] + [
         Path(f"{name}{suffix}")
         for name in (database, os.path.realpath(database))
         for suffix in ("", "-wal", "-shm", "-journal", ".lock")
     ]
-    beside = [Path(outputs["--state-file"]).parent / CONFIG_HISTORY_FILE]
     if config.notify is not None:
-        inputs += [path for files in config.notify.values() for path in files.values()]
-        beside.append(Path(outputs["--state-file"]).parent / NOTIFY_STATE_FILE)
-    # The run replaces these files, so none of them may be another name of an input.
-    for path in beside:
-        if any(_same_file(path, other) for other in inputs):
-            raise Refusal("OUTPUT_REFUSED", f"{path.name} beside --state-file is a file that the run reads")
-    inputs += beside
+        channel_files = [path for files in config.notify.values() for path in files.values()]
+        record = history.with_name(NOTIFY_STATE_FILE)
+        # The run replaces both files. A symbolic link at the history path only causes ``config_history_failed``.
+        for path, others in ((record, inputs + channel_files), (history, [] if history.is_symlink() else channel_files)):
+            if any(_same_file(path, other) for other in others):
+                raise Refusal("OUTPUT_REFUSED", f"{path.name} beside --state-file is a file that the run reads")
+        inputs += [*channel_files, record]
     for option, path in outputs.items():
         if os.path.isdir(os.path.realpath(path)):
             raise Refusal("OUTPUT_REFUSED", f"{option} is a directory")

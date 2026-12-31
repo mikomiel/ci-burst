@@ -19,7 +19,7 @@ Only `export` MUST send, after it published its files. It MUST report `budget_us
 - **THEN** that channel gets one message of the end
 
 ### Requirement: A failed channel affects neither the run nor other channels
-A request MUST end within 3 seconds, with at most one for each channel in a run. A failure MUST NOT change the exit status or the published files, and MUST be reported as channel and reason code only. Delivery is best effort: a later run MUST compare again with the last saved delivered state, so a message MAY repeat, and a start or an end MAY be omitted when the state changed back. Damaged state MUST count as empty.
+A run MUST wait at most 3 seconds for a request, with at most one for each channel. A failure MUST NOT change the exit status or the published files, and MUST be reported as channel and reason code only. Delivery is best effort: a later run MUST compare again with the last saved delivered state, so a message MAY repeat, and a start or an end MAY be omitted when the state changed back. Damaged state MUST count as empty.
 
 #### Scenario: One of two channels answers with an error
 - **WHEN** one channel fails and the other succeeds, and the next run sees the same state

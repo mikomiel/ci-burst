@@ -868,6 +868,10 @@ class RunSummary:
     fleet_stale: bool = False
     apply_pass: dict | None = None
     router_running: bool | None = None
+    #: The prices of the listed and watched types; empty without a watch list or a price read.
+    spot_prices: list = field(default_factory=list)
+    #: The watched types that are cheaper enough, with their price and the reference price. ``None`` when not known.
+    cheaper_types: list | None = None
     pause: Pause | None = None
     notes: list = field(default_factory=list)
     duration: float = 0.0
@@ -978,6 +982,7 @@ class Exporter:
         phase_started = self.monotonic()
         # Inside the time of the first reads, so it does not make the longest run longer.
         self._read_router(summary)
+        self._read_prices(summary)
         for item in reading:
             if self.monotonic() - phase_started >= FIRST_READ_SECONDS:
                 break
@@ -1128,6 +1133,33 @@ class Exporter:
             print(f"export: router read failed: {reason}", file=sys.stderr)
             summary.notes.append("router_state_omitted")
 
+    def _read_prices(self, summary):
+        """Read the price of the listed and watched types once. A failed read leaves no price and a note."""
+        settings = self.config.aws
+        if not settings.watch_instance_types:
+            return
+        try:
+            quotes = self.aws.spot_quotes(
+                settings.instance_types + settings.watch_instance_types,
+                [candidate.availability_zone for candidate in settings.zones],
+                deadline=self.clock() + FIRST_READ_SECONDS,
+            )
+            summary.spot_prices = [
+                {
+                    "instance_type": quote.instance_type,
+                    "availability_zone": quote.availability_zone,
+                    "use": "listed" if quote.instance_type in settings.instance_types else "watched",
+                    "price_micros": quote.price_micros,
+                }
+                for quote in quotes
+                if self.clock() - quote.observed_at <= settings.price_max_age_seconds
+            ]
+            summary.cheaper_types = _cheaper_types(summary.spot_prices, settings.watch_saving_percent)
+        except Exception as error:  # noqa: BLE001 - auxiliary evidence, never the run
+            reason = error.reason if isinstance(error, Refusal) else type(error).__name__
+            print(f"export: spot price read failed: {reason}", file=sys.stderr)
+            summary.notes.append("spot_prices_omitted")
+
     def _read_ledger(self, summary, now):
         """Attach budget series when the ledger can be read read-only."""
         ledger = self._ledger
@@ -1190,6 +1222,22 @@ class Exporter:
                     ledger.close()
                 except Exception:  # noqa: BLE001 - closing twice is harmless
                     pass
+
+
+def _cheaper_types(prices, percent):
+    """Compare the lowest price of each watched type with the lowest listed price; ``None`` without the latter."""
+    lowest = {}
+    for price in prices:
+        key = price["use"], price["instance_type"]
+        lowest[key] = min(price["price_micros"], lowest.get(key, price["price_micros"]))
+    reference = min((micros for (use, _), micros in lowest.items() if use == "listed"), default=None)
+    if reference is None:
+        return None
+    return [
+        {"instance_type": instance_type, "price_micros": micros, "reference_price_micros": reference}
+        for (use, instance_type), micros in lowest.items()
+        if use == "watched" and micros * 100 <= reference * (100 - percent)
+    ]
 
 
 def _apply_pass(row):
@@ -1449,6 +1497,11 @@ def _config_snapshot(config):
     prefer_cheaper = rest["aws"].pop("prefer_cheaper_by_percent")
     if prefer_cheaper:
         snapshot["aws.prefer_cheaper_by_percent"] = prefer_cheaper
+    watched = rest["aws"].pop("watch_instance_types")
+    watch_saving = rest["aws"].pop("watch_saving_percent")
+    if watched:
+        snapshot["aws.watch_instance_types"] = list(watched)
+        snapshot["aws.watch_saving_percent"] = watch_saving
     others = json.dumps(rest, sort_keys=True, default=str).encode("utf-8")
     snapshot["other_settings_sha256"] = hashlib.sha256(others).hexdigest()
     return snapshot
@@ -1761,6 +1814,23 @@ def render_metrics(summary, now, console_reads_total):
             "gauge",
             "1 while the provider reports the configured router as running, else 0; absent when that is not known.",
             [({}, int(summary.router_running))],
+        )
+    if summary.spot_prices:
+        emit(
+            "ci_burst_spot_price_micros",
+            "gauge",
+            "Spot price of one hour of a listed or watched instance type, in micros.",
+            [({key: price[key] for key in ("instance_type", "availability_zone", "use")}, price["price_micros"])
+             for price in summary.spot_prices],
+        )
+    watched = dict.fromkeys(price["instance_type"] for price in summary.spot_prices if price["use"] == "watched")
+    if summary.cheaper_types is not None and watched:
+        cheaper = {entry["instance_type"] for entry in summary.cheaper_types}
+        emit(
+            "ci_burst_cheaper_type_available",
+            "gauge",
+            "1 while a watched type, which is never launched, is cheaper than every listed type by the set percentage.",
+            [({"instance_type": instance_type}, int(instance_type in cheaper)) for instance_type in watched],
         )
     emit(
         "ci_burst_pause_active",

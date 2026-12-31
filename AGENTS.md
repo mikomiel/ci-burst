@@ -49,6 +49,8 @@ npm run check:spec
 
 ## Working contract
 
+- Before a design change, read `docs/decisions/`. If the task conflicts with an active
+  entry, stop and ask the maintainer.
 - Use a task branch and one focused pull request. Keep one writer per branch
   and worktree. Preserve unrelated work.
 - An agent may read the operator panel and run a settings preview. Applying a

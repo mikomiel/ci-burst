@@ -13,6 +13,7 @@ validated against synthetic fixtures.
 
 import os
 import stat
+import time
 import urllib.parse
 
 from .errors import ObservationRefusal
@@ -126,14 +127,35 @@ class ForgejoObserver:
         The caller must treat a refusal as unavailable fleet evidence, not as
         an admission refusal: the queue remains the only gate on launching.
         """
-        body = self._transport.get(self.runners_endpoint(), self._headers(self._token()))
-        records = _parse_runners(body)
-        return _reduce_runners(records)
+        return _reduce_runners(self._runner_records())
 
     def registrations(self):
         """The ``runners`` list with identities; a record without a usable id or uuid, or a repeated id, refuses it."""
-        body = self._transport.get(self.runners_endpoint(), self._headers(self._token()))
-        return _parse_registrations(body)
+        return _parse_registrations(self._runner_records())
+
+    def _runner_records(self):
+        """Every page of the list, ordered by the server by the last contact of each runner.
+
+        A runner can therefore move between pages during the read. An id that an earlier page
+        held is skipped, and while the list is shorter than the server's total, the pages are
+        read again. A list that takes longer than one request may take is refused, so a part
+        of it is never taken for all of it.
+        """
+        headers, started = self._headers(self._token()), time.monotonic()
+        records, identifiers, page = [], set(), 1
+        while True:
+            query = urllib.parse.urlencode({"page": page, "limit": RUNNERS_PER_PAGE})
+            body, answer = self._transport.get_with_headers(f"{self.runners_endpoint()}?{query}", headers)
+            rows = _parse_runners(body)
+            if time.monotonic() - started >= self._config.forgejo.timeout_seconds:
+                raise ObservationRefusal("FORGEJO_UNAVAILABLE", "the runner list took too long")
+            new = [row for row in rows if _identifier(row) not in identifiers]
+            records += new
+            identifiers.update(identifier for identifier in map(_identifier, new) if identifier is not None)
+            total = answer.get("x-total-count", "")
+            if len(records) >= int(total) if total.isdecimal() else not rows:
+                return records
+            page = page + 1 if rows else 1
 
     def _worker_label_names(self):
         names = set()
@@ -145,6 +167,9 @@ class ForgejoObserver:
 
 #: The details of an unexpected status that say the token may not do this.
 _FORBIDDEN_DETAILS = frozenset({"HTTP 401", "HTTP 403"})
+
+#: The entries that one request for the runner list asks for. The server can answer with fewer.
+RUNNERS_PER_PAGE = 50
 
 #: A token file is read whole; anything above this bound is refused before its content.
 MAX_TOKEN_FILE_BYTES = 4096
@@ -371,8 +396,14 @@ def _registration(record, index):
     return Registration(runner_id, uuid, record["name"], status, ephemeral)
 
 
-def _parse_registrations(body):
-    registrations = tuple(_registration(record, index) for index, record in enumerate(_parse_runners(body)))
+def _identifier(record):
+    """The usable id of a list entry, or ``None``; ``_registration`` judges the entry itself."""
+    value = record.get("id") if isinstance(record, dict) else None
+    return value if type(value) is int else None
+
+
+def _parse_registrations(records):
+    registrations = tuple(_registration(record, index) for index, record in enumerate(records))
     if len({registration.id for registration in registrations}) != len(registrations):
         raise ObservationRefusal("FORGEJO_RUNNERS_UNEXPECTED_SHAPE", "a registration id appears twice")
     return registrations

@@ -718,5 +718,23 @@ class CommandTests(ReportCase):
         self.assertLess(abs(time.time() - report._seconds(made)), 60)
 
 
+class WatchedTypeReportTests(ReportCase):
+    def test_the_watch_settings_are_shown_and_recorded_only_when_set(self):
+        types = {"instance_types": ["m8g.xlarge"]}
+        self.record(NOW - 100, aws=types)
+        self.assertNotIn("aws.watch_", self.history.read_text())
+        self.record(NOW, aws=types | {"watch_instance_types": ["m6g.xlarge"], "watch_saving_percent": 7})
+        built = self.build()
+        self.assertEqual(built["history"]["damaged_lines"], 0)
+        self.assertTrue(built["history"]["current_settings_recorded"])
+        self.assertEqual(
+            [(change["setting"], change["old"], change["new"]) for change in built["history"]["changes"]],
+            [("aws.watch_instance_types", [], ["m6g.xlarge"]), ("aws.watch_saving_percent", 5, 7)],
+        )
+        self.assertEqual(built["settings"]["aws.watch_instance_types"], ["m6g.xlarge"])
+        self.assertEqual(built["settings"]["aws.watch_saving_percent"], 7)
+        self.assertIn("none &rarr; m6g.xlarge", report.render_html(built))
+
+
 if __name__ == "__main__":
     unittest.main()

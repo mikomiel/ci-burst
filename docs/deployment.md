@@ -303,6 +303,10 @@ instance_types = ["m8g.xlarge", "m7g.xlarge"]
 # Optional, 0..99, default 0. A listed type this many percent cheaper than the
 # first goes first; needs at least two types.
 prefer_cheaper_by_percent = 0
+# Optional, at most eight types that are no candidates of a new launch; export
+# reports when one is cheaper. See docs/configuration.md "Watch a type".
+# watch_instance_types = ["m6g.xlarge"]
+# watch_saving_percent = 5
 max_spot_price = "0.1200"
 max_lifetime_seconds = 3600
 profile = "default"

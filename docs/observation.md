@@ -479,6 +479,29 @@ The value 1 does not prove that a worker has a path out: the forwarding or the t
 can fail on a running instance. The instance id is not in the series, the events or
 the panel.
 
+## Spot prices of watched types
+
+With [`aws.watch_instance_types`](configuration.md#watch-a-type), each `export` run reads
+the Spot prices of the listed and watched types in one `ec2:DescribeSpotPriceHistory`
+request (more pages only when the answer is long).
+
+| Series | Meaning |
+| --- | --- |
+| `ci_burst_spot_price_micros{instance_type,availability_zone,use}` | the price of one hour, in micros; `use` is `listed` or `watched` |
+| `ci_burst_cheaper_type_available{instance_type}` | 1 when the watched type is cheaper by `aws.watch_saving_percent`, else 0 |
+
+For example, with an invented price:
+
+```text
+ci_burst_spot_price_micros{deployment="example",instance_type="m6g.xlarge",availability_zone="eu-central-1a",use="watched"} 19000
+ci_burst_cheaper_type_available{deployment="example",instance_type="m6g.xlarge"} 1
+```
+
+A type or zone without a current price has no series, never 0. The second series also
+needs a price of every listed type. The read comes after the console reads and uses only
+the time that they left. When the read fails, the run notes `spot_prices_omitted`, keeps every
+other series and does not fail. Without a watch list there is no request and no series.
+
 ## Sample alerts
 
 Each condition is one PromQL expression. It assumes that Prometheus, on a host
@@ -497,6 +520,7 @@ label matcher for each to the conditions that use `absent`.
 | Jobs wait and no worker comes | `(ci_burst_apply_unmet_demand > 0 or (ci_burst_apply_last_decision unless ignoring(decision, reason) ci_burst_apply_unmet_demand)) unless on(deployment) ci_burst_pause_until_timestamp_seconds` | 15m | Read the `reason` label of `ci_burst_apply_last_decision` (`slot_busy` means a full fleet); then `ci-burst explain` and [When nothing launches](troubleshooting.md#when-nothing-launches) |
 | Fleet snapshot is old | `absent(ci_burst_fleet_observation_timestamp_seconds) or time() - ci_burst_fleet_observation_timestamp_seconds > 900` | 5m | `ci-burst status`; then [Fleet snapshot](#fleet-snapshot) |
 | Router is down | `ci_burst_router_running == 0` | 10m | Start the instance, or [replace the router](router.md#8-replacing-or-removing-the-router); after a replacement, check `aws.router_instance_id` |
+| A watched type is cheaper | `ci_burst_cheaper_type_available == 1` | 1h | Information only: check [the conditions for that type](configuration.md#watch-a-type) before you list it |
 | Worker did not register | `increase(ci_burst_worker_unregistered_total[1h]) > 0` | 0m | [Worker evidence](#worker-evidence) |
 | Launch outcome is unknown | `ci_burst_ledger_operations{state="uncertain"} > 0 or ci_burst_ledger_operations{state="intent"} > 0` | 15m | `ci-burst status`; then [Close an unresolved launch](troubleshooting.md#close-an-unresolved-launch) |
 | Cleanup did not run | `absent(node_systemd_timer_last_trigger_seconds{name="ci-burst-reap.timer"}) or time() - node_systemd_timer_last_trigger_seconds{name="ci-burst-reap.timer"} > 900` | 5m | `systemctl list-timers 'ci-burst-*'` on the cleanup host; then [the install steps](container.md#scheduled-operation-with-systemd) |

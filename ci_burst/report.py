@@ -23,7 +23,15 @@ from html import escape
 from pathlib import Path
 
 from . import pause
-from .config import MAX_INSTANCES, _instance_types, _integer, _money
+from .config import (
+    DEFAULT_WATCH_SAVING_PERCENT,
+    MAX_INSTANCES,
+    MAX_WATCHED_TYPES,
+    _instance_types,
+    _integer,
+    _money,
+    _type_names,
+)
 from .cost import TERMINAL_STATES, CostModel
 from .errors import ConfigRefusal, Refusal, StateRefusal
 from .export import (
@@ -64,6 +72,8 @@ SETTINGS = {
     "aws.launch_template_version": "The launch template version, which selects the worker image, except in a zone that has its own version.",
     "aws.instance_types": "The instance types that may start, in order of preference unless a price moves one to the front.",
     "aws.prefer_cheaper_by_percent": "A listed type that is this many percent cheaper than the first goes first. 0 keeps the listed order.",
+    "aws.watch_instance_types": "Instance types that are only watched, not candidates of a new start. export compares their price with the listed types.",
+    "aws.watch_saving_percent": "A watched type is reported when it is this many percent cheaper than every listed type.",
     "aws.region": "The AWS Region of the workers.",
 }
 #: docs/container.md, "Rollback", step 1. A test compares the two.
@@ -229,7 +239,12 @@ def _costs(rows, cost, now, today):
 
 def _with_defaults(settings):
     """A snapshot or a record with the settings that it names only when they are set."""
-    return {**settings, "aws.prefer_cheaper_by_percent": settings.get("aws.prefer_cheaper_by_percent", 0)}
+    return {
+        "aws.prefer_cheaper_by_percent": 0,
+        "aws.watch_instance_types": [],
+        "aws.watch_saving_percent": DEFAULT_WATCH_SAVING_PERCENT,
+        **settings,
+    }
 
 
 def _history(path, snapshot):
@@ -294,6 +309,12 @@ def _history_record(line):
     key = "aws.prefer_cheaper_by_percent"
     if key in raw:
         record[key] = _integer(raw, key, "history", minimum=0, maximum=99)
+    key = "aws.watch_instance_types"
+    if key in raw:
+        record[key] = list(_type_names(raw[key], key, MAX_WATCHED_TYPES))
+    key = "aws.watch_saving_percent"
+    if key in raw:
+        record[key] = _integer(raw, key, "history", minimum=1, maximum=99)
     if not re.fullmatch("[0-9a-f]{64}", raw["other_settings_sha256"]):
         raise ValueError("other_settings_sha256")
     record["other_settings_sha256"] = raw["other_settings_sha256"]
@@ -355,10 +376,10 @@ def _amount(text):
     return "under 0.01" if 0 < float(text) < 0.01 else f"{float(text):.2f}"
 
 
-def _value(value):
+def _value(key, value):
     """One setting as escaped text, without the padding zeros of an amount."""
     if isinstance(value, list):
-        value = ", ".join(value) or "the type of the launch template"
+        value = ", ".join(value) or ("none" if key == "aws.watch_instance_types" else "the type of the launch template")
     return escape(short_money(str(value)))
 
 
@@ -475,7 +496,7 @@ def _history_html(history):
         notes.append(f"{history['older_changes']} older changes are not shown.")
     rows = [
         f"<tr><td>{_minute(change['seen'])}</td><td>{escape(change['setting'])}<br>"
-        + ("changed" if change["old"] is None else f"{_value(change['old'])} &rarr; {_value(change['new'])}")
+        + ("changed" if change["old"] is None else f"{_value(change['setting'], change['old'])} &rarr; {_value(change['setting'], change['new'])}")
         + (f"<br>Restore: <code>{escape(change['restore'])}</code>" if change["restore"] else "")
         + "</td></tr>\n"
         for change in history["changes"]
@@ -489,7 +510,7 @@ def render_html(report):
     workers, limit = report["workers"], report["max_instances"]
     state = f"Workers unknown, limit {limit}" if workers is None else f"{workers} of {limit} workers in use"
     settings = "".join(
-        f'<div class="card"><dt>{escape(key)}</dt><dd><strong>{_value(value)}</strong></dd><dd class="soft">{escape(SETTINGS[key])}</dd></div>\n'
+        f'<div class="card"><dt>{escape(key)}</dt><dd><strong>{_value(key, value)}</strong></dd><dd class="soft">{escape(SETTINGS[key])}</dd></div>\n'
         for key, value in report["settings"].items()
     )
     running = "" if report["running"] is None else _running_html(report["running"], limit)

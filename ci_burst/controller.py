@@ -1544,7 +1544,7 @@ class Controller:
         for operation in expired:
             instance = inventory.get(operation["operation"])
             if instance is not None and instance.state in ("shutting-down", "terminated"):
-                instance = None
+                continue  # it already ends
             expiry = _expiry(instance) if instance is not None else None
             if instance is None or expiry is None or expiry > now:
                 refused.append({"operation": operation["operation"], "reason": "EXPIRY_EVIDENCE_INVALID"})

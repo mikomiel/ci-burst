@@ -227,6 +227,11 @@ class Config:
     notify: dict | None = None
 
     @property
+    def forge_timeout_seconds(self):
+        """The timeout of one request to the forge."""
+        return self.forgejo.timeout_seconds
+
+    @property
     def hourly_ceiling(self):
         """The micros for one hour of all workers at the highest price."""
         return (self.aws.max_spot_price + self.budget.incidental_per_hour) * self.controller.max_instances

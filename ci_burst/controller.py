@@ -47,7 +47,7 @@ from .cost import CostModel
 from .credit import evidence as credit_evidence
 from .errors import ConfigRefusal, DeadlineRefusal, PASS_DEADLINE_EXCEEDED, ProviderRefusal, Refusal, StateRefusal
 from .export import _read_event_file, _refuse_constant, _refuse_repeated_member, _write_atomic, default_record_path
-from .forgejo import ForgejoObserver
+from .forge import observer_for
 from .launch_evidence import read_launch_evidence
 from .ledger import Ledger, current_window
 from .money import format_money
@@ -223,7 +223,7 @@ class Controller:
     def __init__(self, config, *, observer=None, aws=None, ledger=None, clock=time.time):
         self.config = config
         self.clock = clock
-        self.observer = observer or ForgejoObserver(config)
+        self.observer = observer or observer_for(config)
         self.aws = aws or Aws(config, clock=clock)
         self.ledger = ledger or Ledger(config.state.database, clock=clock)
         self.cost = CostModel.from_config(config)
@@ -733,7 +733,7 @@ class Controller:
         so a slow or refused read cannot consume the admission budget. A read or
         a write failure is reported in the result and does not refuse the pass.
         """
-        if deadline is not None and deadline - self.clock() < self.config.forgejo.timeout_seconds:
+        if deadline is not None and deadline - self.clock() < self.config.forge_timeout_seconds:
             result["fleet"] = {"available": False, "refusal": {"reason": PASS_DEADLINE_EXCEEDED}}
             return
         try:

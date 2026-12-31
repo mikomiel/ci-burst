@@ -65,8 +65,10 @@ An address must use `https`, without user information. A redirect is refused. Th
 A request has 3 seconds, and each run tries each channel at most once. Any `2xx` status is
 a delivery. What each channel got is kept in `notify.json` beside the observation record, so a
 channel that failed gets the message in the next run and the other channels get no repeat. A
-missing or damaged `notify.json` counts as empty: an active event is then sent again. A run that
-stops between a delivery and that save also repeats the message.
+missing or damaged `notify.json` counts as empty: an active event is then sent again, and the end of
+an event that is already over is not sent. The same is true when a run delivers a message and then
+stops, or cannot save the file (`notify_failed`). A message is a hint, not a record: use the
+[metrics](observation.md) for a complete one.
 
 Messages go out after `export` wrote its files. A failure changes neither them nor the exit status.
 The shipped unit copies the metrics file for the collector after the command ends, so a slow channel

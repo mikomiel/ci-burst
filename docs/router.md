@@ -296,21 +296,25 @@ billed for the time that it waits.
 
 To change the type:
 
-1. [Stop new workers](container.md#rollback) and wait until no worker and no image
-   builder runs. They have no network path while the router is stopped.
+1. [Stop new workers](container.md#rollback), turn off the
+   [scheduled image refresh](warm-image.md#scheduled-refresh) if you use it, and
+   wait until no worker and no image builder runs. They have no network path while
+   the router is stopped.
 2. Run [`change-type.sh`](../deploy/router/change-type.sh) from the checkout, with
    your own AWS login. It refuses while another instance of the VPC is live or
    when the new type has another architecture. After a failure or an interruption
    it tries to start the router again, with the old type when the new one did not
    start. The last lines show the type and the state that AWS reports. If that start
-   also fails, or the script was killed, start the instance by hand.
+   also fails, or the script was killed, start the instance by hand. The script
+   refuses a router that does not run, also when it already has the new type.
 
    ```sh
    AWS_REGION=<region> deploy/router/change-type.sh <instance-id> t4g.micro
    ```
 
-3. Start one worker as a test and then admit new workers again. The WireGuard and
-   forwarding units start at boot, but the instance status does not prove the path.
+3. Start one worker as a test. Then admit new workers and turn on the image refresh
+   again. The WireGuard and forwarding units start at boot, but the instance status
+   does not prove the path.
 
 The public address stays the same only when it is an Elastic IP address. The
 script says when it changed.

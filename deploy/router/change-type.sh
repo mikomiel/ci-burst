@@ -28,9 +28,10 @@ architecture() {
 }
 
 old=$(router_field InstanceType)
-[ "$old" != "$type" ] || { echo "The router already has the type $type."; exit 0; }
+# First the state: a killed run can leave the router stopped with the new type.
 state=$(router_field State.Name)
 [ "$state" = running ] || fail "the router is $state; start it before you change its type"
+[ "$old" != "$type" ] || { echo "The router already has the type $type."; exit 0; }
 old_architecture=$(architecture "$old")
 new_architecture=$(architecture "$type")
 [ "$old_architecture" = "$new_architecture" ] || fail "$type has another architecture than $old"

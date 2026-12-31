@@ -97,7 +97,9 @@ class ChangeTypeTests(unittest.TestCase):
 
     def test_a_router_that_does_not_run_refuses(self):
         self.put(state="stopped")
-        self.assert_untouched(self.run_script("i-router", "t4g.micro"), "is stopped")
+        for wanted in ("t4g.micro", "t4g.nano"):
+            with self.subTest(wanted):
+                self.assert_untouched(self.run_script("i-router", wanted), "is stopped")
 
     def test_a_failure_or_a_signal_leaves_the_router_running(self):
         old, new = "t4g.nano", "t4g.micro"

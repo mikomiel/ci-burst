@@ -60,7 +60,7 @@ def deliver(deployment, channels, states, delivered):
     ``states`` maps an event to ``True`` (active), ``False`` or ``None``. An
     unknown state is no change. ``delivered`` holds, for each channel, the events
     whose start that channel got and whose end it did not get yet. A failed
-    message changes nothing there, so the next run sends it again.
+    message changes nothing there, so the next run compares again.
     """
     failures, kept = [], {}
     for channel, files in channels.items():

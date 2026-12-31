@@ -55,7 +55,7 @@ This section says which failures the code defends against and which it does not.
 - `queue-seen.json` and `registrations.json`: unusable content counts as empty. That only delays a
   launch or a deletion.
 - [`notify.json`](docs/notifications.md#delivery-and-failures): unusable content counts as empty.
-  That only repeats a message or omits the message about an end.
+  That only repeats or omits a message.
 
 **Outbound messages:** only with `[notify]`, `export` sends fixed sentences with the deployment name
 over `https` to the configured services, with redirects refused. Their addresses and tokens come

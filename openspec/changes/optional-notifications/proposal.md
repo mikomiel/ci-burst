@@ -7,7 +7,7 @@ wait. Issue #493 asks for a short message when the state of ci-burst changes.
 
 - Add optional `[notify.apprise]`, `[notify.ntfy]` and `[notify.pushover]` tables whose values are
   paths of files.
-- `export` sends one message when `budget_used_up` or `router_down` starts and one when it ends,
+- `export` sends a message when `budget_used_up` or `router_down` differs from the last delivered state,
   after it published its files. The controller sends nothing.
 - Keep what each channel got in `notify.json` beside the observation record.
 

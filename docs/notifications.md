@@ -13,8 +13,9 @@ sends; the controller never does.
 | Budget used up | the remaining allowance is below the reservation of one launch, so [admission](admission.md) allows none | `The launch budget is used up.` and `The launch budget allows a launch again.` |
 | Router down | [the configured router](router.md) is not running; only with `aws.router_instance_id` | `The router is not running.` and `The router is running again.` |
 
-One message goes out when an event starts and one when it ends. Changes in the same run share one message. When a run cannot read a value,
-the state is unknown: nothing changes and nothing is sent. The budget event follows the current
+Each run compares the current state with the last state that it saved as delivered for the channel,
+and sends one message when they differ. Changes in the same run share one message. When a run cannot
+read a value, the state is unknown: nothing changes and nothing is sent. The budget event follows the current
 commitment, so it can end when a running worker ends below its reserved cost, and start again later.
 
 The message starts with the `deployment` name, and the title is `ci-burst <deployment>`. It holds
@@ -63,12 +64,18 @@ An address must use `https`, without user information. A redirect is refused. Th
 ## Delivery and failures
 
 A request has 3 seconds, and each run tries each channel at most once. Any `2xx` status is
-a delivery. What each channel got is kept in `notify.json` beside the observation record, so a
-channel that failed gets the message in the next run and the other channels get no repeat. A
-missing or damaged `notify.json` counts as empty: an active event is then sent again, and the end of
-an event that is already over is not sent. The same is true when a run delivers a message and then
-stops, or cannot save the file (`notify_failed`). A message is a hint, not a record: use the
-[metrics](observation.md) for a complete one.
+a delivery. What each channel got is kept in `notify.json` beside the observation record. The next
+run makes the same comparison, so a channel that failed gets the message while the state still
+differs, and the other channels get no repeat.
+
+Delivery is best effort. A message is a hint, not a record: use the [metrics](observation.md) for a
+complete one.
+
+- A state that changes back before a delivery sends nothing.
+- A missing or damaged `notify.json` counts as empty, so an active event is sent again.
+- When a run delivers a message and then stops, or cannot save the file (`notify_failed`), the next
+  run compares with the older saved state. It can repeat the message, or omit a start or an end that
+  makes the state equal to the saved one again.
 
 Messages go out after `export` wrote its files. A failure changes neither them nor the exit status.
 The shipped unit copies the metrics file for the collector after the command ends, so a slow channel

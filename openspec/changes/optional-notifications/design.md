@@ -18,9 +18,10 @@ holds the lock of its state directory.
 
 ## Risks / Trade-offs
 
-- Delivery is best effort. A run that delivers a message and does not save `notify.json` can repeat
-  it, and an event that ends before the next save then sends no end. A log of pending messages
-  would close this gap, but a rare lost hint does not justify a second state machine.
+- Delivery is best effort: each run compares the current state with the last saved delivered state.
+  A change back before a delivery sends nothing, and an unsaved delivery can repeat a message or
+  omit a start or an end. A log of pending messages would close this gap, but a rare lost hint does
+  not justify a second state machine.
 - Channels are tried in turn. Three channels that do not answer add up to 9 seconds to a run, which
   also delays the unit's copy of the metrics file. The start timeout of the unit covers that.
 - The budget event follows the current commitment and can start and end again as workers end.

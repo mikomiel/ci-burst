@@ -9,6 +9,22 @@ The version, this file and the release tag are maintained by
 conventional commits on `main`; [CONTRIBUTING.md](CONTRIBUTING.md#releases)
 owns the release boundary. Do not edit a released section by hand.
 
+## [0.27.0](https://github.com/mikomiel/ci-burst/compare/v0.26.0...v0.27.0) (2026-12-31)
+
+
+### Added
+
+* **controller:** let the configuration alone decide the fleet size ([#505](https://github.com/mikomiel/ci-burst/issues/505)) ([59e4385](https://github.com/mikomiel/ci-burst/commit/59e4385119a5e9aa2eb99508a35ac50fddf10868))
+* **controller:** prefer a cheaper instance type from the list ([#496](https://github.com/mikomiel/ci-burst/issues/496)) ([eeb2907](https://github.com/mikomiel/ci-burst/commit/eeb290740241a36147d584b0179e8d1588d627e0))
+* **export:** report when a type that is not in use becomes cheaper ([#499](https://github.com/mikomiel/ci-burst/issues/499)) ([dea9f61](https://github.com/mikomiel/ci-burst/commit/dea9f611cb98f55b9a2cf9c5ee8a456a08336055))
+* **export:** send optional messages when the budget or router state changes ([#497](https://github.com/mikomiel/ci-burst/issues/497)) ([e7f5599](https://github.com/mikomiel/ci-burst/commit/e7f5599ff86ab742b99da0015fca381a0a595e86))
+* **release:** publish the Python package on PyPI ([#503](https://github.com/mikomiel/ci-burst/issues/503)) ([56e2910](https://github.com/mikomiel/ci-burst/commit/56e29104b4d5dd1c00437ac182c92e3f1e52bc9d))
+
+
+### Fixed
+
+* **forgejo:** read every page of the runner list ([#506](https://github.com/mikomiel/ci-burst/issues/506)) ([4c77814](https://github.com/mikomiel/ci-burst/commit/4c77814349a63978beaae218b01b134c2d20db70))
+
 ## [0.26.0](https://github.com/mikomiel/ci-burst/compare/v0.25.0...v0.26.0) (2026-12-30)
 
 

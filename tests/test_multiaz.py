@@ -15,6 +15,7 @@ from ci_burst.aws import SpotQuote
 from ci_burst.config import load
 from ci_burst.controller import Controller
 from ci_burst.errors import ConfigRefusal, ProviderRefusal
+from ci_burst.explain import explain, render
 from ci_burst.ledger import Ledger, current_window
 
 from support import Clock, FakeAws, FakeObserver, observation_demand, template
@@ -974,6 +975,106 @@ class PoolTests(MultiZoneCase):
         result = controller.apply()
         self.assertEqual(result["decision"], "launched")
         self.assertEqual(self.run_requests()[0]["InstanceType"], "t4g.small")
+
+
+class PreferCheaperTests(MultiZoneCase):
+    """``aws.prefer_cheaper_by_percent`` moves a clearly cheaper type to the front."""
+
+    TYPES = ("t4g.small", "c7g.large", "m7g.large")
+    ZONES = ("eu-central-1a", "eu-central-1b")
+
+    def priced(self, prices, *, percent=5, **kwargs):
+        """``prices`` holds, per type, the price of each zone; ``None`` is no price."""
+        types = self.TYPES[: len(prices)]
+        aws = {"instance_types": list(types)}
+        if percent is not None:
+            aws["prefer_cheaper_by_percent"] = percent
+        quotes = {
+            (name, zone): None if price is None else zone_quote(zone, price, self.clock, instance_type=name)
+            for name, pair in zip(types, prices, strict=True)
+            for zone, price in zip(self.ZONES, pair, strict=True)
+        }
+        return self.build(config=self.config(aws=aws, max_instances=2), quotes=quotes, **kwargs)
+
+    def order(self, result):
+        return [(pool["instance_type"], pool["zone"][-1]) for pool in result["candidates"]]
+
+    def test_less_than_the_percentage_changes_nothing(self):
+        result = self.priced(((20_000, 20_000), (19_200, 19_200))).plan()
+        self.assertEqual(result["selected"]["instance_type"], "t4g.small")
+        self.assertNotIn("price_preference", result)
+
+    def test_exactly_the_percentage_moves_the_whole_block(self):
+        # The lowest price of each type counts, and the zone order inside a type stays.
+        result = self.priced(((21_000, 20_000), (25_000, 19_000))).plan()
+        self.assertEqual(
+            self.order(result), [("c7g.large", "a"), ("c7g.large", "b"), ("t4g.small", "a"), ("t4g.small", "b")]
+        )
+        self.assertEqual(
+            result["price_preference"],
+            {
+                "instance_type": "c7g.large",
+                "price": "0.019000",
+                "reference_instance_type": "t4g.small",
+                "reference_price": "0.020000",
+            },
+        )
+        report = explain(result)
+        self.assertEqual(report["price_preference"], "c7g.large goes first: 0.019000 against 0.020000 for t4g.small")
+        self.assertIn("price_preference: c7g.large goes first", render(report))
+
+    def test_the_cheapest_type_moves_and_a_tie_keeps_the_listed_order(self):
+        for third, moved in ((17_000, "m7g.large"), (18_000, "c7g.large")):
+            with self.subTest(third=third):
+                result = self.priced(((20_000, 20_000), (18_000, 18_000), (third, third))).plan()
+                self.assertEqual(result["selected"]["instance_type"], moved)
+                self.assertEqual(
+                    [name for name, zone in self.order(result) if zone == "a"],
+                    [moved] + [name for name in self.TYPES if name != moved],
+                )
+
+    def test_a_type_without_a_usable_price_does_not_block_another(self):
+        result = self.priced(((20_000, 20_000), (None, None), (19_000, 19_000))).plan()
+        self.assertEqual(result["selected"]["instance_type"], "m7g.large")
+
+    def test_the_reference_is_the_first_type_that_has_a_usable_price(self):
+        for unusable in (None, 50_000):
+            with self.subTest(unusable=unusable):
+                result = self.priced(((unusable, unusable), (20_000, 20_000), (19_000, 19_000))).plan()
+                self.assertEqual(result["price_preference"]["reference_instance_type"], "c7g.large")
+                self.assertEqual(result["selected"]["instance_type"], "m7g.large")
+
+    def test_zero_and_absent_keep_the_listed_order(self):
+        for percent in (0, None):
+            with self.subTest(percent=percent):
+                result = self.priced(((20_000, 20_000), (10_000, 10_000)), percent=percent).plan()
+                self.assertEqual(result["selected"]["instance_type"], "t4g.small")
+                self.assertNotIn("price_preference", result)
+
+    def test_a_batch_rotates_inside_the_moved_type(self):
+        controller = self.priced(((20_000, 20_000), (19_000, 19_000)), observation=observation_demand(2))
+        result = controller.apply()
+        self.assertEqual(
+            [(launch["instance_type"], launch["zone"][-1]) for launch in result["launches"]],
+            [("c7g.large", "a"), ("c7g.large", "b")],
+        )
+        self.assertEqual(result["price_preference"]["instance_type"], "c7g.large")
+
+    def test_a_capacity_fallback_reaches_the_first_listed_type_within_the_reservation(self):
+        capacity = ProviderRefusal("AWS_REFUSED", "InsufficientInstanceCapacity")
+        controller = self.priced(
+            ((30_000, 30_000), (19_000, 19_000)),
+            run_errors={("c7g.large", zone): capacity for zone in self.ZONES},
+        )
+        result = controller.apply()
+        self.assertEqual(result["decision"], "launched")
+        self.assertEqual(result["launches"][0]["instance_type"], "t4g.small")
+        operation = self.reopened().operation(result["operation"])
+        self.assertEqual(operation.price_micros, 30_000)
+        # The reservation follows the price cap, not the price of the moved type.
+        cost = controller.cost
+        self.assertEqual(operation.reservation_micros, cost.per_launch_micros())
+        self.assertGreaterEqual(operation.reservation_micros, cost.price_cap_micros + cost.buffer_micros)
 
 
 class ExhaustedPoolTests(MultiZoneCase):

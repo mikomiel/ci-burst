@@ -381,6 +381,34 @@ class ConfigTests(unittest.TestCase):
             "aws.instance_types: must list at most 4 instance types",
         )
 
+    def test_the_price_preference_is_off_unless_set(self):
+        types = {"instance_types": ["m7g.xlarge", "m8g.xlarge"]}
+        self.assertEqual(load(write_config(self.root)).aws.prefer_cheaper_by_percent, 0)
+        for value in (0, 99):
+            with self.subTest(value=value):
+                path = write_config(self.root, config={"aws": {**types, "prefer_cheaper_by_percent": value}})
+                self.assertEqual(load(path).aws.prefer_cheaper_by_percent, value)
+        self.assertEqual(
+            load(write_config(self.root, config={"aws": {"prefer_cheaper_by_percent": 0}})).aws.instance_types, ()
+        )
+
+    def test_refuses_an_unusable_price_preference(self):
+        two = ["m7g.xlarge", "m8g.xlarge"]
+        needs = "above 0 needs aws.instance_types with at least two types"
+        for aws, problem in (
+            ({"instance_types": two, "prefer_cheaper_by_percent": -1}, "must be between 0 and 99"),
+            ({"instance_types": two, "prefer_cheaper_by_percent": 100}, "must be between 0 and 99"),
+            ({"instance_types": two, "prefer_cheaper_by_percent": 2.5}, "must be an integer"),
+            ({"instance_types": two, "prefer_cheaper_by_percent": "5"}, "must be an integer"),
+            ({"prefer_cheaper_by_percent": 5}, needs),
+            ({"instance_types": ["m7g.xlarge"], "prefer_cheaper_by_percent": 5}, needs),
+        ):
+            with self.subTest(aws=aws):
+                with self.assertRaises(ConfigRefusal) as raised:
+                    load(write_config(self.root, config={"aws": aws}))
+                self.assertEqual(raised.exception.reason, "CONFIG_INVALID")
+                self.assertEqual(raised.exception.detail, f"aws.prefer_cheaper_by_percent: {problem}")
+
     def test_relative_state_path_resolves_against_config(self):
         config = load(write_config(self.root, config={"state": {"database": "var/state.sqlite3"}}))
         self.assertTrue(str(config.state.database).endswith("var/state.sqlite3"))
@@ -665,3 +693,44 @@ class RegistrationCleanupConfigTests(unittest.TestCase):
         for table, fragment in cases:
             with self.subTest(table=table):
                 self.assertRefused(table, fragment)
+
+
+class WatchTypesConfigTests(unittest.TestCase):
+    def setUp(self):
+        self._directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self._directory.cleanup)
+
+    def load(self, **aws):
+        return load(write_config(self._directory.name, config={"aws": aws})).aws
+
+    def test_the_defaults_and_the_limits(self):
+        absent = self.load(instance_types=["m8g.xlarge"])
+        self.assertEqual((absent.watch_instance_types, absent.watch_saving_percent), ((), 5))
+        self.assertEqual(self.load(watch_instance_types=[]).watch_instance_types, ())
+        names = [f"w{index}.large" for index in range(8)]
+        for percent in (1, 99):
+            loaded = self.load(instance_types=["m8g.xlarge"], watch_instance_types=names, watch_saving_percent=percent)
+            self.assertEqual((loaded.watch_instance_types, loaded.watch_saving_percent), (tuple(names), percent))
+
+    def test_invalid_settings_are_refused(self):
+        listed = {"instance_types": ["m8g.xlarge"]}
+        watched = listed | {"watch_instance_types": ["m6g.xlarge"]}
+        nine = [f"w{index}.large" for index in range(9)]
+        cases = (
+            ("CONFIG_INVALID", {"watch_instance_types": ["m6g.xlarge"]}),
+            ("CONFIG_INVALID", listed | {"watch_instance_types": ["m8g.xlarge"]}),
+            ("CONFIG_INVALID", listed | {"watch_saving_percent": 5}),
+            ("CONFIG_INVALID", listed | {"watch_instance_types": [], "watch_saving_percent": 5}),
+            ("CONFIG_INVALID", watched | {"watch_saving_percent": 0}),
+            ("CONFIG_INVALID", watched | {"watch_saving_percent": 100}),
+            ("CONFIG_INVALID", watched | {"watch_saving_percent": "5"}),
+            ("INSTANCE_TYPES_INVALID", listed | {"watch_instance_types": "m6g.xlarge"}),
+            ("INSTANCE_TYPES_INVALID", listed | {"watch_instance_types": ["M6G"]}),
+            ("INSTANCE_TYPES_INVALID", listed | {"watch_instance_types": ["m6g.xlarge", "m6g.xlarge"]}),
+            ("INSTANCE_TYPES_INVALID", listed | {"watch_instance_types": nine}),
+        )
+        for reason, aws in cases:
+            with self.subTest(aws=aws):
+                with self.assertRaises(ConfigRefusal) as raised:
+                    self.load(**aws)
+                self.assertEqual(raised.exception.reason, reason)

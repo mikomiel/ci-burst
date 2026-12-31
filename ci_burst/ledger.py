@@ -273,6 +273,7 @@ class Ledger:
     def _create_schema(self, connection):
         connection.executescript(
             f"""
+            BEGIN IMMEDIATE;
             CREATE TABLE operations (
                 id TEXT PRIMARY KEY,
                 client_token TEXT NOT NULL UNIQUE,
@@ -301,6 +302,7 @@ class Ledger:
             CREATE INDEX operations_window ON operations (reservation_window);
             {_FLEET_TABLE_SQL};
             PRAGMA user_version = {SCHEMA_VERSION};
+            COMMIT;
             """
         )
 

@@ -42,6 +42,44 @@ class LedgerTestCase(unittest.TestCase):
             return self.ledger.new_operation(**values)
 
 
+class FirstInitializationTests(unittest.TestCase):
+    def test_an_interrupted_first_initialization_can_be_repeated(self):
+        # Refusing one statement stops the script with every earlier one already run.
+        steps = (
+            (sqlite3.SQLITE_CREATE_TABLE, "operations"),
+            (sqlite3.SQLITE_CREATE_INDEX, "operations_state"),
+            (sqlite3.SQLITE_CREATE_INDEX, "operations_window"),
+            (sqlite3.SQLITE_CREATE_TABLE, "fleet_observations"),
+            (sqlite3.SQLITE_PRAGMA, "user_version"),
+        )
+        real_connect = sqlite3.connect
+        for action, name in steps:
+            with self.subTest(refused=name), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "state.sqlite3"
+
+                def authorize(code, first, second, *_):
+                    refused = code == action and first == name
+                    # Reading user_version has no value and must still work.
+                    if refused and (code != sqlite3.SQLITE_PRAGMA or second is not None):
+                        return sqlite3.SQLITE_DENY
+                    return sqlite3.SQLITE_OK
+
+                def connect(*args, **kwargs):
+                    connection = real_connect(*args, **kwargs)
+                    connection.set_authorizer(authorize)
+                    return connection
+
+                with mock.patch("ci_burst.ledger.sqlite3.connect", connect):
+                    with self.assertRaises(StateRefusal) as refusal:
+                        Ledger(path).connect()
+                self.assertEqual(refusal.exception.reason, "STATE_UNREADABLE")
+
+                ledger = Ledger(path).connect()
+                self.addCleanup(ledger.close)
+                self.assertEqual(ledger.version, SCHEMA_VERSION)
+                self.assertEqual(ledger.operations(), [])
+
+
 class SchemaTests(LedgerTestCase):
     def test_round_trip(self):
         operation = self.add()

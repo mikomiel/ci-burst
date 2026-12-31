@@ -180,7 +180,7 @@ class AwsConfig:
     router_instance_id: str | None = None
     #: A listed type this many percent cheaper than the first goes first; 0 keeps the listed order.
     prefer_cheaper_by_percent: int = 0
-    #: Types whose price ``export`` compares with the listed ones; none of them is ever launched.
+    #: Types whose price ``export`` compares with the listed ones; none of them is a candidate of a new launch.
     watch_instance_types: tuple = ()
     watch_saving_percent: int = DEFAULT_WATCH_SAVING_PERCENT
 

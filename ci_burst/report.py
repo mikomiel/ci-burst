@@ -72,7 +72,7 @@ SETTINGS = {
     "aws.launch_template_version": "The launch template version, which selects the worker image, except in a zone that has its own version.",
     "aws.instance_types": "The instance types that may start, in order of preference unless a price moves one to the front.",
     "aws.prefer_cheaper_by_percent": "A listed type that is this many percent cheaper than the first goes first. 0 keeps the listed order.",
-    "aws.watch_instance_types": "Instance types that are never started. export compares their price with the listed types.",
+    "aws.watch_instance_types": "Instance types that are only watched, not candidates of a new start. export compares their price with the listed types.",
     "aws.watch_saving_percent": "A watched type is reported when it is this many percent cheaper than every listed type.",
     "aws.region": "The AWS Region of the workers.",
 }

@@ -1832,7 +1832,7 @@ def render_metrics(summary, now, console_reads_total):
         emit(
             "ci_burst_cheaper_type_available",
             "gauge",
-            "1 while a watched type, which is never launched, is cheaper than every listed type by the set percentage.",
+            "1 while a watched type, which is no candidate of a new launch, is cheaper than every listed type by the set percentage.",
             [({"instance_type": instance_type}, int(instance_type in cheaper)) for instance_type in watched],
         )
     emit(

@@ -16,7 +16,7 @@ A record MUST hold only the time, `controller.max_instances`, `controller.min_qu
 
 ## ADDED Requirements
 
-### Requirement: Watched types are optional and never launched
+### Requirement: Watched types are optional and no launch candidates
 `aws.watch_instance_types` MUST list at most eight unique type names, none of `aws.instance_types`, and MUST need a non-empty `aws.instance_types`. `aws.watch_saving_percent` MUST be `1..99`, default `5`, and MUST need a watch list. A watched type MUST NOT be a candidate of a new launch.
 
 #### Scenario: A listed type is watched

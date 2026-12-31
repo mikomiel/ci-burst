@@ -42,6 +42,10 @@ request, client token and reservation. A batch is not one admission with several
 instances: every worker can be resumed, reconciled, expired and charged on its
 own.
 
+With [`aws.prefer_cheaper_by_percent`](configuration.md#prefer-a-cheaper-type)
+above `0`, a clearly cheaper type can move to the front of the pool list before
+the batch starts. "First type" below means the first type of that list.
+
 The launch order rotates the eligible pool list cyclically by the worker index,
 inside the first eligible type's block, so a batch starts at successive pools of
 that type and wraps: four workers over two zones start A, B, A, B. Rotation

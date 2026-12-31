@@ -157,6 +157,12 @@ def explain(result):
             report[key] = result[key]
     if "selected" in result:
         report["first_pool"] = f"{result['selected']['zone']}/{result['selected']['instance_type']}"
+    if "price_preference" in result:
+        move = result["price_preference"]
+        report["price_preference"] = (
+            f"{move['instance_type']} goes first: {move['price']} against {move['reference_price']} "
+            f"for {move['reference_instance_type']}"
+        )
     return report
 
 
@@ -179,7 +185,7 @@ def _codes(result):
 
 def render(report):
     lines = [f"decision: {report['decision']} - {report['summary']}"]
-    for key in ("deployment", "demand", "launch_count", "first_pool"):
+    for key in ("deployment", "demand", "launch_count", "first_pool", "price_preference"):
         if key in report:
             lines.append(f"{key}: {report[key]}")
     for reason in report["reasons"]:

@@ -321,6 +321,27 @@ class Aws:
             self._clock(),
         )
 
+    def spot_quotes(self, instance_types, availability_zones, *, deadline=None):
+        """The newest price of each type in each zone from one paged read; a pair without a price is absent."""
+        entries = self._pages(
+            "describe_spot_price_history",
+            "DescribeSpotPriceHistory",
+            [{"Name": "availability-zone", "Values": list(availability_zones)}],
+            lambda response: response.get("SpotPriceHistory") or [],
+            deadline=deadline,
+            InstanceTypes=list(instance_types),
+            ProductDescriptions=["Linux/UNIX"],
+            # The answer also has the last change before this time, which is the price in effect then.
+            StartTime=datetime.fromtimestamp(self._clock() - self._config.aws.price_max_age_seconds, timezone.utc),
+        )
+        observed_at = self._clock()
+        quotes = (
+            _spot_quote(entries, instance_type, zone, observed_at)
+            for instance_type in instance_types
+            for zone in availability_zones
+        )
+        return [quote for quote in quotes if quote is not None]
+
     def owned_instances(self, deployment, *, deadline=None):
         filters = [
             {"Name": "tag:" + MANAGED_TAG, "Values": ["true"]},
@@ -345,12 +366,12 @@ class Aws:
         )
         return [identifier for identifier, created in found if created is None or created >= since]
 
-    def _pages(self, method, name, filters, parse, *, deadline=None):
+    def _pages(self, method, name, filters, parse, *, deadline=None, **request):
         """Read every page of one filtered inventory, or refuse."""
         items, token, pages = [], None, 0
         while True:
             self._check_deadline(deadline, name + " page")
-            arguments = {"Filters": filters}
+            arguments = {"Filters": filters, **request}
             if token:
                 arguments["NextToken"] = token
             response = self._call(method, **arguments)

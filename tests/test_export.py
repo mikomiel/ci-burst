@@ -18,7 +18,7 @@ from unittest import mock
 
 import ci_burst.export as export_module
 from ci_burst import pause
-from ci_burst.aws import MAX_CONSOLE_BYTES, Aws
+from ci_burst.aws import MAX_CONSOLE_BYTES, Aws, SpotQuote
 from ci_burst.config import MAX_INSTANCES, load
 from ci_burst.errors import ConfigRefusal, ProviderRefusal
 from ci_burst.export import (
@@ -4432,6 +4432,107 @@ class ApplyPassMetricTests(ExportCase):
     def test_a_ledger_without_a_record_exports_the_other_series(self):
         self.write_ledger()
         self.assert_absent(*self.export())
+
+
+class WatchedTypeMetricTests(ExportCase):
+    """The textfile compares watched types with listed ones, and says nothing about what it does not know."""
+
+    WORKER = "i-0123456789abcdef0"
+    ZONE = "eu-central-1a"
+    TYPES = {"instance_types": ["m8g.xlarge", "m7g.xlarge"], "watch_instance_types": ["m6g.xlarge", "r8g.xlarge"]}
+
+    def quote(self, instance_type, micros, observed_at=NOW):
+        return SpotQuote(micros, NOW - 3600, "", instance_type, self.ZONE, observed_at)
+
+    def export(self, quotes=(), error=None, types=None):
+        exporter = self.build([instance(self.WORKER)], {self.WORKER: CLEAN_BOOT})
+        state = {"database": str(self.root / "state" / "state.sqlite3")}
+        aws = self.TYPES if types is None else types
+        exporter.config = load(write_config(self.root, config={"state": state, "aws": aws}))
+        exporter.aws.spot_quotes = mock.Mock(return_value=list(quotes), side_effect=error)
+        summaries = []
+        read = exporter._read_prices
+        exporter._read_prices = lambda summary, started: (summaries.append(summary), read(summary, started))
+        result = self.run_export(exporter)
+        text = self.metrics.read_text()
+        self.assertIn('ci_burst_worker_registered_total{deployment="test-deployment"} 1\n', text)
+        return exporter, summaries[0], result, text
+
+    def available(self, instance_type, value):
+        return f'ci_burst_cheaper_type_available{{deployment="test-deployment",instance_type="{instance_type}"}} {value}\n'
+
+    def test_exactly_the_percentage_is_cheaper_and_less_is_not(self):
+        exporter, summary, _, text = self.export([
+            self.quote("m8g.xlarge", 21_000), self.quote("m7g.xlarge", 20_000),
+            self.quote("m6g.xlarge", 19_000), self.quote("r8g.xlarge", 19_001),
+        ])
+        self.assertIn(self.available("m6g.xlarge", 1), text)
+        self.assertIn(self.available("r8g.xlarge", 0), text)
+        for name, use, micros in (("m7g.xlarge", "listed", 20_000), ("m6g.xlarge", "watched", 19_000)):
+            self.assertIn(
+                f'ci_burst_spot_price_micros{{deployment="test-deployment",instance_type="{name}",'
+                f'availability_zone="{self.ZONE}",use="{use}"}} {micros}\n', text,
+            )
+        self.assertEqual(
+            summary.cheaper_types,
+            [{"instance_type": "m6g.xlarge", "price_micros": 19_000, "reference_price_micros": 20_000}],
+        )
+        exporter.aws.spot_quotes.assert_called_once_with(
+            ("m8g.xlarge", "m7g.xlarge", "m6g.xlarge", "r8g.xlarge"), [self.ZONE], deadline=mock.ANY
+        )
+
+    def test_a_missing_or_stale_price_gives_no_sample(self):
+        _, _, _, text = self.export([
+            self.quote("m8g.xlarge", 20_000), self.quote("m7g.xlarge", 20_000),
+            self.quote("r8g.xlarge", 1_000, observed_at=NOW - 901),
+        ])
+        self.assertIn('instance_type="m8g.xlarge"', text)
+        self.assertNotIn("m6g.xlarge", text)
+        self.assertNotIn("r8g.xlarge", text)
+        self.assertNotIn("ci_burst_cheaper_type_available", text)
+
+    def test_without_every_listed_price_there_is_no_comparison(self):
+        _, summary, _, text = self.export([self.quote("m8g.xlarge", 20_000), self.quote("m6g.xlarge", 1_000)])
+        self.assertIn('use="watched"} 1000\n', text)
+        self.assertNotIn("ci_burst_cheaper_type_available", text)
+        self.assertIsNone(summary.cheaper_types)
+
+    def test_a_failed_read_omits_only_the_price_series(self):
+        for error in (ProviderRefusal("AWS_UNCERTAIN", "Throttling", uncertain=True), AttributeError("synthetic")):
+            with self.subTest(type(error).__name__):
+                _, _, result, text = self.export(error=error)
+                self.assertNotIn("ci_burst_spot_price_micros", text)
+                self.assertNotIn("ci_burst_cheaper_type_available", text)
+                self.assertIn("ci_burst_pause_active", text)
+                self.assertEqual(result["notes"].count("spot_prices_omitted"), 1)
+
+    def test_the_prices_are_read_after_the_consoles_in_the_time_that_is_left(self):
+        exporter = self.build([instance(self.WORKER)], {self.WORKER: CLEAN_BOOT})
+        state = {"database": str(self.root / "state" / "state.sqlite3")}
+        exporter.config = load(write_config(self.root, config={"state": state, "aws": self.TYPES}))
+        order, elapsed = [], [0.0]
+        exporter.monotonic = lambda: elapsed[0]
+        console = exporter.aws.console_output
+
+        def slow_console(identifiers):
+            order.append("console")
+            elapsed[0] += 100
+            return console(identifiers)
+
+        def prices(*_, deadline):
+            order.append(deadline - NOW)
+            return []
+
+        exporter.aws.console_output, exporter.aws.spot_quotes = slow_console, prices
+        self.run_export(exporter)
+        self.assertEqual(order[:2], ["console", 20])
+
+    def test_without_a_watch_list_there_is_no_call_and_no_series(self):
+        exporter, _, result, text = self.export(types={"instance_types": ["m8g.xlarge"]})
+        exporter.aws.spot_quotes.assert_not_called()
+        self.assertNotIn("ci_burst_spot_price_micros", text)
+        self.assertNotIn("ci_burst_cheaper_type_available", text)
+        self.assertNotIn("spot_prices_omitted", result["notes"])
 
 
 if __name__ == "__main__":

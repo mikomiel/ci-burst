@@ -1052,6 +1052,25 @@ class ApplyTests(ControllerCase):
         self.assertIn("expiry_cleanup", result)
         self.assertEqual(len([call for call in self.aws.calls if call[0] == "run_spot"]), 0)
 
+    def test_one_pass_terminates_what_one_request_can_name_and_the_next_pass_the_rest(self):
+        expired = self.clock.now - 10
+        for name in ("a", "b"):
+            self.seed(operation_id=name, instance_id="i-" + name, expires_at=expired)
+        controller = self.build(observation=observation_demand())
+        self.aws.instances_result = [
+            instance(instance_id="i-" + name, operation=name, expires_at=expired) for name in ("a", "b")
+        ]
+        with mock.patch("ci_burst.controller.MAX_REQUEST_IDS", 1):
+            first = controller.apply()["expiry_cleanup"]
+            states = {name: self.reopened().operation(name).state for name in ("a", "b")}
+            self.assertEqual({"i-" + name for name in states if states[name] == "terminating"}, set(first))
+            self.aws.instances_result = [
+                replace(item, state="shutting-down") if item.instance_id in first else item
+                for item in self.aws.instances_result
+            ]
+            second = self.build(observation=observation_demand(), aws=self.aws).apply()["expiry_cleanup"]
+        self.assertEqual((len(first), sorted(first + second)), (1, ["i-a", "i-b"]))
+
     def test_denied_expiry_cleanup_stays_unresolved(self):
         operation_id = self.seed(state="running", expires_at=self.clock.now - 10)
         controller = self.build(observation=observation_demand())
@@ -4868,6 +4887,18 @@ class ReapTests(ControllerCase):
         self.assertEqual(result["decision"], "termination_requested")
         self.assertEqual(self.aws.terminated, ["i-expired"])
         self.assertIn("not confirmed removal", result["confirmation"])
+
+    def test_reap_requests_at_most_what_one_request_can_name(self):
+        controller = self.build()
+        self.aws.instances_result = [
+            instance(instance_id="i-" + name, operation=name, expires_at=self.clock.now - 5) for name in ("a", "b")
+        ]
+        with mock.patch("ci_burst.controller.MAX_REQUEST_IDS", 1):
+            result = controller.reap(apply=True)
+        self.assertEqual(self.aws.mutations(), [("terminate", ["i-a"])])
+        self.assertEqual(result["termination_requested"], ["i-a"])
+        cleanup = result["cleanup"]
+        self.assertEqual((cleanup["expired"], cleanup["requested"], cleanup["unresolved"]), (2, 1, 2))
 
     def test_reap_refuses_an_instance_without_an_operation_identity(self):
         controller = self.build()

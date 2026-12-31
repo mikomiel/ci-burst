@@ -36,6 +36,7 @@ from .aws import (
     DEPLOYMENT_TAG,
     EXPIRES_TAG,
     MANAGED_TAG,
+    MAX_REQUEST_IDS,
     OPERATION_TAG,
     Aws,
     SpotQuote,
@@ -526,7 +527,8 @@ class Controller:
             result["termination_requested"] = []
             cleanup["completed_at"] = self.clock()
             return result
-        identifiers = [item["instance_id"] for item in expired]
+        # One request for each run, so its answer covers all of it; the next run takes the rest.
+        identifiers = [item["instance_id"] for item in expired[:MAX_REQUEST_IDS]]
         result["termination_requested"] = identifiers
         cleanup["requested"] = len(identifiers)
         if identifiers:
@@ -1552,6 +1554,7 @@ class Controller:
             result["expiry_refusals"] = refused
         if not targets:
             return False
+        del targets[MAX_REQUEST_IDS:]  # one request for each pass; the next pass takes the rest
         try:
             self.aws.terminate(targets)
         except ProviderRefusal as refusal:

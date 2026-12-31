@@ -470,8 +470,8 @@ class Aws:
         return identifiers
 
     def terminate(self, instance_ids):
-        for batch in itertools.batched(instance_ids, MAX_REQUEST_IDS):
-            self._call("terminate_instances", InstanceIds=list(batch))
+        """Send one request; the caller names at most ``MAX_REQUEST_IDS`` instances."""
+        self._call("terminate_instances", InstanceIds=list(instance_ids))
 
 
 def _sdk_config(**overrides):

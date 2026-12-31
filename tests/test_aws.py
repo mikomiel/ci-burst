@@ -429,7 +429,7 @@ class AdapterTests(unittest.TestCase):
                 CreditSpecification(present=True, value=None),
             )
 
-    def test_a_request_never_names_more_identifiers_than_the_provider_accepts(self):
+    def test_an_inventory_request_never_names_more_identifiers_than_the_provider_accepts(self):
         requests = []
 
         class Client:
@@ -437,16 +437,8 @@ class AdapterTests(unittest.TestCase):
                 requests.append(len(InstanceIds))
                 return {"Reservations": []}
 
-            def terminate_instances(self, InstanceIds):
-                requests.append(len(InstanceIds))
-                return {}
-
-        aws = Aws(self.config, client=Client())
-        for call in (aws.instances, aws.terminate):
-            with self.subTest(call=call.__name__):
-                requests.clear()
-                call([f"i-{index}" for index in range(1001)])
-                self.assertEqual(requests, [1000, 1])
+        Aws(self.config, client=Client()).instances([f"i-{index}" for index in range(1001)])
+        self.assertEqual(requests, [1000, 1])
 
     def test_template_must_terminate_on_shutdown(self):
         self.client.responses = [

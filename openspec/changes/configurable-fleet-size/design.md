@@ -14,8 +14,9 @@ candidates, at least 20: the ratio of the former limits, 20 reads for 16 workers
   out each time, and consoles that hang cannot stop each run.
 - An order by the oldest read was not chosen: a worker that never answers has no record,
   so it would be read first on each run.
-- One `TerminateInstances` or `DescribeInstances` request names at most 1000 instances,
-  the limit of AWS. If one request fails, the next run sends the rest again.
+- One request names at most 1000 instances, the limit of AWS. `DescribeInstances` is split.
+  One `apply` pass or `reap` run sends one `TerminateInstances` request, so its answer covers
+  all that it reports. The next run takes the rest.
 - The allowance, the pause and each launch check are unchanged. No new credential or
   permission.
 

@@ -364,11 +364,15 @@ class ConfigurationTests(NotifyCase):
         self.record.parent.mkdir()
         history = self.record.with_name("config-history.ndjson")
         outputs = {"--state-file": self.root / "export" / "observed.json"}
-        for config in (self.config({}), self.config(self.tables("ntfy"))):
-            for target in (config.path, self.root / "ntfy.url"):
-                with self.subTest(notify=config.notify is not None, target=target):
+        for tables in ({}, self.tables("ntfy")):
+            config = self.config(tables)
+            for target in (config.path, self.root / "ntfy.url", self.record, self.root / "missing"):
+                with self.subTest(notify=bool(tables), target=target):
                     history.symlink_to(target)
                     refuse_outputs(config, outputs)
+                    result = self.run_export(config)
+                    self.assertEqual(result["decision"], "reported")
+                    self.assertIn("config_history_failed", result["notes"])
                 history.unlink()
 
     def test_an_invalid_table_is_refused(self):

@@ -1476,19 +1476,21 @@ def refuse_outputs(config, outputs):
     """
     database = config.state.database
     history = Path(outputs["--state-file"]).parent / CONFIG_HISTORY_FILE
-    inputs = [config.path, history] + [
+    inputs = [config.path] + [
         Path(f"{name}{suffix}")
         for name in (database, os.path.realpath(database))
         for suffix in ("", "-wal", "-shm", "-journal", ".lock")
     ]
+    replaced = [history]
     if config.notify is not None:
-        channel_files = [path for files in config.notify.values() for path in files.values()]
-        record = history.with_name(NOTIFY_STATE_FILE)
-        # The run replaces both files. A symbolic link at the history path only causes ``config_history_failed``.
-        for path, others in ((record, inputs + channel_files), (history, [] if history.is_symlink() else channel_files)):
-            if any(_same_file(path, other) for other in others):
+        inputs += [path for files in config.notify.values() for path in files.values()]
+        replaced.append(history.with_name(NOTIFY_STATE_FILE))
+        # The run replaces both files. A symbolic link at the history path is left out, because it only
+        # causes ``config_history_failed``, whatever it names.
+        for path, other in itertools.product(replaced, inputs):
+            if _same_file(path, other) and not (path == history and history.is_symlink()):
                 raise Refusal("OUTPUT_REFUSED", f"{path.name} beside --state-file is a file that the run reads")
-        inputs += [*channel_files, record]
+    inputs += replaced
     for option, path in outputs.items():
         if os.path.isdir(os.path.realpath(path)):
             raise Refusal("OUTPUT_REFUSED", f"{option} is a directory")

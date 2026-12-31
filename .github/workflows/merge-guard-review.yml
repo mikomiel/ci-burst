@@ -9,7 +9,7 @@ on:
     workflows: [CI, review relay]
     types: [completed]
   schedule:
-    - cron: '*/5 * * * *'
+    - cron: '7 * * * *'
 
 permissions:
   contents: read
@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   gate:
-    # The switch between the two automations. Unset means the previous one.
+    # Kill-switch: keep MERGE_GUARD_ACTIVE set to 'true' while the gate is active.
     if: vars.MERGE_GUARD_ACTIVE == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -32,7 +32,7 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
-      - uses: mikomiel/merge-guard@9d474725e7ae5af4f90868de7e9c33be24eaaae9  # v0.22.0
+      - uses: mikomiel/merge-guard@e685646230da4f122c491697693776f49ae44a9a  # v0.26.2
         with:
           mode: review
           token: ${{ github.token }}

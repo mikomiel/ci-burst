@@ -27,9 +27,6 @@ npm run check:spec
 - A change is ready for a pull request when every command passes.
   `CONTRIBUTING.md` "Review and merge" owns the contexts that `main` requires
   on the exact head.
-- `python3 scripts/github_pr_automation.py review` and `merge` only observe.
-  Do not pass `--apply` in an authoring session. The script refuses it
-  outside the default-branch workflow.
 - Before a push, run the Gitleaks scan that `CONTRIBUTING.md` "Checks"
   describes, with the version that the CI workflow pins. A CI scan after the
   push cannot prevent disclosure.
@@ -63,8 +60,8 @@ npm run check:spec
   merge manually and does not enable a standing auto-merge order.
   When the automation cannot merge, stop and report the pull request and the
   tested head to the maintainer.
-- `.github/merge-guard.toml` owns the merge policy (`scripts/pr_policy.py` only
-  while `MERGE_GUARD_ACTIVE` is not `true`). An approval must end with the line
+- `.github/merge-guard.toml` owns the merge policy (`MERGE_GUARD_ACTIVE` stays
+  `true` as the emergency kill-switch). An approval must end with the line
   `Reviewed-Head: <full head SHA>`; see `CONTRIBUTING.md` "Review and merge".
   Ordinary paths are `README.md`, `CHANGELOG.md`, the 17 explicit `docs/*.md`
   files, the named OpenSpec documents, the explicit non-version `ci_burst/`

@@ -33,9 +33,10 @@ npm run check:spec
 
 ## Project shape
 
-- Forgejo is the only scheduler and the only job-result authority. A VM
-  launch is not a passed job.
-- The scope is one Forgejo repository and one AWS Spot backend.
+- The configured forge is the only scheduler and the only job-result authority.
+  A VM launch is not a passed job.
+- The scope is one repository on one forge, and one AWS Spot backend. The
+  accepted forges are Forgejo, GitHub and GitLab. Only Forgejo works today.
 - The controller observes by default. It launches only on an explicit
   `apply`. The shipped `qualification = "fixtures-only"` default blocks
   `apply` until an operator records live qualification evidence.
@@ -49,6 +50,8 @@ npm run check:spec
 
 ## Working contract
 
+- Before a design change, read `docs/decisions/`. If the task conflicts with an active
+  entry, stop and ask the maintainer.
 - Use a task branch and one focused pull request. Keep one writer per branch
   and worktree. Preserve unrelated work.
 - An agent may read the operator panel and run a settings preview. Applying a

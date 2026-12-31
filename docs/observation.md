@@ -372,6 +372,12 @@ runner counts in `offline_registrations`. No registration counts twice.
 registrations that Forgejo reports as `idle`, and no metric is added for that
 status.
 
+Forgejo returns the list in pages, and the read follows them to the end. A page
+that is refused, or a list that takes longer than `forgejo.timeout_seconds`,
+refuses the whole read. Forgejo sorts the list by the last contact of each runner,
+so a runner that moves between two pages counts once, or is missing until the next
+read.
+
 Any status other than these three refuses the whole read with
 `FORGEJO_RUNNERS_UNKNOWN_STATUS`. A status that is not a string, and a missing
 status, are refused the same way. A response that is not JSON, or that the JSON

@@ -11,12 +11,12 @@ updates:
     cooldown:
       default-days: 3
       exclude:
-        - "mikomiel/merge-guard*"
+        - "mikomiel/exactmerge*"
     groups:
-      # The first group that matches wins. merge-guard gets a pull request of its own.
-      merge-guard:
+      # The first group that matches wins. ExactMerge gets a pull request of its own.
+      exactmerge:
         patterns:
-          - "mikomiel/merge-guard*"
+          - "mikomiel/exactmerge*"
       github-actions:
         patterns:
           - "*"

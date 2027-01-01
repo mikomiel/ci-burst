@@ -1,11 +1,11 @@
 # Updates one approved pull request that is behind `main`, after each merge run. It never
 # merges. The GitHub App and the environment are described in "Optional: update pull
-# requests one at a time" of https://github.com/mikomiel/merge-guard/blob/main/docs/setup.md
-name: merge-guard advance
+# requests one at a time" of https://github.com/mikomiel/exactmerge/blob/main/docs/setup.md
+name: exactmerge advance
 
 on:
   workflow_run:
-    workflows: ["merge-guard merge"]
+    workflows: ["exactmerge merge"]
     types: [completed]
   schedule:
     - cron: "37 * * * *"
@@ -15,20 +15,20 @@ permissions:
   contents: read
 
 concurrency:
-  group: merge-guard-advance
+  group: exactmerge-advance
   cancel-in-progress: false
 
 jobs:
   advance:
     # The same kill-switch as the merge. A merge run whose job was skipped changed nothing.
-    if: vars.MERGE_GUARD_ACTIVE == 'true' && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'skipped')
+    if: vars.EXACTMERGE_ACTIVE == 'true' && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # Holds the App key. Allow only the base branch to use this environment.
     # `deployment: false` uses it without a deployment record:
     # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idenvironment
     environment:
-      name: merge-guard-advance
+      name: exactmerge-advance
       deployment: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -46,7 +46,7 @@ jobs:
           permission-checks: read
           permission-issues: read
           permission-statuses: read
-      - uses: mikomiel/merge-guard@765b84ae785263d404d046fd8b6e38fdf235023b  # v0.26.4
+      - uses: mikomiel/exactmerge@c92905601bb107239283df82f80e90e0147e2d93  # v0.27.0
         with:
           mode: advance
           token: ${{ steps.app-token.outputs.token }}

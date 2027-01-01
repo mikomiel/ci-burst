@@ -1,9 +1,9 @@
-# Merges at most one eligible pull request for each run, with merge-guard.
-name: merge-guard merge
+# Merges at most one eligible pull request for each run, with ExactMerge.
+name: exactmerge merge
 
 on:
   workflow_run:
-    workflows: [merge-guard review]
+    workflows: [exactmerge review]
     types: [completed]
   schedule:
     - cron: '17,47 * * * *'
@@ -18,13 +18,13 @@ permissions:
   statuses: read
 
 concurrency:
-  group: merge-guard-merge
+  group: exactmerge-merge
   cancel-in-progress: false
 
 jobs:
   merge:
-    # Kill-switch: keep MERGE_GUARD_ACTIVE set to 'true' while the gate is active.
-    if: vars.MERGE_GUARD_ACTIVE == 'true' && (github.event_name != 'workflow_run' || github.event.workflow_run.event != 'schedule')
+    # Kill-switch: keep EXACTMERGE_ACTIVE set to 'true' while the gate is active.
+    if: vars.EXACTMERGE_ACTIVE == 'true' && (github.event_name != 'workflow_run' || github.event.workflow_run.event != 'schedule')
     outputs:
       merged: ${{ steps.gate.outputs.merged }}
     runs-on: ubuntu-24.04
@@ -35,7 +35,7 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
       - id: gate
-        uses: mikomiel/merge-guard@765b84ae785263d404d046fd8b6e38fdf235023b  # v0.26.4
+        uses: mikomiel/exactmerge@c92905601bb107239283df82f80e90e0147e2d93  # v0.27.0
         with:
           mode: merge
           token: ${{ github.token }}

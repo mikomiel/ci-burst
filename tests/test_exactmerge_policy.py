@@ -1,4 +1,4 @@
-"""The merge-guard policy of this repository, value by value.
+"""The ExactMerge policy of this repository, value by value.
 
 Every value decides who can approve or what merges without a person, so a change here is deliberate.
 """
@@ -7,7 +7,7 @@ import tomllib
 import unittest
 from pathlib import Path
 
-POLICY = Path(__file__).resolve().parents[1] / ".github" / "merge-guard.toml"
+POLICY = Path(__file__).resolve().parents[1] / ".github" / "exactmerge.toml"
 INTENDED = {
     "repository": {
         "name": "mikomiel/ci-burst",
@@ -21,8 +21,8 @@ INTENDED = {
         "require_app_approval": True,
         "required_checks": ["planning", "public-content", "dependency-review"],
         "gate_context": "review",
-        "review_workflow": "merge-guard-review.yml",
-        "merge_workflow": "merge-guard-merge.yml",
+        "review_workflow": "exactmerge-review.yml",
+        "merge_workflow": "exactmerge-merge.yml",
         "carry_unchanged_diff": False,
         "require_reviewed_head": True,
         "allow_clean_refresh": True,
@@ -101,7 +101,7 @@ INTENDED = {
 }
 
 
-class MergeGuardPolicyTests(unittest.TestCase):
+class ExactMergePolicyTests(unittest.TestCase):
     def test_the_policy_is_exactly_the_intended_one(self) -> None:
         self.assertEqual(tomllib.loads(POLICY.read_text()), INTENDED)
 

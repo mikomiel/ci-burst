@@ -9,26 +9,26 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const workflow = (name) => parse(readFileSync(resolve(root, '.github/workflows', name), 'utf8'));
 const defaultBranch = '${{ github.event.repository.default_branch }}';
 
-test('the merge-guard kill-switch guards every workflow', () => {
+test('the ExactMerge kill-switch guards every workflow', () => {
   const condition = (name, job) => workflow(name).jobs[job].if;
-  assert.equal(condition('merge-guard-review.yml', 'gate'), "vars.MERGE_GUARD_ACTIVE == 'true'");
+  assert.equal(condition('exactmerge-review.yml', 'gate'), "vars.EXACTMERGE_ACTIVE == 'true'");
   assert.equal(
-    condition('merge-guard-merge.yml', 'merge'),
-    "vars.MERGE_GUARD_ACTIVE == 'true' && (github.event_name != 'workflow_run' || github.event.workflow_run.event != 'schedule')",
+    condition('exactmerge-merge.yml', 'merge'),
+    "vars.EXACTMERGE_ACTIVE == 'true' && (github.event_name != 'workflow_run' || github.event.workflow_run.event != 'schedule')",
   );
   assert.equal(
-    condition('merge-guard-advance.yml', 'advance'),
-    "vars.MERGE_GUARD_ACTIVE == 'true' && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'skipped')",
+    condition('exactmerge-advance.yml', 'advance'),
+    "vars.EXACTMERGE_ACTIVE == 'true' && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'skipped')",
   );
 });
 
 for (const [file, id, mode, sources, cron, permission] of [
-  ['merge-guard-review.yml', 'gate', 'review', ['CI', 'review relay'], '7 * * * *',
+  ['exactmerge-review.yml', 'gate', 'review', ['CI', 'review relay'], '7 * * * *',
     { contents: 'read', 'pull-requests': 'read', checks: 'read', statuses: 'write' }],
-  ['merge-guard-merge.yml', 'merge', 'merge', ['merge-guard review'], '17,47 * * * *',
+  ['exactmerge-merge.yml', 'merge', 'merge', ['exactmerge review'], '17,47 * * * *',
     { contents: 'write', 'pull-requests': 'write', issues: 'write', checks: 'read', actions: 'read', statuses: 'read' }],
 ]) {
-  test(`${file}: merge-guard runs only from the default branch and a full pin`, () => {
+  test(`${file}: ExactMerge runs only from the default branch and a full pin`, () => {
     const w = workflow(file);
     assert.deepEqual(Object.keys(w).sort(), ['concurrency', 'jobs', 'name', 'on', 'permissions']);
     assert.deepEqual(Object.keys(w.on).sort(), ['schedule', 'workflow_run']);
@@ -48,15 +48,15 @@ for (const [file, id, mode, sources, cron, permission] of [
     assert.deepEqual(unexpected, []);
     assert.match(checkout.uses, /^actions\/checkout@[a-f0-9]{40}$/);
     assert.deepEqual(checkout.with, { ref: defaultBranch, 'persist-credentials': false });
-    assert.match(execute.uses, /^mikomiel\/merge-guard@[a-f0-9]{40}$/);
+    assert.match(execute.uses, /^mikomiel\/exactmerge@[a-f0-9]{40}$/);
     assert.deepEqual(execute.with, { mode, token: '${{ github.token }}' });
   });
 }
 
 test('the advance workflow keeps the App key away from pull requests', () => {
-  const w = workflow('merge-guard-advance.yml');
+  const w = workflow('exactmerge-advance.yml');
   assert.deepEqual(w.on, {
-    workflow_run: { workflows: ['merge-guard merge'], types: ['completed'] },
+    workflow_run: { workflows: ['exactmerge merge'], types: ['completed'] },
     schedule: [{ cron: '37 * * * *' }],
   });
   assert.deepEqual(w.permissions, { contents: 'read' });
@@ -65,7 +65,7 @@ test('the advance workflow keeps the App key away from pull requests', () => {
   const job = w.jobs.advance;
   assert.deepEqual(Object.keys(job).sort(), ['environment', 'if', 'runs-on', 'steps', 'timeout-minutes']);
   // Only the default branch can use this environment, which holds the key.
-  assert.deepEqual(job.environment, { name: 'merge-guard-advance', deployment: false });
+  assert.deepEqual(job.environment, { name: 'exactmerge-advance', deployment: false });
   const [checkout, token, execute, ...unexpected] = job.steps;
   assert.deepEqual(unexpected, []);
   assert.deepEqual(checkout.with, { ref: defaultBranch, 'persist-credentials': false });
@@ -83,24 +83,24 @@ test('the advance workflow keeps the App key away from pull requests', () => {
   assert.deepEqual(execute.with, { mode: 'advance', token: '${{ steps.app-token.outputs.token }}' });
 });
 
-test('the merge-guard workflows run one commit', () => {
+test('the ExactMerge workflows run one commit', () => {
   // They must apply the same rules. The pin itself is not written here.
   const pin = (name, job) => workflow(name).jobs[job].steps.at(-1).uses;
-  assert.equal(pin('merge-guard-review.yml', 'gate'), pin('merge-guard-merge.yml', 'merge'));
-  assert.equal(pin('merge-guard-advance.yml', 'advance'), pin('merge-guard-merge.yml', 'merge'));
+  assert.equal(pin('exactmerge-review.yml', 'gate'), pin('exactmerge-merge.yml', 'merge'));
+  assert.equal(pin('exactmerge-advance.yml', 'advance'), pin('exactmerge-merge.yml', 'merge'));
 });
 
-test('every workflow that wakes merge-guard exists', () => {
+test('every workflow that wakes ExactMerge exists', () => {
   // GitHub ignores an unknown name in `workflow_run` without an error, so a rename would go unnoticed.
   const files = readdirSync(resolve(root, '.github/workflows')).filter((name) => name.endsWith('.yml'));
   const names = files.map((name) => workflow(name).name);
-  for (const file of ['merge-guard-review.yml', 'merge-guard-merge.yml', 'merge-guard-advance.yml']) {
+  for (const file of ['exactmerge-review.yml', 'exactmerge-merge.yml', 'exactmerge-advance.yml']) {
     for (const source of workflow(file).on.workflow_run.workflows) assert.ok(names.includes(source), source);
   }
 });
 
-test('the merge-guard release call needs a landed merge', () => {
-  const { merge, release } = workflow('merge-guard-merge.yml').jobs;
+test('the ExactMerge release call needs a landed merge', () => {
+  const { merge, release } = workflow('exactmerge-merge.yml').jobs;
   assert.deepEqual(merge.outputs, { merged: '${{ steps.gate.outputs.merged }}' });
   assert.equal(merge.steps[1].id, 'gate');
   assert.deepEqual(release, {
@@ -210,7 +210,7 @@ test('the release publishes the image and the package before the GitHub release 
     if (job === pypi) continue;
     const [step, ...unexpected] = job.steps;
     assert.deepEqual(unexpected, []);
-    assert.match(step.uses, new RegExp(`^mikomiel/merge-guard/actions/release-${name}@[a-f0-9]{40}$`));
+    assert.match(step.uses, new RegExp(`^mikomiel/exactmerge/actions/release-${name}@[a-f0-9]{40}$`));
   }
   assert.deepEqual(image.steps[0].with, { image: 'ghcr.io/mikomiel/ci-burst' });
   assert.deepEqual(python.steps[0].with, { command: 'ci-burst --help' });

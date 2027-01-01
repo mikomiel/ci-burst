@@ -309,6 +309,7 @@ prefer_cheaper_by_percent = 0
 # watch_saving_percent = 5
 max_spot_price = "0.1200"
 max_lifetime_seconds = 3600
+# Omit it when the AWS keys come from environment variables.
 profile = "default"
 
 [[aws.availability_zones]]

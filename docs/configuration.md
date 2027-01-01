@@ -45,9 +45,15 @@ the configuration file directory. A token file is opened without blocking or
 following a link; it must be a regular file of at most 4096 bytes with no
 world-access bits (`st_mode & 0o007 == 0`, so `0600` and `0640` are accepted),
 hold UTF-8 printable-ASCII token text without a space and have at most one
-trailing newline stripped. A refusal names the variable or path and never the
-token value. The same rules apply to `[registration_cleanup]` and are described
+trailing newline stripped. Every run reads the file again. A tool that renews the
+token must replace the file with an atomic rename of a regular file, not with a
+changed link, as a mounted Kubernetes Secret does. A refusal names the variable or
+path and never the token value. The same rules apply to `[registration_cleanup]` and are described
 with its keys in [observation.md](observation.md#prune-runner-registrations).
+
+`aws.profile` names a profile of the shared AWS files. When it is set, also to
+`default`, the AWS SDK ignores `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in the
+environment. Omit the key if a wrapper supplies the credentials as variables.
 
 Optional keys: `forgejo.timeout_seconds` (an integer in `1..60`, default `10`),
 `forgejo.max_response_bytes` (an integer in `1024..64000000`, default `2000000`),

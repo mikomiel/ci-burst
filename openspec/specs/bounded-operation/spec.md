@@ -8,7 +8,7 @@ admission, independent expiry cleanup and no implicit permission to spend.
 
 ### Requirement: Bounded fleet admission
 The controller MUST admit at most the configured `controller.max_instances`
-(1..16, default 1) concurrent owned workers. Each worker MUST have its own launch
+(a whole number of at least 1, default 1) concurrent owned workers. Each worker MUST have its own launch
 intent, reservation, ledger operation and idempotency token, and one request MUST
 create exactly one instance. A batch MUST NOT exceed the configured limit, the
 remaining allowance or the waiting demand that no recent launch already covers.
@@ -32,6 +32,11 @@ remaining allowance or the waiting demand that no recent launch already covers.
 - **THEN** new admission waits and reports the over-limit condition
 - **AND** no running worker is terminated to satisfy the limit
 - **AND** workers terminate on their own configured lifetime
+
+#### Scenario: A large fleet is configured
+- **WHEN** `controller.max_instances` is above 16
+- **THEN** the configuration is accepted and admission uses it
+- **AND** the allowance, the demand and the pass deadline still bound each batch
 
 ### Requirement: Observation is the default
 Execution without an explicit apply operation MUST remain read-only toward Forgejo, AWS and the controller's durable launch/reservation state. AWS mutation APIs with a provider dry-run flag MUST NOT substitute for this isolation.

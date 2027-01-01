@@ -1,5 +1,5 @@
 # Scans pull requests from forks as data, before a maintainer approves their CI. See
-# https://github.com/mikomiel/merge-guard/blob/main/docs/reusable-workflows.md#fork-scan
+# https://github.com/mikomiel/exactmerge/blob/main/docs/reusable-workflows.md#fork-scan
 name: fork scan
 
 on:
@@ -26,6 +26,6 @@ jobs:
       actions: read
       statuses: write
     cache-mode: none
-    uses: mikomiel/merge-guard/.github/workflows/fork-scan.yml@765b84ae785263d404d046fd8b6e38fdf235023b  # v0.26.4
+    uses: mikomiel/exactmerge/.github/workflows/fork-scan.yml@c92905601bb107239283df82f80e90e0147e2d93  # v0.27.0
     with:
       pull_request: ${{ inputs.pull_request || '' }}

@@ -74,9 +74,9 @@ apt-get install -y --no-install-recommends \
   libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 \
   libxkbcommon0 libxrandr2
 
-# Binary only for loopback nginx tests; never run a daemon in worker images.
-systemctl disable --now nginx.service || true
-systemctl mask nginx.service
+# Binaries only, for tests: a daemon delays the job, which starts after multi-user.target.
+systemctl disable --now nginx.service postgresql.service || true
+systemctl mask nginx.service postgresql.service
 
 # The unprivileged account jobs run as. A baked image must never carry a
 # previous registration; the runtime bootstrap removes any stale file before

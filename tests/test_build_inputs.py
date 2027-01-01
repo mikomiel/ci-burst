@@ -546,7 +546,7 @@ class WorkerBuildInputsTests(unittest.TestCase):
         packages = shlex.split(install.replace("\\\n", " "))
         self.assertIn("acl", packages)
         self.assertIn("nginx-light", packages)
-        mask = self.script.index("systemctl mask nginx.service")
+        mask = self.script.index("systemctl mask nginx.service postgresql.service")
         probe_tools = self.script.index("for tool in ")
         nginx_probe = self.script.index("if [ -x /usr/sbin/nginx ]; then")
         refusal = self.script.index('if [ "$miss" -ne 0 ]; then')

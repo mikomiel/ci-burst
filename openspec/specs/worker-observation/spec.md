@@ -12,8 +12,9 @@ visible as an event rather than as a stalled queue.
 
 The command MUST read evidence only from the provider console of instances that carry this
 deployment's ownership tags. It MUST NOT call the queue interface, hold a queue
-credential, or mutate any provider resource. It MUST bound one run at a small fixed number
-of console reads and a fixed number of bytes per console, and keep the end of a longer one.
+credential, or mutate any provider resource. It MUST read at most 20 consoles in one run, or five for each
+four unfinished live candidates when that is more, and a fixed number of bytes per console,
+and keep the end of a longer one.
 
 #### Scenario: Owned instances are observed
 - **WHEN** the deployment owns instances and the command runs
@@ -22,9 +23,9 @@ of console reads and a fixed number of bytes per console, and keep the end of a 
 - **AND** no queue request is made and no resource is created, modified or terminated
 
 #### Scenario: The bound is exceeded
-- **WHEN** more unfinished non-terminal owned instances than `MAX_CONSOLE_READS` are candidates in one run
-- **THEN** the command refuses with `console_read_cap_exceeded` and exit code 2
-- **AND** it writes no event and no metrics file
+- **WHEN** 40 unfinished non-terminal owned instances are candidates in one run
+- **THEN** the run selects each of them for a read
+- **AND** the time bound of the first reads still applies
 
 #### Scenario: An instance ages out
 - **WHEN** the provider no longer knows one of the owned instance identifiers
@@ -147,7 +148,7 @@ The command MUST persist what it has already emitted, MUST prune those per-insta
 - **AND** the run emits no new event
 
 #### Scenario: A refused run leaves the record alone
-- **WHEN** a run refuses with `console_read_cap_exceeded`
+- **WHEN** a run refuses because no first read answers
 - **THEN** the record is not rewritten
 - **AND** its modification time ages, so the brake sees it as `stale` after 600 seconds
 
@@ -205,7 +206,7 @@ The command MUST persist what it has already emitted, MUST prune those per-insta
 #### Scenario: The record is deleted
 - **WHEN** the record is deleted
 - **THEN** the controller reports the evidence state `missing` and admits as it would without the brake
-- **AND** the next run rebuilds records from the consoles that it reads within its per-run read budget (`MAX_CONSOLE_READS`, live workers first) among the owned instances that the provider still lists, stamped with that run's time
+- **AND** the next run rebuilds records from the consoles that it reads within its per-run read budget (live workers first) among the owned instances that the provider still lists, stamped with that run's time
 - **AND** a console that it defers past that budget (`console_read_deferred`) waits for a later run while the provider still lists the instance
 - **AND** the emitted history and the cumulative counters are lost as before
 
@@ -216,7 +217,7 @@ The command MUST persist what it has already emitted, MUST prune those per-insta
 - **AND** the brake's reader refuses the same files, so the command never keeps such a record and rewrites it with a fresh modification time
 
 #### Scenario: A repeated instance key does not turn a registered worker into a hold
-- **WHEN** the record names one instance key twice, a registered record first and a futile record last, beside two other futile records, and the command runs over those three finished workers, which fit within its per-run read budget (`MAX_CONSOLE_READS`)
+- **WHEN** the record names one instance key twice, a registered record first and a futile record last, beside two other futile records, and the command runs over those three finished workers, which fit within its per-run read budget
 - **THEN** the command drops the file whole and reads the consoles of the three workers again
 - **AND** when the console that it reads still shows the registration evidence, the worker is recorded as registered and the controller's reader finds no hold in the record that the run writes
 
@@ -249,7 +250,7 @@ The command MUST persist what it has already emitted, MUST prune those per-insta
 
 #### Scenario: A damaged record that the run does not read is no evidence
 - **WHEN** more damaged records of workers that had not ended, and that the provider now lists as terminated, remain than the per-run read budget allows
-- **THEN** the run reads at most `MAX_CONSOLE_READS` consoles and notes `console_read_deferred`
+- **THEN** the run reads at most that budget of consoles and notes `console_read_deferred`
 - **AND** it keeps the other records, and they are no evidence
 
 #### Scenario: Lost evidence is not recovered
@@ -458,32 +459,29 @@ that refuses MUST NOT count a worker. A record MUST add at most one to each coun
 ### Requirement: Turnover defers surplus candidates rather than refusing
 
 A finished record MUST NOT be read again, and live workers MUST be read before
-termination history. Surplus candidates the run will not read MUST be deferred and
-reported, and read on a later run when the budget allows. The deferral
-applies while the unfinished non-terminal candidates fit within the per-run read budget;
-above it the command MUST refuse under the refusal requirement, because live evidence
-cannot be covered in one run.
+termination history. The read budget of a run MUST hold every first read of a
+non-terminal worker. Surplus candidates the run will not read MUST be deferred and reported, and
+read on a later run when the budget allows.
 
 #### Scenario: Surplus terminal history is deferred
-- **WHEN** the unfinished non-terminal candidates fit within the per-run read budget and terminal owned instances push the candidate count above it
+- **WHEN** terminal owned instances push the candidate count above the per-run read budget
 - **THEN** the run reports `console_read_deferred` and does not refuse
 
 #### Scenario: Turnover exceeds the per-run read budget
 - **WHEN** the provider still lists terminal owned instances and the run has more
-  candidates than the per-run read budget, while its unfinished non-terminal
-  candidates fit within that budget
+  candidates than the per-run read budget
 - **THEN** the run reads up to the budget and reports the deferral
 - **AND** it publishes the events and metrics for the records it read
 - **AND** the deferred records are candidates on a later run
 
 ### Requirement: Termination history is read in a fair order
 
-A first read is a candidate that no read observed in a final state; a repeated read is
-any other candidate, whatever its state now. The run MUST read first reads before
-repeated reads: non-terminated ones, then terminated ones, each in provider order, and
-MUST publish them before any repeated read. Repeated reads MUST use only the budget
-first reads leave, oldest read first, and MUST stop near the run's time limit; a refused
-one MUST NOT stop the others. A repeated read only adds evidence.
+A first read is a candidate that no read observed in a final state; any other is a
+repeated read. The run MUST select first reads first: non-terminated, then terminated
+ones, each in provider order; it MUST mix more than 20 at random. It MUST publish them before
+repeated reads, which MUST use only the budget left, oldest read first, and stop near the
+run's time limit; a refused one MUST NOT stop the others. A repeated read only adds
+evidence.
 
 #### Scenario: More ended workers than the remaining budget
 - **WHEN** repeated reads exceed the budget that the first reads leave, over several runs
@@ -510,17 +508,19 @@ one MUST NOT stop the others. A repeated read only adds evidence.
 - **WHEN** a worker that an earlier read observed `stopped` has no exit marker and live workers are candidates
 - **THEN** the live workers are read first
 
-### Requirement: Observation refuses only when owned instances exceed the limit
+#### Scenario: A run runs out of time
+- **WHEN** more than 20 first reads are selected and the time bound leaves some of them out
+- **THEN** each run reads them in a new order, so no worker is left out on every run
 
-The read budget, `MAX_CONSOLE_READS` (20), MUST exceed the largest supported
-`controller.max_instances`. More non-terminal owned instances than the configured
-value MUST be reported with `above_configured_limit`, not refused. A deferred run
-MUST report the deferral and MUST NOT present itself as complete. The command
-MUST refuse, writing no file, only when unfinished non-terminal candidates exceed
-the budget, with `console_read_cap_exceeded`.
+### Requirement: A fleet above the configured limit is reported
+
+The read budget MUST NOT depend on `controller.max_instances`. More non-terminal owned
+instances than the configured value MUST be reported with `above_configured_limit`, not
+refused. A deferred run MUST report the deferral and MUST NOT present itself as
+complete. The size of the fleet MUST NOT make the command refuse.
 
 #### Scenario: A full fleet leaves reads for ended workers
-- **WHEN** the owned fleet is at the largest supported size and four ended workers were never read
+- **WHEN** 16 live workers are candidates and four ended workers were never read
 - **THEN** one run reads every live worker and the four ended workers
 
 #### Scenario: A supported drain is reported, not refused
@@ -529,9 +529,8 @@ the budget, with `console_read_cap_exceeded`.
 - **AND** the events file and the metrics file are both written
 
 #### Scenario: Live workers exceed the read budget
-- **WHEN** 21 unfinished non-terminal owned workers are candidates in one run
-- **THEN** the command refuses with `console_read_cap_exceeded` and exit code 2
-- **AND** it writes no event and no metrics file
+- **WHEN** 40 unfinished non-terminal owned workers run with `controller.max_instances` set to 1
+- **THEN** the decision is `reported` with 40 console reads and the `above_configured_limit` note
 
 #### Scenario: Turnover is not a bound violation
 - **WHEN** the number of owned instances exceeds the configured limit but every one is reported `terminated`
@@ -618,7 +617,7 @@ The command MUST recognise `STEP claim-timeout` as one more name in the closed s
 - **THEN** the run appends a new record on its own line
 
 ### Requirement: Closed content of a history record
-A record MUST hold only the time, `controller.max_instances`, `controller.min_queue_wait_seconds`, `budget.allowance`, `aws.max_spot_price`, `aws.launch_template_version`, `aws.instance_types` and one digest of all other settings. A zone candidate's own template version MUST be part of that digest.
+A record MUST hold only the time, `controller.max_instances`, `controller.min_queue_wait_seconds`, `budget.allowance`, `aws.max_spot_price`, `aws.launch_template_version`, `aws.instance_types`, `aws.prefer_cheaper_by_percent` when above `0`, `aws.watch_instance_types` and `aws.watch_saving_percent` when a watch list is set, and one digest of all other settings. A zone's own template version MUST be part of that digest.
 
 #### Scenario: Another setting changed
 - **WHEN** a setting that the record does not name changes
@@ -665,11 +664,15 @@ An operator who runs `export` outside the unit MUST pass a `--state-file` in a d
 - **THEN** the command accepts the paths
 
 ### Requirement: Export refuses an output that names the configuration history
-`export` MUST refuse with `OUTPUT_REFUSED` and exit code 2 when an output option names the configuration history beside the state file, including by a symbolic or hard link. It MUST name the option and refuse before it writes a file.
+`export` MUST refuse with `OUTPUT_REFUSED` and exit code 2 when an output option names the configuration history beside the state file, including by a symbolic or hard link. It MUST name the option and refuse before it writes a file. It MUST also refuse when that history is a hard link to the configuration, a file of the ledger or a file of a notification channel.
 
 #### Scenario: An option names the configuration history
 - **WHEN** `--metrics-file`, `--events-file` or `--state-file` names the configuration history beside the state file or a link to it
 - **THEN** the command refuses before it writes a file and the history keeps its bytes
+
+#### Scenario: The history is a hard link to an input
+- **WHEN** the configuration history is a hard link to the configuration file or the ledger
+- **THEN** the command refuses before it writes a file and the input keeps its bytes
 
 ### Requirement: Console grant covers owned instances only
 The shipped example scaler policy MUST allow `ec2:GetConsoleOutput` only on an instance whose `ci-burst:managed` tag is `true` and whose `ci-burst:deployment` tag equals the deployment name.
@@ -721,3 +724,25 @@ When the configuration names a router instance, `export` MUST read its state onc
 #### Scenario: The router read is slow
 - **WHEN** the router read uses all the time of the first console reads
 - **THEN** the run publishes its result and leaves those consoles for a later run
+
+### Requirement: Watched types are optional and no launch candidates
+`aws.watch_instance_types` MUST list at most eight unique type names, none of `aws.instance_types`, and MUST need a non-empty `aws.instance_types`. `aws.watch_saving_percent` MUST be `1..99`, default `5`, and MUST need a watch list. A watched type MUST NOT be a candidate of a new launch.
+
+#### Scenario: A listed type is watched
+- **WHEN** a name is in both lists
+- **THEN** the configuration is refused with `CONFIG_INVALID`
+
+### Requirement: The price of a watched type is published
+With a watch list, each `export` run MUST read the prices once and publish each listed and watched price per zone. It MUST publish `1` for a watched type whose lowest price is at most `100` minus the percentage of the lowest listed price, else `0`, and nothing unless every listed type has a price. A missing or stale price MUST give no sample. Without a watch list it MUST make no price request.
+
+#### Scenario: Exactly the percentage cheaper
+- **WHEN** the value is `5` and a watched type is exactly 5% cheaper
+- **THEN** its series is `1`
+
+#### Scenario: Less than the percentage cheaper
+- **WHEN** the value is `5` and a watched type is 4% cheaper
+- **THEN** its series is `0`
+
+#### Scenario: The price read fails
+- **WHEN** the provider refuses the price read
+- **THEN** the run notes `spot_prices_omitted` and keeps every other series

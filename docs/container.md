@@ -247,6 +247,28 @@ TOML. The image-refresh smoke also mounts the token file and does not supply the
 old environment variable; an unmigrated host fails closed with
 `FORGEJO_TOKEN_MISSING` until the TOML is updated.
 
+### Proxy and custom CA
+
+**Proxy.** Podman copies `HTTPS_PROXY` and `NO_PROXY` from its own environment into the
+container, so a systemd drop-in with `Environment=` is enough. Both the forge client
+and the AWS SDK use them. A proxy that changes AWS requests breaks their signature:
+put `.amazonaws.com` in `NO_PROXY` for such a proxy.
+
+**Custom CA.** The two clients read different variables, and each file replaces the
+default roots of its client:
+
+| Client | Variable |
+| --- | --- |
+| forge and notifications (Python standard library) | `SSL_CERT_FILE` or `SSL_CERT_DIR` |
+| AWS SDK | `AWS_CA_BUNDLE` |
+
+Podman does not copy these variables. Use a drop-in that clears and sets `ExecStart`,
+with a read-only `--volume` for the file and one `--env` for each client that needs it:
+`--env SSL_CERT_FILE=<path>`, `--env AWS_CA_BUNDLE=<path>`. The smoke run of
+`ci-burst-refresh.sh` has no setting for them, so
+[the image refresh](#keep-the-image-current) fails on a host that needs one of them.
+Update the image by hand there.
+
 ## Run one command manually
 
 The scheduled units run the same shape with their fixed container name. Run

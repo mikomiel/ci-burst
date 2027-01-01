@@ -260,13 +260,14 @@ default roots of its client:
 | Client | Variable |
 | --- | --- |
 | forge and notifications (Python standard library) | `SSL_CERT_FILE` or `SSL_CERT_DIR` |
-| AWS SDK | `AWS_CA_BUNDLE` or `REQUESTS_CA_BUNDLE` |
+| AWS SDK | `AWS_CA_BUNDLE` |
 
 Podman does not copy these variables. Use a drop-in that clears and sets `ExecStart`,
-with `--env SSL_CERT_FILE=<path>` and a read-only `--volume` for the file. The smoke run
-of `ci-burst-refresh.sh` has no setting for them, so
-[the image refresh](#keep-the-image-current) fails on a host whose forge needs a custom
-CA. Update the image by hand there.
+with a read-only `--volume` for the file and one `--env` for each client that needs it:
+`--env SSL_CERT_FILE=<path>`, `--env AWS_CA_BUNDLE=<path>`. The smoke run of
+`ci-burst-refresh.sh` has no setting for them, so
+[the image refresh](#keep-the-image-current) fails on a host that needs one of them.
+Update the image by hand there.
 
 ## Run one command manually
 

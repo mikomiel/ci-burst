@@ -50,7 +50,8 @@ it reads or replaces any file.
 
 Each run reads the event file without blocking and without following a link.
 Only a missing event file is an empty stream; a run that cannot read an existing
-one, or finds a link or a FIFO there, exits 1 before it replaces any file.
+one, or finds a link, a FIFO or a directory there, exits 1 before it writes or
+replaces any file.
 
 ### The event stream
 
@@ -129,9 +130,15 @@ reclaim. The worker's record shows how far the reads got. A `console` value of
 the notice is read. A notice during registration is not observed. The watcher
 keeps trying to signal the runner for up to two minutes.
 
-The file is replaced atomically on each run rather than appended to in place, so
-a collector must open it by path and must not hold a descriptor across runs; that
-rewrite is also what makes rotation and the size bound possible.
+A run without new events does not write or replace the file, so its inode and
+its bytes stay as they are. A run with new events appends only its lines to the
+same file and leaves the earlier bytes unchanged, so a collector that reads the
+file by path sees one growing file. The file is replaced whole only when the new
+lines would pass the size bound; the replacement keeps the newest whole lines up
+to half the bound, which is also how a new file is created. An interrupted append
+can leave an incomplete last line: the next run that appends drops that tail
+before its own lines and reports the `event_tail_dropped` note. A run without new
+events leaves such a tail as it is.
 
 Delivery is at least once. `id` is derived from the instance and the marker, so
 a repeat after a crash between publishing an event and saving the dedupe record
@@ -176,7 +183,7 @@ then also carries `fleet_omitted` and `apply_pass_omitted`.
 stopped exporter, and a consumer sees a new value only after the textfile reaches
 the collector. `export` saves the dedupe record under the modification time that
 the record had, then replaces the textfile at `--metrics-file`, and last, after the
-event file (when the run has events to add or the file exists) and the textfile,
+event file (when the run has events to add) and the textfile,
 advances the record's modification time, which is the heartbeat that `apply`
 reads ([Futile launch hold](troubleshooting.md#futile-launch-hold)). So a textfile
 never carries a total that the record lacks. A run that cannot save the
@@ -209,7 +216,7 @@ record under the epoch.
 | bytes read per console | the last 64 KiB |
 | error kinds per instance | 3 |
 | published console text | none |
-| event file | rotated at 4 MiB |
+| event file | appended in place; replaced above 4 MiB and cut to 2 MiB |
 | dedupe record | pruned after 7 days |
 
 The table above bounds one export run. `controller.pass_deadline_seconds` bounds
@@ -292,9 +299,11 @@ counted as `invalid` (`ledger_state_unknown`). None of those is a failure: deriv
 evidence that cannot be validated is discarded, not published.
 
 The event file is the command's own output, and its earlier lines are not checked
-again. Each run replaces the file whole, so an interrupted run leaves no partial
-line, and carries those lines forward as they are until the size bound drops the
-oldest. Do not edit the file by hand.
+again. A run carries those lines forward as they are, appends its new lines to
+the same file and replaces the file whole only above the size bound, where the
+oldest lines are dropped whole. An interrupted append can leave one partial last
+line; the next run that appends drops it and notes `event_tail_dropped`. Do not
+edit the file by hand.
 
 The same rule covers the decoding of the record. `export` refuses a record file
 that holds `NaN`, `Infinity` or `-Infinity`, or in which a JSON object names a

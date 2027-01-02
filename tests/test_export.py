@@ -23,6 +23,7 @@ from ci_burst.config import load
 from ci_burst.errors import ConfigRefusal, ProviderRefusal
 from ci_burst.export import (
     CONSOLE_FINAL_STATES,
+    EVENT_TRIM_BYTES,
     MAX_CONSOLE_READS,
     MAX_EVENTS_BYTES,
     POST_REGISTRATION_STEPS,
@@ -1082,6 +1083,63 @@ class ExporterTests(ExportCase):
         self.assertEqual(len(self.events.read_bytes().splitlines()), 2)
         self.assertNotIn("events_pruned", result["notes"])
 
+    def test_a_run_with_no_new_events_leaves_the_event_file_untouched(self):
+        # The collector reads the file by path. A run with nothing to add must not
+        # replace it, or the collector reads the whole bounded history again.
+        owned = [instance("i-0123456789abcdef0")]
+        consoles = {"i-0123456789abcdef0": CLEAN_BOOT}
+        self.run_export(self.build(owned, consoles))
+        status = os.stat(self.events)
+        before = (self.events.read_bytes(), status.st_mtime_ns, status.st_ino)
+        result = self.run_export(self.build(owned, consoles), now=NOW + 60)
+        self.assertEqual(result["events_emitted"], 0)
+        status = os.stat(self.events)
+        self.assertEqual((self.events.read_bytes(), status.st_mtime_ns, status.st_ino), before)
+
+    def test_a_run_with_new_events_appends_to_the_same_file(self):
+        # New lines are added to the same file, after the earlier bytes, so the
+        # collector sees one growing file and not a new inode.
+        self.run_export(self.build([instance("i-0123456789abcdef0")], {"i-0123456789abcdef0": CLEAN_BOOT}))
+        earlier = self.events.read_bytes()
+        inode = os.stat(self.events).st_ino
+        owned = [
+            instance("i-0123456789abcdef0"),
+            instance("i-0123456789abcdef1", state="terminated", operation=operation_hex(2)),
+        ]
+        consoles = {"i-0123456789abcdef0": CLEAN_BOOT, "i-0123456789abcdef1": CLEAN_BOOT}
+        result = self.run_export(self.build(owned, consoles), now=NOW + 60)
+        self.assertGreater(result["events_emitted"], 0)
+        self.assertEqual(os.stat(self.events).st_ino, inode)
+        body = self.events.read_bytes()
+        self.assertTrue(body.startswith(earlier))
+        self.assertTrue(body.endswith(b"\n"))
+        self.assertEqual(len(body.splitlines()), len(earlier.splitlines()) + result["events_emitted"])
+
+    def test_an_incomplete_last_line_is_dropped_before_the_next_append(self):
+        # An interrupted append can leave a partial last line. A run with no new
+        # event leaves the file alone; the next run that appends drops the tail
+        # first, so the file holds whole lines only, and notes the repair.
+        owned = [instance("i-0123456789abcdef0")]
+        consoles = {"i-0123456789abcdef0": CLEAN_BOOT}
+        self.run_export(self.build(owned, consoles))
+        earlier = self.events.read_bytes()
+        torn = earlier + b'{"event": "step", "id": "i-0123'
+        self.events.write_bytes(torn)
+        untouched = self.run_export(self.build(owned, consoles), now=NOW + 60)
+        self.assertEqual(untouched["events_emitted"], 0)
+        self.assertEqual(self.events.read_bytes(), torn)
+        later = owned + [instance("i-0123456789abcdef1", state="terminated", operation=operation_hex(2))]
+        consoles["i-0123456789abcdef1"] = CLEAN_BOOT
+        result = self.run_export(self.build(later, consoles), now=NOW + 120)
+        self.assertIn("event_tail_dropped", result["notes"])
+        self.assertTrue(self.events.read_bytes().startswith(earlier))
+        self.assertEqual(
+            len(self.events.read_bytes().splitlines()),
+            len(earlier.splitlines()) + result["events_emitted"],
+        )
+        for line in self.events.read_bytes().splitlines():
+            json.loads(line)
+
     def test_events_file_is_rotated_at_its_bound(self):
         self.events.parent.mkdir(parents=True, exist_ok=True)
         line = json.dumps(
@@ -1102,6 +1160,7 @@ class ExporterTests(ExportCase):
         exporter = self.build([instance("i-0123456789abcdef0")], {"i-0123456789abcdef0": CLEAN_BOOT})
         self.run_export(exporter)
         self.assertLessEqual(self.events.stat().st_size, MAX_EVENTS_BYTES)
+        self.assertLessEqual(self.events.stat().st_size, EVENT_TRIM_BYTES)
         body = self.events.read_text()
         self.assertIn('"instance": "i-0123456789abcdef0"', body)
         self.assertLess(body.count(line), count)

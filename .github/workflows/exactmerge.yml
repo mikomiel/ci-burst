@@ -1,0 +1,103 @@
+# .github/workflows/exactmerge.yml — publishes the `review` status, then merges,
+# calls release-please on a landed merge, and advances one approved pull request.
+name: exactmerge
+
+on:
+  workflow_run:
+    workflows: ["CI", "review relay"]
+    types: [completed]
+  schedule:
+    - cron: "7 * * * *"
+
+permissions: {}
+
+concurrency:
+  group: exactmerge
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    # Kill-switch: keep EXACTMERGE_ACTIVE set to 'true' while the gate is active.
+    if: vars.EXACTMERGE_ACTIVE == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: mikomiel/exactmerge@a4a4a23a7809055ed2ea0ee7b4b80140011a23e4  # v0.28.1
+        with:
+          mode: review
+          token: ${{ github.token }}
+
+  merge:
+    needs: gate
+    # Kill-switch: keep EXACTMERGE_ACTIVE set to 'true' while the gate is active.
+    if: "!cancelled() && vars.EXACTMERGE_ACTIVE == 'true' && (needs.gate.result == 'success' || needs.gate.result == 'failure')"
+    outputs:
+      merged: ${{ steps.gate.outputs.merged }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      checks: read
+      actions: read
+      statuses: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - id: gate
+        uses: mikomiel/exactmerge@a4a4a23a7809055ed2ea0ee7b4b80140011a23e4  # v0.28.1
+        with:
+          mode: merge
+          token: ${{ github.token }}
+
+  release:
+    needs: merge
+    if: needs.merge.outputs.merged == 'true'
+    uses: ./.github/workflows/release-please.yml
+    secrets: inherit
+    permissions:
+      contents: write
+      pull-requests: write
+
+  advance:
+    needs: merge
+    if: "!cancelled() && vars.EXACTMERGE_ACTIVE == 'true' && (needs.merge.result == 'success' || needs.merge.result == 'failure')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    environment:
+      name: exactmerge-advance
+      deployment: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e  # v3.5.0
+        with:
+          client-id: ${{ vars.ADVANCE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.ADVANCE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-actions: read
+          permission-checks: read
+          permission-issues: read
+          permission-statuses: read
+      - uses: mikomiel/exactmerge@a4a4a23a7809055ed2ea0ee7b4b80140011a23e4  # v0.28.1
+        with:
+          mode: advance
+          token: ${{ steps.app-token.outputs.token }}

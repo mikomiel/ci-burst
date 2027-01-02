@@ -4,7 +4,7 @@ name: review relay
 on:
   pull_request:
     branches: [main]
-    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, closed, edited]
+    types: [ready_for_review, converted_to_draft, closed, edited]
   pull_request_review:
     types: [submitted, edited, dismissed]
 

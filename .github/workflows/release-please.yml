@@ -5,7 +5,7 @@
 # ci_burst/__init__.py or the manifest), so .github/exactmerge.toml never
 # auto-merges it.
 #
-# `exactmerge merge` calls this workflow when its own run landed a pull request, so a
+# `exactmerge` calls this workflow when its own run landed a pull request, so a
 # sweep or a gate pass that merges nothing costs no release run. `push` keeps the
 # path for a merge performed with a token that does create push events.
 # `workflow_run` is not a trigger here: it fires on every completion of the

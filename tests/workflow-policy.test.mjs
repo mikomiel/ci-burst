@@ -9,39 +9,39 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const workflow = (name) => parse(readFileSync(resolve(root, '.github/workflows', name), 'utf8'));
 const defaultBranch = '${{ github.event.repository.default_branch }}';
 
-test('the ExactMerge kill-switch guards every workflow', () => {
-  const condition = (name, job) => workflow(name).jobs[job].if;
-  assert.equal(condition('exactmerge-review.yml', 'gate'), "vars.EXACTMERGE_ACTIVE == 'true'");
+test('the ExactMerge kill-switch guards every job', () => {
+  const w = workflow('exactmerge.yml');
+  assert.equal(w.jobs.gate.if, "vars.EXACTMERGE_ACTIVE == 'true'");
   assert.equal(
-    condition('exactmerge-merge.yml', 'merge'),
-    "vars.EXACTMERGE_ACTIVE == 'true' && (github.event_name != 'workflow_run' || github.event.workflow_run.event != 'schedule')",
+    w.jobs.merge.if,
+    "!cancelled() && vars.EXACTMERGE_ACTIVE == 'true' && (needs.gate.result == 'success' || needs.gate.result == 'failure')",
   );
   assert.equal(
-    condition('exactmerge-advance.yml', 'advance'),
-    "vars.EXACTMERGE_ACTIVE == 'true' && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'skipped')",
+    w.jobs.advance.if,
+    "!cancelled() && vars.EXACTMERGE_ACTIVE == 'true' && (needs.merge.result == 'success' || needs.merge.result == 'failure')",
   );
 });
 
-for (const [file, id, mode, sources, cron, permission] of [
-  ['exactmerge-review.yml', 'gate', 'review', ['CI', 'review relay'], '7 * * * *',
-    { contents: 'read', 'pull-requests': 'read', checks: 'read', statuses: 'write' }],
-  ['exactmerge-merge.yml', 'merge', 'merge', ['exactmerge review'], '17,47 * * * *',
-    { contents: 'write', 'pull-requests': 'write', issues: 'write', checks: 'read', actions: 'read', statuses: 'read' }],
-]) {
-  test(`${file}: ExactMerge runs only from the default branch and a full pin`, () => {
-    const w = workflow(file);
-    assert.deepEqual(Object.keys(w).sort(), ['concurrency', 'jobs', 'name', 'on', 'permissions']);
-    assert.deepEqual(Object.keys(w.on).sort(), ['schedule', 'workflow_run']);
-    assert.deepEqual(w.on.workflow_run, { workflows: sources, types: ['completed'] });
-    assert.deepEqual(w.on.schedule, [{ cron }]);
-    assert.deepEqual(w.permissions, permission);
-    assert.equal(w.concurrency['cancel-in-progress'], false);
-    assert.deepEqual(Object.keys(w.jobs), mode === 'merge' ? ['merge', 'release'] : ['gate']);
+test('exactmerge.yml: ExactMerge runs only from the default branch and a full pin', () => {
+  const w = workflow('exactmerge.yml');
+  assert.deepEqual(Object.keys(w).sort(), ['concurrency', 'jobs', 'name', 'on', 'permissions']);
+  assert.deepEqual(Object.keys(w.on).sort(), ['schedule', 'workflow_run']);
+  assert.deepEqual(w.on.workflow_run, { workflows: ['CI', 'review relay'], types: ['completed'] });
+  assert.deepEqual(w.on.schedule, [{ cron: '7 * * * *' }]);
+  assert.deepEqual(w.permissions, {});
+  assert.equal(w.concurrency['cancel-in-progress'], false);
+  assert.deepEqual(Object.keys(w.jobs), ['gate', 'merge', 'release', 'advance']);
+  for (const [id, mode, permission, needs] of [
+    ['gate', 'review', { contents: 'read', 'pull-requests': 'read', checks: 'read', statuses: 'write' }, undefined],
+    ['merge', 'merge', { contents: 'write', 'pull-requests': 'write', issues: 'write', checks: 'read', actions: 'read', statuses: 'read' }, 'gate'],
+  ]) {
     const job = w.jobs[id];
     assert.deepEqual(
       Object.keys(job).sort(),
-      ['if', ...(mode === 'merge' ? ['outputs'] : []), 'runs-on', 'steps', 'timeout-minutes'],
+      ['if', ...(mode === 'merge' ? ['needs', 'outputs'] : []), 'permissions', 'runs-on', 'steps', 'timeout-minutes'],
     );
+    assert.deepEqual(job.permissions, permission);
+    assert.equal(job.needs, needs);
     assert.equal(job['runs-on'], 'ubuntu-24.04');
     assert.ok(job['timeout-minutes'] <= 10);
     const [checkout, execute, ...unexpected] = job.steps;
@@ -50,24 +50,19 @@ for (const [file, id, mode, sources, cron, permission] of [
     assert.deepEqual(checkout.with, { ref: defaultBranch, 'persist-credentials': false });
     assert.match(execute.uses, /^mikomiel\/exactmerge@[a-f0-9]{40}$/);
     assert.deepEqual(execute.with, { mode, token: '${{ github.token }}' });
-  });
-}
+  }
+});
 
-test('the advance workflow keeps the App key away from pull requests', () => {
-  const w = workflow('exactmerge-advance.yml');
-  assert.deepEqual(w.on, {
-    workflow_run: { workflows: ['exactmerge merge'], types: ['completed'] },
-    schedule: [{ cron: '37 * * * *' }],
-  });
-  assert.deepEqual(w.permissions, { contents: 'read' });
-  assert.equal(w.concurrency['cancel-in-progress'], false);
-  assert.deepEqual(Object.keys(w.jobs), ['advance']);
-  const job = w.jobs.advance;
-  assert.deepEqual(Object.keys(job).sort(), ['environment', 'if', 'runs-on', 'steps', 'timeout-minutes']);
+test('the advance job keeps the App key away from pull requests', () => {
+  const job = workflow('exactmerge.yml').jobs.advance;
+  assert.deepEqual(Object.keys(job).sort(), ['environment', 'if', 'needs', 'permissions', 'runs-on', 'steps', 'timeout-minutes']);
+  assert.equal(job.needs, 'merge');
+  assert.deepEqual(job.permissions, { contents: 'read' });
   // Only the default branch can use this environment, which holds the key.
   assert.deepEqual(job.environment, { name: 'exactmerge-advance', deployment: false });
   const [checkout, token, execute, ...unexpected] = job.steps;
   assert.deepEqual(unexpected, []);
+  assert.match(checkout.uses, /^actions\/checkout@[a-f0-9]{40}$/);
   assert.deepEqual(checkout.with, { ref: defaultBranch, 'persist-credentials': false });
   assert.match(token.uses, /^actions\/create-github-app-token@[a-f0-9]{40}$/);
   assert.deepEqual(token.with, {
@@ -80,27 +75,27 @@ test('the advance workflow keeps the App key away from pull requests', () => {
     'permission-issues': 'read',
     'permission-statuses': 'read',
   });
+  assert.match(execute.uses, /^mikomiel\/exactmerge@[a-f0-9]{40}$/);
   assert.deepEqual(execute.with, { mode: 'advance', token: '${{ steps.app-token.outputs.token }}' });
 });
 
-test('the ExactMerge workflows run one commit', () => {
+test('the ExactMerge jobs run one commit', () => {
   // They must apply the same rules. The pin itself is not written here.
-  const pin = (name, job) => workflow(name).jobs[job].steps.at(-1).uses;
-  assert.equal(pin('exactmerge-review.yml', 'gate'), pin('exactmerge-merge.yml', 'merge'));
-  assert.equal(pin('exactmerge-advance.yml', 'advance'), pin('exactmerge-merge.yml', 'merge'));
+  const w = workflow('exactmerge.yml');
+  const pin = (job) => w.jobs[job].steps.at(-1).uses;
+  assert.equal(pin('gate'), pin('merge'));
+  assert.equal(pin('advance'), pin('merge'));
 });
 
 test('every workflow that wakes ExactMerge exists', () => {
   // GitHub ignores an unknown name in `workflow_run` without an error, so a rename would go unnoticed.
   const files = readdirSync(resolve(root, '.github/workflows')).filter((name) => name.endsWith('.yml'));
   const names = files.map((name) => workflow(name).name);
-  for (const file of ['exactmerge-review.yml', 'exactmerge-merge.yml', 'exactmerge-advance.yml']) {
-    for (const source of workflow(file).on.workflow_run.workflows) assert.ok(names.includes(source), source);
-  }
+  for (const source of workflow('exactmerge.yml').on.workflow_run.workflows) assert.ok(names.includes(source), source);
 });
 
 test('the ExactMerge release call needs a landed merge', () => {
-  const { merge, release } = workflow('exactmerge-merge.yml').jobs;
+  const { merge, release } = workflow('exactmerge.yml').jobs;
   assert.deepEqual(merge.outputs, { merged: '${{ steps.gate.outputs.merged }}' });
   assert.equal(merge.steps[1].id, 'gate');
   assert.deepEqual(release, {
@@ -118,7 +113,7 @@ test('the review relay holds no permission and wakes on a new base', () => {
   assert.deepEqual(w.on, {
     pull_request: {
       branches: ['main'],
-      types: ['opened', 'reopened', 'synchronize', 'ready_for_review', 'converted_to_draft', 'closed', 'edited'],
+      types: ['ready_for_review', 'converted_to_draft', 'closed', 'edited'],
     },
     pull_request_review: { types: ['submitted', 'edited', 'dismissed'] },
   });

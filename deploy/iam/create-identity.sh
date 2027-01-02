@@ -26,6 +26,7 @@ fail() { echo "create-identity: $*; nothing was changed" >&2; exit 1; }
 [[ $user =~ ^[A-Za-z0-9_-]+$ ]] || fail "the user name may have only letters, digits, - and _"
 [[ $host != -* ]] || fail "the SSH host must not start with -"
 [[ $directory =~ ^/[A-Za-z0-9/_-]+$ ]] || fail "the directory must be an absolute path of plain characters"
+command -v jq >/dev/null || fail "jq is not installed"
 statements=$(jq -r '.Statement[] | "  \(.Effect) \(.Sid): \([.Action] | flatten | join(", "))"' "$policy") ||
   fail "$policy is not a policy"
 ! grep -qE '123456789012|0123456789abcdef0|example-ci-burst' "$policy" || fail "$policy still has example values"

@@ -209,7 +209,7 @@ decisions remain separate operator decisions and are not authorized by it.
 
 ## Checks
 
-Use Node.js 22.20+, Python 3.12+, uv and the committed lockfiles:
+Use Node.js 22.20+, Python 3.12+, uv, `jq` and the committed lockfiles:
 
 ```sh
 npm ci --ignore-scripts

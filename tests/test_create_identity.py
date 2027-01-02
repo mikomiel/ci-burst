@@ -61,8 +61,8 @@ class CreateIdentityTests(unittest.TestCase):
         (self.root / "policy.json").write_text(json.dumps({"Statement": [statement]}))
 
     def run_script(self, *last, user="builder", policy=None, host="host",
-                   directory="/etc/ci-burst/aws-image"):
-        environment = {**os.environ, "PATH": f"{self.root}:{os.environ['PATH']}", "STUB_DIR": str(self.root)}
+                   directory="/etc/ci-burst/aws-image", path=None):
+        environment = {**os.environ, "PATH": path or f"{self.root}:{os.environ['PATH']}", "STUB_DIR": str(self.root)}
         command = [DEPLOY / "create-identity.sh", user, policy or self.root / "policy.json", host, directory, *last]
         result = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=30)
         self.assertNotIn("unexpected", result.stderr)
@@ -95,6 +95,13 @@ class CreateIdentityTests(unittest.TestCase):
         result = self.run_script("apply", host="-host")
         self.assertEqual(result.returncode, 1)
         self.assertIn("the SSH host", result.stderr)
+        self.assertEqual((self.root / "calls").read_text(), "")
+
+    def test_without_jq_it_names_the_tool_and_calls_nothing(self):
+        # The stubs name their shell by path, so this PATH holds them and no jq.
+        result = self.run_script("apply", path=str(self.root))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("jq is not installed", result.stderr)
         self.assertEqual((self.root / "calls").read_text(), "")
 
     def test_it_refuses_before_the_first_change(self):

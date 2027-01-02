@@ -64,6 +64,12 @@ definition, and a repository test fails when `bootstrap.sh`, `provision.sh` or
 is removed, and a tool that is not told to use the cache variables must be
 pointed at a path under `/var/lib/forgejo-runner/cache`.
 
+The cache must belong to the account `runner`. `warm-cache.sh` runs every warm command
+as that account. The bootstrap does not change the owner of cache files, because that
+reads each file's metadata from the snapshot and delays the job. If you fill a cache
+by hand as root, run `chown -R runner:runner /var/lib/forgejo-runner/cache` before you
+create the image.
+
 Jobs get exactly those variables and no others from the bootstrap. A tool that
 needs another variable to find its cache (for example Playwright's browser path)
 needs the consumer's workflow to set it for the job; see [Playwright

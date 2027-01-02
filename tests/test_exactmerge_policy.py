@@ -21,8 +21,8 @@ INTENDED = {
         "require_app_approval": True,
         "required_checks": ["planning", "public-content", "dependency-review"],
         "gate_context": "review",
-        "review_workflow": "exactmerge-review.yml",
-        "merge_workflow": "exactmerge-merge.yml",
+        "review_workflow": "exactmerge.yml",
+        "merge_workflow": "exactmerge.yml",
         "carry_unchanged_diff": False,
         "require_reviewed_head": True,
         "allow_clean_refresh": True,
@@ -97,7 +97,7 @@ INTENDED = {
         ],
         "dependency_update_exemption": False,
     },
-    "advance": {"enabled": True, "include_sensitive": True},
+    "advance": {"enabled": True, "workflow": "exactmerge.yml", "include_sensitive": True},
 }
 
 

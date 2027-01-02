@@ -108,13 +108,13 @@ may take until the next successful sweep to appear.
 
 ### The merge automation kill-switch
 
-The repository variable `EXACTMERGE_ACTIVE` stays `true` while
-`exactmerge review`, `exactmerge merge` and `exactmerge advance` are active.
+The repository variable `EXACTMERGE_ACTIVE` stays `true` while the `gate`,
+`merge` and `advance` jobs in `.github/workflows/exactmerge.yml` are active.
 Setting it to any other value pauses all three as an emergency kill-switch. Only
 the maintainer changes the variable. `.github/exactmerge.toml` is the sole owner
 of the merge policy.
 
-After each merge run, `exactmerge advance` updates one approved pull request of
+After each merge job, `advance` updates one approved pull request of
 this repository that is behind `main`, so that its checks run again. It never
 merges.
 
@@ -138,7 +138,10 @@ cloud resource.
 ## Response expectations
 
 This is a spare-time project with one maintainer. Expect an acknowledgement
-within a few days, not an immediate review.
+within a few days, not an immediate review. If a pull request receives review
+feedback or a follow-up question and there is no reply within 48 hours, the
+maintainer may take over the task to finish it in a fresh pull request
+(crediting you) and close the stalled pull request.
 
 ## Releases
 

@@ -10,7 +10,7 @@ admits exactly one writer; a second writer refuses before any cloud mutation.
 The supported topology is one deployment, one controller host and one ledger
 copy. Tags are ownership metadata, not a distributed lock.
 
-Versions up to 0.26.0 could leave a new ledger half created when its first
+Versions up to 0.27.0 could leave a new ledger half created when its first
 initialization was interrupted, and `apply` then refuses with
 `STATE_UNREADABLE`. If the file has schema version 0 and `operations` holds no
 row, stop `apply` and move the file away.

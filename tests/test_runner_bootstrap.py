@@ -64,8 +64,10 @@ PUBLISHED_FILE_SHA256 = (
 #: that changes only the image and a version that a later one supersedes each
 #: consume a number. Only one publication may be outstanding at a time, so each
 #: later bootstrap change joins the pending one.
-PENDING_TEMPLATE_VERSION = None
-PENDING_FILE_SHA256 = None
+PENDING_TEMPLATE_VERSION = 31
+PENDING_FILE_SHA256 = (
+    "f33341e57a1be0f903231bbb7b43715f853980e24cfbc19e3610caf3dda667d5"
+)
 
 
 def _end_one_job_snippet():
@@ -251,16 +253,6 @@ class RunnerBootstrapTests(unittest.TestCase):
                         self._expected_publication(),
                         (PUBLISHED_TEMPLATE_VERSION + gap, stand_in),
                     )
-
-    def test_filling_in_the_recorded_labels_keeps_the_published_user_data(self):
-        # The digest is that of the file when it still held these labels as text.
-        # Equal bytes mean that version 15 stays valid without a new publication.
-        # The next change of the bootstrap needs a new version: remove this test then.
-        filled = self.script.replace(LABELS_PLACEHOLDER, RECORDED_LABELS)
-        self.assertEqual(
-            hashlib.sha256(filled.encode()).hexdigest(),
-            "afd8c140947b2f6987209004610bd15e732cf220cb3db9fa249bcec8ffde49b8",
-        )
 
     def test_the_configuration_example_lists_the_recorded_labels(self):
         # The walkthrough shows the labels of the recorded deployment, each with the
@@ -576,7 +568,9 @@ class RunnerBootstrapTests(unittest.TestCase):
         # the file is still root-owned, bounded, and shape-checked as a whole
         # value rather than line by line.
         capture = self._line_index("RUNNER_FILE=/var/lib/forgejo-runner/.runner")
-        self.assertLess(capture, self._line_index("chown -R runner:runner"))
+        self.assertLess(capture, self._line_index("chown runner:runner"))
+        # A walk over the cache reads every inode from the snapshot before the job starts.
+        self.assertNotIn("chown -R", self.script)
         self.assertIn("jq -ser", self.script)
         # One JSON document, its raw string checked inside jq before command
         # substitution can strip a trailing newline or fold a second document,

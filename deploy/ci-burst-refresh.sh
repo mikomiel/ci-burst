@@ -60,6 +60,9 @@ RELEASE_IMAGE=ghcr.io/mikomiel/ci-burst
 SMOKE_RETRY_SECONDS=${CI_BURST_SMOKE_RETRY_SECONDS:-20}
 SMOKE_COMMAND=${CI_BURST_SMOKE_COMMAND:-plan}
 SMOKE_NETWORK=${CI_BURST_SMOKE_NETWORK:-ci-burst}
+# One CA file for both clients of the smoke run, mounted read-only. Empty keeps
+# the default roots of the image.
+CA_FILE=${CI_BURST_CA_FILE:-}
 UNIT_DIR=${CI_BURST_UNIT_DIR:-/etc/systemd/system}
 
 # The units this deployment installs by hand. They are compared, never written:
@@ -129,6 +132,13 @@ case "$SMOKE_COMMAND" in
     reap) ACCEPTED_DECISIONS="planned" ;;
     *) log "smoke_command_invalid: $SMOKE_COMMAND"; exit 2 ;;
 esac
+
+# A configured CA file must be readable before anything is built, so a typo in
+# the drop-in fails the run instead of the smoke asking the container for it.
+if [ -n "$CA_FILE" ] && { [ ! -f "$CA_FILE" ] || [ ! -r "$CA_FILE" ]; }; then
+    log "ca_file_invalid: $CA_FILE"
+    exit 2
+fi
 
 
 # --- image retention ---------------------------------------------------------
@@ -350,6 +360,12 @@ while :; do
     # path drops the mount instead of failing the run.
     if [ -n "$TOKEN_FILE" ] && [ -f "$TOKEN_FILE" ]; then
         set -- "$@" --volume "$TOKEN_FILE:/etc/ci-burst/forgejo.token:ro"
+    fi
+    # The two clients read different CA variables; one mounted file serves both.
+    if [ -n "$CA_FILE" ]; then
+        set -- "$@" --volume "$CA_FILE:/etc/ci-burst/ca.crt:ro" \
+            --env SSL_CERT_FILE=/etc/ci-burst/ca.crt \
+            --env AWS_CA_BUNDLE=/etc/ci-burst/ca.crt
     fi
     set -- "$@" "$IMAGE:candidate" "$SMOKE_COMMAND" --config /etc/ci-burst/deployment.toml
     smoke=$(podman "$@" 2>/dev/null) || smoke_rc=$?

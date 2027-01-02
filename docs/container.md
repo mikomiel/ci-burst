@@ -264,10 +264,12 @@ default roots of its client:
 
 Podman does not copy these variables. Use a drop-in that clears and sets `ExecStart`,
 with a read-only `--volume` for the file and one `--env` for each client that needs it:
-`--env SSL_CERT_FILE=<path>`, `--env AWS_CA_BUNDLE=<path>`. The smoke run of
-`ci-burst-refresh.sh` has no setting for them, so
-[the image refresh](#keep-the-image-current) fails on a host that needs one of them.
-Update the image by hand there.
+`--env SSL_CERT_FILE=<path>`, `--env AWS_CA_BUNDLE=<path>`. For
+[the image refresh](#keep-the-image-current), set `CI_BURST_CA_FILE` to the file
+in the refresh service drop-in instead: the smoke run mounts it read-only at
+`/etc/ci-burst/ca.crt` and passes both `SSL_CERT_FILE` and `AWS_CA_BUNDLE` with
+that path. A configured file that is not a readable regular file fails the run
+before it builds anything.
 
 ## Run one command manually
 
@@ -496,7 +498,9 @@ The script defaults to `/opt/ci-burst-src`, `/var/lib/ci-burst-image`,
 (`CI_BURST_TOKEN_ENV` is accepted as a compatibility alias).
 `CI_BURST_SMOKE_COMMAND` (default `plan`), `CI_BURST_SMOKE_NETWORK` (default
 `ci-burst`) and `CI_BURST_UNITS` adapt the smoke and the drift list to a host
-whose role is cleanup-only.
+whose role is cleanup-only. `CI_BURST_CA_FILE`, when set, mounts one CA file
+read-only at `/etc/ci-burst/ca.crt` and passes it to the smoke as both
+`SSL_CERT_FILE` and `AWS_CA_BUNDLE` ([Proxy and custom CA](#proxy-and-custom-ca)).
 
 `ci-burst-refresh.service` runs `ci-burst-state` as its `ExecStopPost`, so every
 attempt writes `/var/lib/ci-burst-image/deployment-state.json`: the deployed and

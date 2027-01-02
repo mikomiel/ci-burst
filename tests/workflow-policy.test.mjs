@@ -100,7 +100,7 @@ test('the ExactMerge release call needs a landed merge', () => {
   assert.equal(merge.steps[1].id, 'gate');
   assert.deepEqual(release, {
     needs: 'merge',
-    if: "needs.merge.outputs.merged == 'true'",
+    if: "!cancelled() && needs.merge.outputs.merged == 'true'",
     uses: './.github/workflows/release-please.yml',
     secrets: 'inherit',
     permissions: { contents: 'write', 'pull-requests': 'write' },

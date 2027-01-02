@@ -64,7 +64,7 @@ jobs:
 
   release:
     needs: merge
-    if: needs.merge.outputs.merged == 'true'
+    if: "!cancelled() && needs.merge.outputs.merged == 'true'"
     uses: ./.github/workflows/release-please.yml
     secrets: inherit
     permissions:

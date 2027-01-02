@@ -755,6 +755,41 @@ class RefreshBehaviourTests(unittest.TestCase):
         self.assertNotIn("forgejo.token:/etc/ci-burst/forgejo.token", calls)
         self.assertTrue((self.state / "deployed-sha").exists())
 
+    def test_a_ca_file_is_mounted_read_only_and_passed_to_both_clients(self):
+        ca = self.root / "ca.crt"
+        ca.write_text("synthetic\n", encoding="utf-8")
+        completed = self.run_script(CI_BURST_CA_FILE=str(ca))
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        smoke = [
+            line
+            for line in self.calls.read_text(encoding="utf-8").splitlines()
+            if line.startswith("run ") and "--config" in line
+        ]
+        self.assertEqual(len(smoke), 1)
+        self.assertIn(f"--volume {ca}:/etc/ci-burst/ca.crt:ro", smoke[0])
+        self.assertIn("--env SSL_CERT_FILE=/etc/ci-burst/ca.crt", smoke[0])
+        self.assertIn("--env AWS_CA_BUNDLE=/etc/ci-burst/ca.crt", smoke[0])
+
+    def test_without_a_ca_file_the_smoke_keeps_the_image_roots(self):
+        completed = self.run_script()
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        smoke = [
+            line
+            for line in self.calls.read_text(encoding="utf-8").splitlines()
+            if line.startswith("run ") and "--config" in line
+        ]
+        self.assertEqual(len(smoke), 1)
+        self.assertNotIn("ca.crt", smoke[0])
+        self.assertNotIn("SSL_CERT_FILE", smoke[0])
+        self.assertNotIn("AWS_CA_BUNDLE", smoke[0])
+
+    def test_a_ca_file_that_is_missing_refuses_before_building(self):
+        completed = self.run_script(CI_BURST_CA_FILE=str(self.root / "missing-ca.crt"))
+        self.assertEqual(completed.returncode, 2, completed.stdout + completed.stderr)
+        self.assertIn("ca_file_invalid", completed.stdout + completed.stderr)
+        self.assertNotIn("build", self.calls.read_text(encoding="utf-8"))
+        self.assertFalse((self.state / "deployed-sha").exists())
+
     def test_a_cleanup_host_refuses_a_plan_decision(self):
         # The per-role accepted set is what stops a wrong-command smoke from
         # promoting: `wait` is a plan decision and cannot prove a reaper image.

@@ -9,6 +9,28 @@ The version, this file and the release tag are maintained by
 conventional commits on `main`; [CONTRIBUTING.md](CONTRIBUTING.md#releases)
 owns the release boundary. Do not edit a released section by hand.
 
+## [0.28.0](https://github.com/mikomiel/ci-burst/compare/v0.27.0...v0.28.0) (2027-01-02)
+
+
+### Added
+
+* **deploy:** mount one CA file in the refresh smoke run ([#524](https://github.com/mikomiel/ci-burst/issues/524)) ([50042f6](https://github.com/mikomiel/ci-burst/commit/50042f6a33844d4c3a66ea6a4334c1b926635733))
+* **export:** send a message when a watched type becomes cheaper ([#510](https://github.com/mikomiel/ci-burst/issues/510)) ([a2e28b4](https://github.com/mikomiel/ci-burst/commit/a2e28b4162abb9dec6b5b432f2fda02347d4121e))
+
+
+### Fixed
+
+* **controller:** report no expiry refusal for a worker that already ends ([#508](https://github.com/mikomiel/ci-burst/issues/508)) ([846d9ac](https://github.com/mikomiel/ci-burst/commit/846d9ac74b6432ecc554804f85330c89c2e5abff))
+* **deploy:** name jq when it is missing ([#478](https://github.com/mikomiel/ci-burst/issues/478)) ([ffd9983](https://github.com/mikomiel/ci-burst/commit/ffd9983a6c9b0bf86f196171d8292cd7d4a509e8))
+* **export:** append event lines in place instead of replacing the file ([#523](https://github.com/mikomiel/ci-burst/issues/523)) ([1210732](https://github.com/mikomiel/ci-burst/commit/12107326f83e51c9bb830f1e36eef59f5bbfeee0))
+* **router:** refuse a stopped router that already has the new type ([#512](https://github.com/mikomiel/ci-burst/issues/512)) ([5250035](https://github.com/mikomiel/ci-burst/commit/5250035b1374a14d74fb1a7a174cf2c083e264d0))
+* **state:** create a new ledger in one transaction ([#477](https://github.com/mikomiel/ci-burst/issues/477)) ([78b1b6c](https://github.com/mikomiel/ci-burst/commit/78b1b6c7ddc5e577bcbfad1b3e954d675859fa18))
+
+
+### Performance
+
+* **worker:** start the job without waiting for unused work ([#517](https://github.com/mikomiel/ci-burst/issues/517)) ([0130a51](https://github.com/mikomiel/ci-burst/commit/0130a5114bd3d2e29f3f5749a3963e00dfbc3fc6))
+
 ## [0.27.0](https://github.com/mikomiel/ci-burst/compare/v0.26.0...v0.27.0) (2026-12-31)
 
 

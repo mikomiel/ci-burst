@@ -24,7 +24,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: mikomiel/merge-guard/actions/release-verify@765b84ae785263d404d046fd8b6e38fdf235023b # v0.26.4
+      - uses: mikomiel/exactmerge/actions/release-verify@a4a4a23a7809055ed2ea0ee7b4b80140011a23e4 # v0.28.1
 
   python:
     needs: verify
@@ -33,7 +33,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: mikomiel/merge-guard/actions/release-python@765b84ae785263d404d046fd8b6e38fdf235023b # v0.26.4
+      - uses: mikomiel/exactmerge/actions/release-python@a4a4a23a7809055ed2ea0ee7b4b80140011a23e4 # v0.28.1
         with:
           command: ci-burst --help
 
@@ -47,7 +47,7 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: mikomiel/merge-guard/actions/release-image@765b84ae785263d404d046fd8b6e38fdf235023b # v0.26.4
+      - uses: mikomiel/exactmerge/actions/release-image@a4a4a23a7809055ed2ea0ee7b4b80140011a23e4 # v0.28.1
         with:
           image: ghcr.io/mikomiel/ci-burst
 
@@ -80,6 +80,6 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: mikomiel/merge-guard/actions/release-finalize@765b84ae785263d404d046fd8b6e38fdf235023b # v0.26.4
+      - uses: mikomiel/exactmerge/actions/release-finalize@a4a4a23a7809055ed2ea0ee7b4b80140011a23e4 # v0.28.1
         with:
           pypi-project: ci-burst

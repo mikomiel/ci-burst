@@ -64,8 +64,8 @@ Write a fact in one place. Every other place links to it and does not repeat it.
 
 ## Review and merge
 
-[merge-guard](https://github.com/mikomiel/merge-guard) is live, and
-[`.github/merge-guard.toml`](.github/merge-guard.toml) owns the merge policy.
+[ExactMerge](https://github.com/mikomiel/exactmerge) is live, and
+[`.github/exactmerge.toml`](.github/exactmerge.toml) owns the merge policy.
 `main` requires the exact-head `planning`, `public-content`, `dependency-review`
 and `review` checks. `dependency-review` fails a pull request that introduces a
 known-vulnerable dependency. The `review` status comes from the trusted
@@ -108,13 +108,13 @@ may take until the next successful sweep to appear.
 
 ### The merge automation kill-switch
 
-The repository variable `MERGE_GUARD_ACTIVE` stays `true` while
-`merge-guard review`, `merge-guard merge` and `merge-guard advance` are active.
+The repository variable `EXACTMERGE_ACTIVE` stays `true` while the `gate`,
+`merge` and `advance` jobs in `.github/workflows/exactmerge.yml` are active.
 Setting it to any other value pauses all three as an emergency kill-switch. Only
-the maintainer changes the variable. `.github/merge-guard.toml` is the sole owner
+the maintainer changes the variable. `.github/exactmerge.toml` is the sole owner
 of the merge policy.
 
-After each merge run, `merge-guard advance` updates one approved pull request of
+After each merge job, `advance` updates one approved pull request of
 this repository that is behind `main`, so that its checks run again. It never
 merges.
 
@@ -138,7 +138,10 @@ cloud resource.
 ## Response expectations
 
 This is a spare-time project with one maintainer. Expect an acknowledgement
-within a few days, not an immediate review.
+within a few days, not an immediate review. If a pull request receives review
+feedback or a follow-up question and there is no reply within 48 hours, the
+maintainer may take over the task to finish it in a fresh pull request
+(crediting you) and close the stalled pull request.
 
 ## Releases
 
@@ -153,7 +156,7 @@ release pull request authorizes publication. Release Please creates a lightweigh
 `vMAJOR.MINOR.PATCH` tag on the release commit and a draft GitHub Release.
 
 The tag starts [`release.yml`](.github/workflows/release.yml), which uses the
-shared release actions of [merge-guard](https://github.com/mikomiel/merge-guard).
+shared release actions of [ExactMerge](https://github.com/mikomiel/exactmerge).
 It refuses a tag whose commit is not on `main` or whose version differs from the
 manifest or `pyproject.toml`. It publishes `ghcr.io/mikomiel/ci-burst:MAJOR.MINOR.PATCH`
 for amd64 and arm64 with an SBOM and a build attestation, then the wheel and the sdist

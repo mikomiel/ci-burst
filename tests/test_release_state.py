@@ -19,7 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 CONFIG = json.loads((ROOT / "release-please-config.json").read_text(encoding="utf-8"))
-POLICY = tomllib.loads((ROOT / ".github" / "merge-guard.toml").read_text(encoding="utf-8"))
+POLICY = tomllib.loads((ROOT / ".github" / "exactmerge.toml").read_text(encoding="utf-8"))
 MANIFEST = json.loads((ROOT / ".release-please-manifest.json").read_text(encoding="utf-8"))
 PYPROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
 LOCK = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))

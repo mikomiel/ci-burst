@@ -108,7 +108,8 @@ RUNNER_UUID=${RUNNER_UUID:-}
 if [[ ! "$RUNNER_UUID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then
   RUNNER_UUID=unknown
 fi
-chown -R runner:runner /var/lib/forgejo-runner
+# No -R: a walk over the warm cache delays the job.
+chown runner:runner /var/lib/forgejo-runner "$RUNNER_FILE"
 echo "STEP register up=$(uptime_seconds)s"
 
 # Only root may read the metadata service: a job step may reach another account.

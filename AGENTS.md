@@ -63,7 +63,7 @@ npm run check:spec
   merge manually and does not enable a standing auto-merge order.
   When the automation cannot merge, stop and report the pull request and the
   tested head to the maintainer.
-- `.github/merge-guard.toml` owns the merge policy (`MERGE_GUARD_ACTIVE` stays
+- `.github/exactmerge.toml` owns the merge policy (`EXACTMERGE_ACTIVE` stays
   `true` as the emergency kill-switch). An approval must end with the line
   `Reviewed-Head: <full head SHA>`; see `CONTRIBUTING.md` "Review and merge".
   Ordinary paths are `README.md`, `CHANGELOG.md`, the 17 explicit `docs/*.md`

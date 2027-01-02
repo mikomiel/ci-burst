@@ -97,7 +97,7 @@ that sets the version.
 | `/usr/sbin/nginx` (`nginx-light`, binary only; `nginx.service` disabled and masked) | package (Debian apt) | not pinned | 67, 78-79; nginx check 253-259 |
 | `python3` and its `yaml` module (`python3-yaml`); no `pip` ([warm-image.md](../../../docs/warm-image.md#pip)) | package (Debian apt) | not pinned | 68 |
 | `aws` (`awscli`), and `iptables` with `ip6tables` (package `iptables`); the bootstrap uses them as root | package (Debian apt) | not pinned | 68 |
-| `postgres` and `initdb` in `/usr/lib/postgresql/*/bin/`, not on `PATH`; `psql` | package (Debian apt); `psql` arrives as a dependency of `postgresql-17` | major version 17 in the package name, minor version not pinned | 69; checks 234-235, 244-252 |
+| `postgres` and `initdb` in `/usr/lib/postgresql/*/bin/`, not on `PATH`; `psql`; no server runs (`postgresql.service` disabled and masked) | package (Debian apt); `psql` arrives as a dependency of `postgresql-17` | major version 17 in the package name, minor version not pinned | 69; checks 234-235, 244-252 |
 | `Xvfb` (`xvfb`); not `xvfb-run`, which needs `xauth`, and the recipe installs no recommended package | package (Debian apt) | not pinned | 69 |
 | `ca-certificates`, `zlib1g`, fonts (`fonts-*`, `xfonts-scalable`) and shared libraries (`lib*`) for a browser; no browser is installed | package (Debian apt) | not pinned | 66, 69-75 |
 | `tar`, `flock`, `systemd-tmpfiles`, `dpkg-query` | Debian 13 base image; the recipe does not install them, and its probe fails the build when one is missing | not pinned | 234 |

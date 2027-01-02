@@ -1143,8 +1143,9 @@ class Exporter:
             summary.notes.remove("console_read_deferred")
         summary.totals = dict(state["totals"])
         # Read on every save, with or without new events: an event file that exists
-        # and cannot be read fails the run before it replaces a file.
-        _append_events(events_file, events)
+        # and cannot be read fails the run before it writes a file.
+        if _append_events(events_file, events) and "event_tail_dropped" not in summary.notes:
+            summary.notes.append("event_tail_dropped")
         summary.new_events += len(events)
         state["console_reads"] = min(reads_before + summary.console_reads, MAX_COUNTER)
         record_text = json.dumps(state, sort_keys=True, indent=2)
@@ -1617,28 +1618,77 @@ def _read_event_file(path, limit=None):
         return _read_to_end(descriptor)
 
 
-def _append_events(path, events):
-    """Publish new event lines, rotating the file when it outgrows its bound.
+#: Rotation keeps the newest lines well below the bound, so that the next
+#: replacement is far away.
+EVENT_TRIM_BYTES = MAX_EVENTS_BYTES // 2
 
-    The file is replaced whole on each run (``_write_atomic``), so a collector or a
-    crash never sees a torn line, and the replacement is what makes rotation and the
-    size bound possible. The earlier lines are this command's own output and are
-    carried forward as they are. The file is a bounded publication, not an unbounded
-    WAL.
+
+def _append_events(path, events):
+    """Publish new event lines, appending in place and rotating when outgrown.
+
+    A run with no new event writes nothing: the file keeps its bytes and its inode,
+    so a collector that reads it by path does not read the whole history again. A
+    run with new events appends only its lines to the same file, after the earlier
+    lines, which are this command's own output and are carried forward as they
+    are. The file is replaced whole only when the new lines would pass
+    ``MAX_EVENTS_BYTES``; the replacement keeps the newest whole lines up to
+    ``EVENT_TRIM_BYTES``, so the next replacement is far away. A new file is
+    created whole by the same replacement. The file is a bounded publication, not
+    an unbounded WAL.
+
+    An append is not atomic, so a crash in the middle of one can leave an
+    incomplete last line. The next run that appends drops that tail before it
+    appends and returns ``True``, so the run can note the repair; a run with no
+    new event leaves the file untouched.
 
     The file is read on every run (``_read_event_file``). Only a missing file is
-    an empty stream, and a run with no new event then writes no file. Any other
-    failure to read the file fails the run here, before it replaces a file: a
-    file that this run cannot read would otherwise be replaced by the lines of
-    this run alone.
+    an empty stream. Any other failure to read the file fails the run here, before
+    it writes or replaces a file: a file that this run cannot read must not be
+    appended to or replaced by the lines of this run alone.
     """
     path = Path(path)
     content = _read_event_file(path)
-    if content is None and not events:
-        return
-    lines = "".join(json.dumps(event, sort_keys=True) + "\n" for event in events)
-    content = (content or b"") + lines.encode("utf-8")
-    _write_atomic(path, _newest_lines(content, MAX_EVENTS_BYTES))
+    if not events:
+        return False
+    dropped_tail = False
+    if content and not content.endswith(b"\n"):
+        content = content[: content.rfind(b"\n") + 1]
+        dropped_tail = True
+    lines = "".join(json.dumps(event, sort_keys=True) + "\n" for event in events).encode("utf-8")
+    if content is None:
+        if len(lines) > MAX_EVENTS_BYTES:
+            _write_atomic(path, _newest_lines(lines, EVENT_TRIM_BYTES))
+        else:
+            _write_atomic(path, lines)
+        return dropped_tail
+    if len(content) + len(lines) > MAX_EVENTS_BYTES:
+        _write_atomic(path, _newest_lines(content + lines, EVENT_TRIM_BYTES))
+        return dropped_tail
+    _append_in_place(path, len(content) if dropped_tail else None, lines)
+    return dropped_tail
+
+
+def _append_in_place(path, truncate_to, content):
+    """Append ``content`` to the regular file at ``path`` without a link or a block.
+
+    The open refuses a link and does not block on a FIFO; a descriptor that is not
+    a regular file is refused before anything is written. ``truncate_to``, when
+    not ``None``, drops an incomplete last line first. The data is synced to the
+    file before the function returns.
+    """
+    descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_NONBLOCK | os.O_NOFOLLOW)
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise OSError(f"the event path is not a regular file: {path}")
+        if truncate_to is not None:
+            os.ftruncate(descriptor, truncate_to)
+        remaining = memoryview(content)
+        while remaining:
+            written = os.write(descriptor, remaining)
+            remaining = remaining[written:]
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 def _write_atomic(path, content, *, times=None, mode=0o600):
